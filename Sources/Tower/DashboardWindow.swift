@@ -21,7 +21,6 @@ final class DashboardController: NSViewController, WKNavigationDelegate, WKScrip
     private var loaded = false
     private var pending: JSON?
     private var changes: AnyCancellable?
-    private var rebuild: Task<Void, Never>?
     /// Wired by the app: the footer's switch and Quit buttons.
     var onSwitch: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -124,13 +123,15 @@ final class DashboardController: NSViewController, WKNavigationDelegate, WKScrip
         webView.loadHTMLString("<body style=\"font:15px -apple-system;color:#ccc;background:#111;padding:40px\">\(text)</body>", baseURL: nil)
     }
 
-    /// Rebuild the feed now and whenever the model changes (debounced one second).
+    /// Rebuild the feed now and whenever the model changes. A change never throws away a build
+    /// in flight: it queues one more (FeedPump), so a refresh that keeps the model changing
+    /// cannot keep the page on an old picture.
     func start() {
-        guard changes == nil else { scheduleRebuild(after: 0); return }
+        guard changes == nil else { pump.startNow(); return }
         changes = LimitsModel.shared.objectWillChange
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.scheduleRebuild(after: 1) }
-        scheduleRebuild(after: 0)
+            .sink { [weak self] _ in self?.pump.changed() }
+        pump.startNow()
     }
 
     /// Stop rebuilding the feed: called when the panel hides or the surface changes. A later
@@ -138,31 +139,28 @@ final class DashboardController: NSViewController, WKNavigationDelegate, WKScrip
     func stop() {
         changes?.cancel()
         changes = nil
-        rebuild?.cancel()
-        rebuild = nil
+        pump.stop()
     }
 
-    private func scheduleRebuild(after seconds: Double) {
-        rebuild?.cancel()
+    private lazy var pump = FeedPump(debounce: 1) { [weak self] in await self?.rebuildPass() }
+
+    /// One build-and-push pass. Only `stop()` cancels it, and then nothing is pushed.
+    private func rebuildPass() async {
         let service = self.service
-        rebuild = Task { [weak self] in
-            if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
-            guard !Task.isCancelled else { return }
-            let probe = DashboardFeed.SessionsProbe()
-            var feed = await DashboardFeed.build(
-                service: service, notice: LimitsModel.shared.seatRetentionError,
-                sessionDeadline: DashboardFeed.firstPaintDeadline, probe: probe)
-            guard !Task.isCancelled else { return }
-            if case .object(var o) = feed { o["icons"] = DashboardFeed.icons(); feed = .object(o) }
-            self?.push(feed)
-            // The first feed did not wait for the slow session probe: follow with the full one,
-            // which awaits the same running probe instead of starting another.
-            guard feed["sessionsDeferred"].boolValue == true else { return }
-            var full = await DashboardFeed.build(service: service, notice: LimitsModel.shared.seatRetentionError, sessionDeadline: nil, probe: probe)
-            guard !Task.isCancelled else { return }
-            if case .object(var o) = full { o["icons"] = DashboardFeed.icons(); full = .object(o) }
-            self?.push(full)
-        }
+        let probe = DashboardFeed.SessionsProbe()
+        var feed = await DashboardFeed.build(
+            service: service, notice: LimitsModel.shared.seatRetentionError,
+            sessionDeadline: DashboardFeed.firstPaintDeadline, probe: probe)
+        guard !Task.isCancelled else { return }
+        if case .object(var o) = feed { o["icons"] = DashboardFeed.icons(); feed = .object(o) }
+        push(feed)
+        // The first feed did not wait for the slow session probe: follow with the full one,
+        // which awaits the same running probe instead of starting another.
+        guard feed["sessionsDeferred"].boolValue == true else { return }
+        var full = await DashboardFeed.build(service: service, notice: LimitsModel.shared.seatRetentionError, sessionDeadline: nil, probe: probe)
+        guard !Task.isCancelled else { return }
+        if case .object(var o) = full { o["icons"] = DashboardFeed.icons(); full = .object(o) }
+        push(full)
     }
 
     func push(_ feed: JSON) {
