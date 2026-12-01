@@ -510,6 +510,22 @@ struct SeatBoardRow: View {
 
     nonisolated static let switchToRefresh = "switch in\nto refresh"
 
+    /// What a stale row's reset cell names for each provider, so non-Claude rows
+    /// never tell the operator to switch into an account they cannot switch into (#70).
+    nonisolated static func staleActionText(for account: AccountSnapshot) -> String {
+        switch account.kind {
+        case .claude:
+            return Self.switchToRefresh
+        case .cursor:
+            return account.cursorRestingRemedy == AccountSnapshot.connectCursorRemedy
+                ? "connect\nCursor" : "retry on\nrefresh"
+        case .codex, .devin:
+            return "run a\nsession"
+        default:
+            return "refresh"
+        }
+    }
+
     /// The room column. A resting row that is stale has no room it can stand behind, so it
     /// prints "?" rather than the cached figure, which read as usable room at 77 percent
     /// on a seat last read three days earlier. The cached figure stays in the expanded
@@ -697,7 +713,7 @@ struct SeatBoardRow: View {
                         case .switchToCheck:
                             // The row's number is old, so the cell names the action that
                             // replaces it (bug b, 2026-09-30): not a wait, not a figure.
-                            Text(Self.switchToRefresh)
+                            Text(Self.staleActionText(for: account))
                                 .font(TowerType.font(.small, weight: .semibold))
                                 .foregroundStyle(Color.accentColor)
                                 .multilineTextAlignment(.trailing)

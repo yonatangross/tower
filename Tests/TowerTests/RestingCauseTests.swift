@@ -128,10 +128,48 @@ final class RestingCauseTests: XCTestCase {
     func testOnlyAClaudeRowGetsTheSwitchRemedy() {
         let claude = seat("cl", week: 10, agoHours: 120)
         let codex = seat("cx", week: 10, agoHours: 120, provider: .codex)
+        let devin = seat("dv", week: 10, agoHours: 120, provider: .devin)
         XCTAssertEqual(RestingDrawer.action(claude, claude.restingReason(now: now)!, now: now),
                        "switch to check")
         XCTAssertEqual(RestingDrawer.action(codex, codex.restingReason(now: now)!, now: now),
                        "run a session")
+        XCTAssertEqual(RestingDrawer.action(devin, .stale(5 * 3_600), now: now),
+                       "run a session")
+    }
+
+    func testNeverCapturedTextMatchesEachProvider() {
+        let claude = seat("cl", week: nil, agoHours: 0)
+        let codex = seat("cx", week: nil, agoHours: 0, provider: .codex)
+        let devin = seat("dv", week: nil, agoHours: 0, provider: .devin)
+        let cursorConnect = seat("cu", week: nil, agoHours: 0, provider: .cursor,
+                                 error: CursorUsage.connectReason)
+        let cursorNet = seat("cn", week: nil, agoHours: 0, provider: .cursor,
+                             error: "could not read Cursor usage")
+        XCTAssertEqual(RestingDrawer.neverCapturedText(claude),
+                       "No usage reading yet; switch into this account to capture one.")
+        XCTAssertEqual(RestingDrawer.neverCapturedText(codex),
+                       "No usage reading yet; run a session to capture one.")
+        XCTAssertEqual(RestingDrawer.neverCapturedText(devin),
+                       "No usage reading yet; run a session to capture one.")
+        XCTAssertEqual(RestingDrawer.neverCapturedText(cursorConnect),
+                       "No usage reading yet; connect Cursor to capture one.")
+        XCTAssertEqual(RestingDrawer.neverCapturedText(cursorNet),
+                       "No usage reading yet; retry on refresh to capture one.")
+    }
+
+    func testDenseBoardStaleActionMatchesEachProvider() {
+        let claude = seat("cl", week: 10, agoHours: 120)
+        let codex = seat("cx", week: 10, agoHours: 120, provider: .codex)
+        let devin = seat("dv", week: 10, agoHours: 120, provider: .devin)
+        let cursorConnect = seat("cu", week: 60, agoHours: 120, provider: .cursor,
+                                 error: CursorUsage.connectReason)
+        let cursorNet = seat("cn", week: 60, agoHours: 120, provider: .cursor,
+                             error: "could not read Cursor usage")
+        XCTAssertEqual(SeatBoardRow.staleActionText(for: claude), SeatBoardRow.switchToRefresh)
+        XCTAssertEqual(SeatBoardRow.staleActionText(for: codex), "run a\nsession")
+        XCTAssertEqual(SeatBoardRow.staleActionText(for: devin), "run a\nsession")
+        XCTAssertEqual(SeatBoardRow.staleActionText(for: cursorConnect), "connect\nCursor")
+        XCTAssertEqual(SeatBoardRow.staleActionText(for: cursorNet), "retry on\nrefresh")
     }
 
     // MARK: Failed poll versus last capture

@@ -1698,9 +1698,22 @@ struct RestingDrawer: View {
         // the Connect Cursor action when the sign-in is missing or refused, and a
         // retry on the next poll for any other read failure.
         switch account.kind {
-        case .cursor: return account.cursorRestingRemedy
-        case .codex:  return "run a session"
-        default:      return "switch to check"
+        case .cursor:       return account.cursorRestingRemedy
+        case .codex, .devin: return "run a session"
+        default:            return "switch to check"
+        }
+    }
+
+    static func neverCapturedText(_ account: AccountSnapshot) -> String {
+        switch account.kind {
+        case .claude:
+            return "No usage reading yet; switch into this account to capture one."
+        case .cursor:
+            return "No usage reading yet; \(account.cursorRestingRemedy) to capture one."
+        case .codex, .devin:
+            return "No usage reading yet; run a session to capture one."
+        default:
+            return "No usage reading yet."
         }
     }
 
@@ -1783,9 +1796,10 @@ struct RestingDrawer: View {
                                         .foregroundStyle(TowerType.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 case .neverCaptured:
-                                    Text("No usage reading yet; switch into this account to capture one.")
+                                    Text(Self.neverCapturedText(row.0))
                                         .font(TowerType.font(.small))
                                         .foregroundStyle(TowerType.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 case .capped:
                                     EmptyView()
                                 case .meteredCapped:
