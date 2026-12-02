@@ -1743,6 +1743,22 @@ enum CLI {
               restingRowState(capRow, capReason, now: t0).contains("session refused")
                   && restingRowState(capRow, capReason, now: t0).contains("captured 2h ago"),
               "got \(restingRowState(capRow, capReason, now: t0))")
+        let devinStale = acct("dv", five: nil, week: 83, agoHours: 5, provider: .devin)
+        check("a stale Devin row names run a session, never switch to check",
+              RestingDrawer.action(devinStale, .stale(5 * 3_600), now: t0) == "run a session",
+              "got \(RestingDrawer.action(devinStale, .stale(5 * 3_600), now: t0))")
+        check("never-captured copy names the provider's own remedy",
+              RestingDrawer.neverCapturedText(rStale).contains("switch into this account")
+                  && RestingDrawer.neverCapturedText(notConnected).contains("connect Cursor")
+                  && RestingDrawer.neverCapturedText(netFail).contains("retry on refresh")
+                  && RestingDrawer.neverCapturedText(devinStale).contains("run a session"),
+              "got \(RestingDrawer.neverCapturedText(devinStale))")
+        check("dense board stale action names the provider's own remedy",
+              SeatBoardRow.staleActionText(for: rStale) == SeatBoardRow.switchToRefresh
+                  && SeatBoardRow.staleActionText(for: notConnected) == "connect\nCursor"
+                  && SeatBoardRow.staleActionText(for: netFail) == "retry on\nrefresh"
+                  && SeatBoardRow.staleActionText(for: devinStale) == "run a\nsession",
+              "got \(SeatBoardRow.staleActionText(for: devinStale))")
 
         var codexSnap = acct("cx", five: nil, week: 6, agoHours: 0, provider: .codex)
         codexSnap.fiveHourResetsAt = nil
