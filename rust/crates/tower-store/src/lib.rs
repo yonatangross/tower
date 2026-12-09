@@ -132,6 +132,7 @@ pub struct LoadOutcome {
     pub dropped: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 pub struct Store {
     pub dir: SupportDir,
 }
