@@ -4,6 +4,7 @@ members = [
     "crates/tower-core",
     "crates/tower-store",
     "crates/tower-cli",
+    "crates/tower-keychain",
     "crates/tower-mcp",
 ]
 
