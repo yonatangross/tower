@@ -2,6 +2,7 @@
 //! engine writes. See approved-design/mockup.txt for what the panel renders.
 
 pub mod app;
+pub mod dash;
 pub mod render;
 
 pub use app::run;
