@@ -647,6 +647,153 @@ fn blank_snapshot(email: &str) -> AccountSnapshot {
     }
 }
 
+/// The outcome of one operator-invoked renewal, named for the MCP refusal
+/// table in docs/mcp-surface.md. Success carries the seat email.
+pub enum RenewReport {
+    Renewed(String),
+    Refused(&'static str, String),
+}
+
+/// `tower_renew`: renew one retained seat from its refresh token and store
+/// the new pair, exactly as the poll does. The refusal names are the spec's:
+/// the tool never renews the login the CLI holds, fails closed when the
+/// active identity cannot be verified, and declines outside the lead.
+pub fn renew_seat_now(email: &str) -> RenewReport {
+    if tower_keychain::prefs::read_bool("retainClaudeSeats") == Some(false) {
+        return RenewReport::Refused(
+            "RetentionOff",
+            "retained seats are disabled; turn retention on in the panel first".to_string(),
+        );
+    }
+
+    // The verified active email comes only from the CLI credential's own
+    // identity fetch. Anything less is a guess, and a guess here renews a
+    // pair the live CLI may still be presenting.
+    let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let service = credential_service(config_dir.as_deref());
+    let active_email = active_credential(&service, login_account_name().as_deref()).and_then(|cred| {
+        tower_providers::claude::email(&cred.access_token).ok().flatten()
+    });
+    let Some(active) = active_email else {
+        return RenewReport::Refused(
+            "ActiveUnknown",
+            "Tower cannot verify which seat the CLI holds, so every retained seat may be it; renewal fails closed".to_string(),
+        );
+    };
+    if active.eq_ignore_ascii_case(email) {
+        return RenewReport::Refused(
+            "ActiveSeat",
+            format!("{email} is the login the CLI holds; Claude Code renews that pair itself"),
+        );
+    }
+
+    let Ok(readout) = tower_keychain::seats::read_seats(false) else {
+        return RenewReport::Refused("KeychainRefused", "the seat scan was refused".to_string());
+    };
+    let Some(record) = readout
+        .records
+        .iter()
+        .find(|r| r.account.eq_ignore_ascii_case(email))
+    else {
+        return RenewReport::Refused(
+            "NotRetained",
+            format!("{email} has no Tower-owned seat item; sign in with retention on to create one"),
+        );
+    };
+    let Some(cred) = roster::decode_seat_payload(&record.data) else {
+        return RenewReport::Refused(
+            "NotRetained",
+            format!("the seat item for {email} does not decode; the next login rewrites it"),
+        );
+    };
+    if cred.refresh_token.as_deref().unwrap_or("").is_empty() {
+        return RenewReport::Refused(
+            "NoRefreshToken",
+            format!("the seat item for {email} carries no refresh token; it was written before renewal existed or the token was dropped after a refusal"),
+        );
+    }
+
+    let now_unix = apple_now() + tower_core::APPLE_EPOCH_OFFSET;
+    let seat = tower_providers::claude::RenewalSeat {
+        service: cred.service.clone(),
+        email_hint: cred.email_hint.clone(),
+        access_token: cred.access_token.clone(),
+        refresh_token: cred.refresh_token.clone(),
+        scopes: cred.scopes.clone(),
+        expires_at_unix: cred.expires_at_unix,
+    };
+    let decision = tower_providers::claude::renewal_decision(&seat, Some(&active), now_unix);
+    use tower_providers::claude::RenewalDecision as D;
+    match decision {
+        D::Due => {}
+        D::ActiveSeat => {
+            return RenewReport::Refused(
+                "ActiveSeat",
+                format!("{email} is the login the CLI holds; Claude Code renews that pair itself"),
+            )
+        }
+        D::NotRetained | D::NoRefreshToken | D::PossiblyActive => {
+            return RenewReport::Refused(
+                "ActiveUnknown",
+                "the renewal decision failed closed; see the poll's own reasoning".to_string(),
+            )
+        }
+        D::Fresh => {
+            return RenewReport::Refused(
+                "NotDue",
+                format!("{email} is outside the 30-minute renewal lead; the poll renews it when due"),
+            )
+        }
+    }
+
+    match tower_providers::claude::renew_seat(&seat, now_unix) {
+        tower_providers::claude::RenewalOutcome::Renewed {
+            access_token,
+            refresh_token,
+            scopes,
+            expires_at_unix,
+        } => {
+            let pair = roster::RenewedPair {
+                service: cred.service.clone(),
+                email_hint: cred.email_hint.clone(),
+                previous_access_token: cred.access_token.clone(),
+                new_access_token: access_token,
+                new_refresh_token: refresh_token,
+                new_scopes: scopes,
+                expires_at_unix,
+                subscription_type: cred.subscription_type.clone(),
+                rate_limit_tier: cred.rate_limit_tier.clone(),
+            };
+            if let Some(bytes) = roster::encode_renewed_payload(&record.data, &pair) {
+                let _ = tower_keychain::seats::write_seat(
+                    &record.service,
+                    &record.account,
+                    tower_keychain::seats::OWNERSHIP_MARKER,
+                    &bytes,
+                );
+            }
+            RenewReport::Renewed(email.to_string())
+        }
+        tower_providers::claude::RenewalOutcome::Rejected(message) => {
+            // A refused refresh token is dead: drop it so the poll stops
+            // presenting it, exactly as the roster walk does.
+            if let Some(bytes) = roster::encode_dropped_refresh(&record.data) {
+                let _ = tower_keychain::seats::write_seat(
+                    &record.service,
+                    &record.account,
+                    tower_keychain::seats::OWNERSHIP_MARKER,
+                    &bytes,
+                );
+            }
+            RenewReport::Refused("Rejected", format!("the refresh token was refused: {message}"))
+        }
+        tower_providers::claude::RenewalOutcome::Unavailable(message) => {
+            RenewReport::Refused("Unavailable", message)
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
