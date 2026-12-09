@@ -99,12 +99,16 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
     // Retained seats join the walk. Items that will not decode simply have no
     // credential this cycle; the unreadable overlay is future work.
     let mut seat_items: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut unreadable_seats: Vec<(String, String, i32)> = Vec::new();
     if let Ok(readout) = tower_keychain::seats::read_seats(false) {
         for record in readout.records {
             if let Some(cred) = roster::decode_seat_payload(&record.data) {
                 credentials.push(cred);
                 seat_items.push((record.service.clone(), record.account.clone(), record.data.clone()));
             }
+        }
+        for u in readout.unreadable {
+            unreadable_seats.push((u.service.clone(), u.account.clone(), u.status));
         }
     }
     if credentials.is_empty() {
@@ -186,6 +190,23 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         }
     };
     roster::apply(&observation, &mut accounts, now_apple);
+    // An item Tower can list but not read is not a bare needs login: the row
+    // names the keychain item and the status so the operator knows the seat
+    // exists and a fresh sign-in re-creates it. A success for the same email
+    // this cycle wins.
+    for (service, account, status) in &unreadable_seats {
+        if observation.successes.iter().any(|sc| sc.email.eq_ignore_ascii_case(account)) {
+            continue;
+        }
+        let mut snap = accounts
+            .get(account)
+            .cloned()
+            .unwrap_or_else(|| crate::blank_snapshot_pub(account));
+        snap.last_error = Some(format!(
+            "needs login: Keychain item {service} unreadable ({status}); sign in to this seat again to re-create it"
+        ));
+        accounts.insert(account.clone(), snap);
+    }
     let captured = observation.verified_active_email.clone();
     match store.save(&accounts) {
         Ok(()) => {
