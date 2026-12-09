@@ -6,6 +6,7 @@ members = [
     "crates/tower-cli",
     "crates/tower-keychain",
     "crates/tower-mcp",
+    "crates/tower-providers",
 ]
 
 [workspace.package]
