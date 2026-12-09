@@ -54,29 +54,40 @@ pub fn reset_text(resets_at: Option<AppleTime>, now: AppleTime) -> String {
     }
 }
 
-/// The pace row of the approved design: a line with the needle where the
-/// burn should be, the marker where it is. Text form of the Swift chart.
-pub fn pace_line(burn: Option<&Burn>, ahead: bool, headroom: &str) -> String {
-    if burn.is_none() {
-        return String::new();
-    }
+/// The pace row of the approved design: the needle marks even burn inside
+/// the window, the marker where usage actually is. Usage ahead of the
+/// needle is burning faster than the window refills.
+pub fn pace_line(progress: f64, pct: f64, ahead: bool, note: &str) -> String {
     let width = 20usize;
-    let pos = if ahead { width / 2 + 2 } else { width / 2 - 2 };
+    let needle = ((progress.clamp(0.0, 1.0)) * (width - 1) as f64).round() as usize;
+    let marker = ((pct.clamp(0.0, 100.0) / 100.0) * (width - 1) as f64).round() as usize;
     let mut chars: Vec<char> = "━".repeat(width).chars().collect();
-    if pos < width {
-        chars[pos] = '╸';
+    chars[needle.min(width - 1)] = '╸';
+    if marker != needle && marker < width {
+        chars[marker] = '▪';
     }
     let line: String = chars.iter().collect();
     if ahead {
-        format!("{}  ahead: {}", line, headroom)
+        format!("{}  ahead: {}", line, note)
     } else {
-        format!("{}  on pace, {}", line, headroom)
+        format!("{}  on pace, {}", line, note)
     }
+}
+
+/// Progress through a window: 0 at reset, 1 at the next reset. The binding
+/// window for pace is the five-hour one when live, else weekly.
+pub fn window_progress(resets_at: Option<AppleTime>, window_secs: f64, now: AppleTime) -> Option<f64> {
+    let reset = resets_at?;
+    let remaining = reset - now;
+    if remaining <= 0.0 || remaining > window_secs {
+        return None;
+    }
+    Some(1.0 - remaining / window_secs)
 }
 
 /// The menubar title: one percentage, the worst window of the active seat,
 /// three glyph states per the approved design.
-pub fn menubar_title(active: Option<&AccountSnapshot>) -> String {
+pub fn menubar_title(active: Option<&AccountSnapshot>, ahead: bool) -> String {
     let Some(a) = active else {
         return "⌂ --".to_string();
     };
@@ -84,10 +95,11 @@ pub fn menubar_title(active: Option<&AccountSnapshot>) -> String {
         .into_iter()
         .flatten()
         .fold(None::<f64>, |acc, p| Some(acc.map_or(p, |m: f64| m.max(p))));
+    let arrow = if ahead { "↗" } else { "" };
     match worst {
         None => "⌂ ?".to_string(),
         Some(p) if p >= 95.0 => "⌂ zzz".to_string(),
-        Some(p) => format!("⌂ {:.0}%", p),
+        Some(p) => format!("⌂ {:.0}%{}", p, arrow),
     }
 }
 
@@ -140,7 +152,29 @@ pub fn seat_rows(a: &AccountSnapshot, active: bool, burn: Option<&Burn>, now: Ap
             reset_text(a.weekly_resets_at, now)
         ));
     }
-    let _ = burn;
+    if let Some(b) = burn {
+        // The binding window is the live five-hour one when it exists.
+        let window_secs = 5.0 * 3600.0;
+        if let (Some(pct), Some(prog)) = (
+            a.five_hour_pct,
+            window_progress(a.five_hour_resets_at, window_secs, now),
+        ) {
+            let even = 100.0 / (window_secs / 3600.0); // pct per hour at dead-even pace
+            let ahead = b.five_hour_per_hour.map(|r| r > even * 1.15).unwrap_or(false);
+            let note = if ahead {
+                match tower_core::pace::lasts_for(a, b, now) {
+                    Some(secs) if secs.is_finite() => format!("hits the wall in ~{:.0}h", secs / 3600.0),
+                    _ => "faster than refill".to_string(),
+                }
+            } else {
+                match tower_core::pace::lasts_for(a, b, now) {
+                    Some(secs) if secs.is_finite() => format!("{:.0}h of headroom", secs / 3600.0),
+                    _ => "outlasts the reset".to_string(),
+                }
+            };
+            rows.push(format!("pace    {}", pace_line(prog, pct, ahead, &note)));
+        }
+    }
     rows
 }
 
@@ -193,7 +227,7 @@ mod tests {
 
     #[test]
     fn menubar_title_states() {
-        assert_eq!(menubar_title(None), "⌂ --");
+        assert_eq!(menubar_title(None, false), "⌂ --");
     }
 
     #[test]

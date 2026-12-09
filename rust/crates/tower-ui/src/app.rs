@@ -29,6 +29,8 @@ struct UiState {
     panel: Retained<NSPanel>,
     status_item: Retained<objc2_app_kit::NSStatusItem>,
     rows: Vec<Retained<NSTextField>>,
+    retrust_button: Retained<objc2_app_kit::NSButton>,
+    forget_button: Retained<objc2_app_kit::NSButton>,
     store: Store,
     visible: bool,
 }
@@ -70,6 +72,29 @@ define_class!(
                 let _ = tower_keychain::seats::read_seats(true);
             });
         }
+
+        #[unsafe(method(forget:))]
+        fn forget(&self, _sender: &NSObject) {
+            // The panel's Forget button: delete every Tower-owned seat item.
+            // Destructive and user-initiated, exactly the MCP forget tool's
+            // semantics; keychain work stays off the main thread.
+            std::thread::spawn(|| {
+                let Ok(readout) = tower_keychain::seats::read_seats(false) else { return };
+                let mut coords: Vec<(String, String)> = readout
+                    .records
+                    .iter()
+                    .map(|r| (r.service.clone(), r.account.clone()))
+                    .collect();
+                for u in &readout.unreadable {
+                    coords.push((u.service.clone(), u.account.clone()));
+                }
+                coords.sort();
+                coords.dedup();
+                for (service, account) in coords {
+                    let _ = tower_keychain::seats::remove_seat(&service, &account, tower_keychain::seats::OWNERSHIP_MARKER);
+                }
+            });
+        }
     }
 );
 
@@ -86,16 +111,33 @@ fn toggle_panel_impl() {
             state.visible = false;
         } else {
             render_into(state);
-            // Position under the menubar: top-right of the screen, like
-            // every menu bar app. The exact anchor is the status item's
-            // button window when available; the fallback is fine on v1.
-            state.panel.center();
-            if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(MainThreadMarker::new().unwrap()) {
-                let frame = screen.frame();
-                let mut origin = state.panel.frame().origin;
-                origin.x = frame.size.width - PANEL_WIDTH - 12.0;
-                origin.y = frame.size.height - state.panel.frame().size.height - 24.0;
-                state.panel.setFrameOrigin(origin);
+            // Anchor to the status item button itself: the panel's top edge
+            // sits just under the menubar, horizontally centered on the
+            // button, exactly like the Swift app. Falls back to the screen
+            // corner only when the button has no window yet.
+            let mtm = MainThreadMarker::new().unwrap();
+            let mut anchored = false;
+            if let Some(button) = state.status_item.button(mtm) {
+                if let Some(win) = button.window() {
+                    let wf = win.frame();
+                    let panel_size = state.panel.frame().size;
+                    let origin = CGPoint::new(
+                        wf.origin.x + wf.size.width / 2.0 - panel_size.width / 2.0,
+                        wf.origin.y - panel_size.height - 4.0,
+                    );
+                    state.panel.setFrameOrigin(origin);
+                    anchored = true;
+                }
+            }
+            if !anchored {
+                if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) {
+                    let frame = screen.frame();
+                    let origin = CGPoint::new(
+                        frame.size.width - PANEL_WIDTH - 12.0,
+                        frame.size.height - state.panel.frame().size.height - 24.0,
+                    );
+                    state.panel.setFrameOrigin(origin);
+                }
             }
             state.panel.makeKeyAndOrderFront(None);
             state.visible = true;
@@ -114,6 +156,7 @@ fn render_into(state: &mut UiState) {
         .unwrap_or_default();
 
     let active_email = tower_keychain::login_account_name();
+    let samples = state.store.pace_samples();
     let mut lines: Vec<String> = Vec::new();
     let mut claude_rows: Vec<String> = Vec::new();
     let mut provider_rows: Vec<String> = Vec::new();
@@ -124,7 +167,10 @@ fn render_into(state: &mut UiState) {
                     .as_deref()
                     .map(|e| e.eq_ignore_ascii_case(&a.email))
                     .unwrap_or(false);
-                claude_rows.extend(render::seat_rows(a, active, None, now));
+                let burn = samples
+                    .get(&a.email)
+                    .and_then(|rows| tower_core::pace::burn(rows, tower_core::pace::size_of(a), now));
+                claude_rows.extend(render::seat_rows(a, active, burn.as_ref(), now));
                 claude_rows.push(String::new());
             }
             other => {
@@ -143,7 +189,7 @@ fn render_into(state: &mut UiState) {
         }
     }
     lines.push("──────────────────────────────────────────".to_string());
-    lines.push("retrust…   forget…       updated just now".to_string());
+    lines.push(String::new());
 
     // Grow or shrink the row pool to the line count, then reframe the panel.
     let mtm = MainThreadMarker::new().unwrap();
@@ -171,6 +217,18 @@ fn render_into(state: &mut UiState) {
         NSRect::new(frame.origin, CGSize::new(PANEL_WIDTH, height)),
         true,
     );
+    // Real buttons in the footer row, right-aligned: retrust then forget,
+    // matching the approved controls line. Fixed size, bottom padding.
+    let bw = 76.0;
+    let bh = 20.0;
+    state.forget_button.setFrame(NSRect::new(
+        CGPoint::new(PANEL_WIDTH - PAD - bw, 4.0),
+        CGSize::new(bw, bh),
+    ));
+    state.retrust_button.setFrame(NSRect::new(
+        CGPoint::new(PANEL_WIDTH - PAD - bw * 2.0 - 6.0, 4.0),
+        CGSize::new(bw, bh),
+    ));
 }
 
 /// The menubar title, recomputed on every tick from the persisted store.
@@ -188,8 +246,19 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
                 .map(|e| e.eq_ignore_ascii_case(&a.email))
                 .unwrap_or(false)
     });
+    let ahead = active
+        .and_then(|a| {
+            let now = tower_core::snapshot::apple_now();
+            let samples = state.store.pace_samples();
+            let burn = samples
+                .get(&a.email)
+                .and_then(|rows| tower_core::pace::burn(rows, tower_core::pace::size_of(a), now))?;
+            let even = 100.0 / 5.0;
+            Some(burn.five_hour_per_hour.map(|r| r > even * 1.15).unwrap_or(false))
+        })
+        .unwrap_or(false);
     if let Some(button) = state.status_item.button(mtm) {
-        button.setTitle(&NSString::from_str(&render::menubar_title(active)));
+        button.setTitle(&NSString::from_str(&render::menubar_title(active, ahead)));
     }
 }
 
@@ -229,11 +298,34 @@ pub fn run(store: Store) -> Result<(), String> {
     panel.setTitle(&NSString::from_str(""));
     panel.setTitlebarAppearsTransparent(true);
 
+    let retrust_button = unsafe {
+        objc2_app_kit::NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("retrust…"),
+            Some(&actions),
+            Some(objc2::sel!(retrust:)),
+            mtm,
+        )
+    };
+    let forget_button = unsafe {
+        objc2_app_kit::NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("forget…"),
+            Some(&actions),
+            Some(objc2::sel!(forget:)),
+            mtm,
+        )
+    };
+    for b in [&retrust_button, &forget_button] {
+        b.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(10.0, 0.0)));
+        panel.contentView().unwrap().addSubview(b);
+    }
+
     STATE.with(|s| {
         *s.borrow_mut() = Some(UiState {
             panel: panel.clone(),
             status_item: status_item.clone(),
             rows: Vec::new(),
+            retrust_button,
+            forget_button,
             store: store.clone(),
             visible: false,
         });
