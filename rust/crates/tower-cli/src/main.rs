@@ -129,7 +129,7 @@ fn main() {
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, selftest");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, selftest, ui");
             exit(2);
         }
     }

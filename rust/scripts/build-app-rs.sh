@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Assembles the Rust Tower as a real .app bundle. Modeled on scripts/build-app.sh:
+# no Xcode, a hand-written Info.plist, the same adhoc signing reality. The bundle
+# id carries .rs so the Swift app and the Rust app coexist during dogfooding;
+# login items and privacy grants key off the bundle id, so the swap later is a
+# deliberate re-registration, never a collision.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+RUST="$ROOT/rust"
+OUT="${1:-$ROOT/dist}"
+APP_NAME="Tower-rs"
+BIN_NAME="tower-rs"
+BUNDLE_IDENTIFIER="ai.yonyon.tower.rs"
+APP="$OUT/$APP_NAME.app"
+
+BUILD_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null | cut -c1-7 || true)"
+[ -n "$BUILD_SHA" ] || BUILD_SHA="unknown"
+if [ "$BUILD_SHA" != "unknown" ] && [ -n "$(git -C "$ROOT" status -s 2>/dev/null)" ]; then
+  BUILD_SHA="$BUILD_SHA-dirty"
+fi
+
+BIN="$RUST/target/release/$BIN_NAME"
+if [ ! -x "$BIN" ]; then
+  echo "==> cargo build --release first (missing $BIN)" >&2
+  exit 1
+fi
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/$BIN_NAME"
+
+printf '%s\n' \
+  '<?xml version="1.0" encoding="UTF-8"?>' \
+  '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+  '<plist version="1.0">' \
+  '<dict>' \
+  "  <key>CFBundleName</key><string>$APP_NAME</string>" \
+  "  <key>CFBundleDisplayName</key><string>$APP_NAME</string>" \
+  "  <key>CFBundleIdentifier</key><string>$BUNDLE_IDENTIFIER</string>" \
+  "  <key>CFBundleExecutable</key><string>$BIN_NAME</string>" \
+  '  <key>CFBundlePackageType</key><string>APPL</string>' \
+  '  <key>CFBundleShortVersionString</key><string>0.1.0</string>' \
+  "  <key>CFBundleVersion</key><string>$BUILD_SHA</string>" \
+  '  <key>LSMinimumSystemVersion</key><string>14.0</string>' \
+  '  <key>LSUIElement</key><true/>' \
+  '  <key>NSHighResolutionCapable</key><true/>' \
+  '</dict>' \
+  '</plist>' \
+  > "$APP/Contents/Info.plist"
+
+if ! plutil -lint "$APP/Contents/Info.plist" >/dev/null 2>&1; then
+  echo "   ERROR: Info.plist unparseable" >&2
+  exit 1
+fi
+
+# Adhoc, exactly like the Swift app: TeamIdentifier unset. Keychain trust for
+# seats keys off the cdhash either way, so the re-trust dance is once per new
+# binary, the same reality the Swift app already lives.
+codesign --force --sign - "$APP/Contents/MacOS/$BIN_NAME" 2>/dev/null
+codesign --force --sign - "$APP" 2>/dev/null
+sig="$(codesign -dv "$APP" 2>&1 | grep '^Signature' | head -1 || true)"
+
+echo ""
+echo "Built: $APP (${sig:-unsigned})"
+echo "Run GUI: open \"$APP\""
+echo "Run CLI: \"$APP/Contents/MacOS/$BIN_NAME\" status"
