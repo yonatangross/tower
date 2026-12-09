@@ -396,6 +396,8 @@ impl Service {
                 // unconfigured, loud only on its own row.
                 let cursor_report = tower_refresh::refresh_cursor(&self.store);
                 let cursor_captured = cursor_report.captured.clone();
+                let codex_report = tower_refresh::refresh_codex(&self.store);
+                let codex_captured = codex_report.captured.clone();
                 let captured = report.captured.unwrap_or_default();
                 // The alerts a poll would announce, computed on a copy: consuming
                 // them here must never cost the app its notification.
@@ -421,6 +423,7 @@ impl Service {
                         "keychainCalls": 1,
                         "alerts": alerts,
                         "cursor": cursor_captured,
+                        "codex": codex_captured,
                     }),
                     &format!("{captured} captured"),
                 ))

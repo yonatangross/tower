@@ -157,6 +157,86 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
     }
 }
 
+// MARK: Codex cycle
+
+/// The Codex half of a refresh cycle. The CLI's attributed live answer is the
+/// only writing path: session files are shared by every login on this machine
+/// and do not say whose quota they hold, so without attribution the row keeps
+/// its last reading and only the identity seeds. An owner that moved between
+/// the bracket and the fold writes nothing at all.
+pub fn refresh_codex(store: &Store) -> RefreshReport {
+    if store.dir.demo {
+        return RefreshReport::err(
+            vec!["codex: demo mode reads nothing local".to_string()],
+            "demo mode".to_string(),
+        );
+    }
+    let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let Some(id) = tower_providers::codex::identity(&home) else {
+        return RefreshReport::ok(vec!["codex: not signed in".to_string()], None);
+    };
+    let now_apple = apple_now();
+    let live = tower_providers::codex::fetch(10, apple_now);
+
+    let mut accounts = match store.load() {
+        Ok(o) => o.accounts,
+        Err(e) => {
+            return RefreshReport::err(
+                vec![format!("codex: cannot read the store: {e}")],
+                format!("cannot read the store: {e}"),
+            )
+        }
+    };
+    let key = format!("codex:{}", id.email);
+
+    // An owner that names another seat voids the answer: the numbers belong to
+    // whoever the CLI answered for, and neither seat counts as read this cycle.
+    let had_live = live.is_some();
+    let usable = live.filter(|a| a.owner.eq_ignore_ascii_case(&id.email));
+
+    let mut snap = accounts.get(&key).cloned().unwrap_or_else(|| {
+        let mut s = blank_snapshot(&id.email);
+        s.provider = Some(tower_core::Provider::Codex);
+        s.nickname = nickname_from(&id.email);
+        s
+    });
+    snap.provider = Some(tower_core::Provider::Codex);
+    snap.plan = id.plan.clone();
+
+    let captured = if let Some(answer) = &usable {
+        tower_providers::fold::apply_codex_reading(&mut snap, &answer.reading, now_apple);
+        // An exhaustion carries no plan_type, so fall back to the JWT's plan
+        // rather than blanking a field the auth token already answered.
+        if let Some(limits) = &answer.reading.limits {
+            if let Some(plan) = &limits.plan_type {
+                snap.plan = plan.clone();
+            }
+        }
+        true
+    } else {
+        false
+    };
+    accounts.insert(key.clone(), snap);
+    match store.save(&accounts) {
+        Ok(()) => {
+            if captured {
+                RefreshReport::ok(vec![format!("codex: {key} captured")], Some(key))
+            } else {
+                let why = if had_live {
+                    "owner mismatch; nothing written"
+                } else {
+                    "no live answer; identity seeded"
+                };
+                RefreshReport::ok(vec![format!("codex: {why}")], None)
+            }
+        }
+        Err(e) => RefreshReport::err(
+            vec![format!("codex: the store would not save: {e}")],
+            format!("the store would not save: {e}"),
+        ),
+    }
+}
+
 // MARK: Cursor cycle
 
 /// The label row the Cursor IDE publishes in its own state database. Tower

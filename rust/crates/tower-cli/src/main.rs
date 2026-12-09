@@ -68,6 +68,10 @@ fn main() {
             for line in &cursor.lines {
                 println!("{line}");
             }
+            let codex = tower_refresh::refresh_codex(&store);
+            for line in &codex.lines {
+                println!("{line}");
+            }
             exit(report.code);
         }
         "retrust" => {

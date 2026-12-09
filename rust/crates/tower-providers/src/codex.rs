@@ -358,6 +358,37 @@ fn fetch_with(bin: std::path::PathBuf, timeout_secs: u64, now: impl Fn() -> Appl
     collector.answer()
 }
 
+// MARK: Identity
+
+/// The Codex account's email and plan, read from the id_token in
+/// ~/.codex/auth.json. This is a plain JWT; only the payload's public claims
+/// are read and the token is never sent anywhere, so no signature check is
+/// needed or wanted.
+pub struct Identity {
+    pub email: String,
+    pub plan: String,
+}
+
+pub fn identity(home: &std::path::Path) -> Option<Identity> {
+    let data = std::fs::read(home.join(".codex/auth.json")).ok()?;
+    let root: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    let id_token = root.get("tokens")?.get("id_token")?.as_str()?;
+    let payload = id_token.split('.').nth(1)?;
+    let raw = crate::cursor::base64url_decode(payload)?;
+    let claims: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let email = claims.get("email")?.as_str()?.to_string();
+    if email.is_empty() {
+        return None;
+    }
+    let plan = claims
+        .get("https://api.openai.com/auth")
+        .and_then(|a| a.get("chatgpt_plan_type"))
+        .and_then(|p| p.as_str())
+        .unwrap_or("?")
+        .to_string();
+    Some(Identity { email, plan })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
