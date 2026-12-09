@@ -43,6 +43,7 @@ pub const WRITE_TOOLS: &[&str] = &[
     "tower_alert_ack",
     "tower_retrust",
     "tower_forget_seats",
+    "tower_renew",
 ];
 
 pub const WRITE_TOOLS_NOT_YET: &[&str] = &["tower_renew", "tower_config_set"];
@@ -540,6 +541,29 @@ impl Service {
                     Err(e) => Err(format!("KeychainRefused: {e}")),
                 }
             }
+            "tower_renew" => {
+                if self.store.dir.demo {
+                    return Err("NotRetained: a demo store owns no real seat items".to_string());
+                }
+                let email = _args
+                    .get("email")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if email.is_empty() {
+                    return Err("BadValue: tower_renew needs the seat email".to_string());
+                }
+                match tower_refresh::renew_seat_now(&email) {
+                    tower_refresh::RenewReport::Renewed(e) => Ok(tool_result(
+                        json!({"generatedAt": now, "renewed": e}),
+                        &format!("{e} renewed"),
+                    )),
+                    tower_refresh::RenewReport::Refused(name, detail) => {
+                        Err(format!("{name}: {detail}"))
+                    }
+                }
+            }
             "tower_forget_seats" => {
                 if self.store.dir.demo {
                     return Err("KeychainRefused: a demo store owns no real seat items".to_string());
@@ -679,6 +703,13 @@ fn tool_input_schema(name: &str) -> Value {
             },
             "required": ["account"],
         }),
+        "tower_renew" => json!({
+            "type": "object",
+            "properties": {
+                "email": {"type": "string", "description": "The retained seat's email."},
+            },
+            "required": ["email"],
+        }),
         _ => json!({"type": "object", "properties": {}}),
     }
 }
@@ -697,6 +728,7 @@ fn tool_description(name: &str) -> &'static str {
         "tower_alert_ack" => "Record a threshold level as already announced for one account window, so the app will not announce it again until the window resets.",
         "tower_retrust" => "One keychain read of the remembered Claude seats with the system dialog allowed; macOS asks Always Allow once per seat. Cooldown-limited per server process.",
         "tower_forget_seats" => "Delete every Tower-owned seat item from the keychain. Destructive and irreversible: seats must be retained again from a verified login.",
+        "tower_renew" => "Renew one retained seat from its refresh token and store the new pair, exactly as the poll does. Refused with a named error outside the 30-minute lead, for the active login, or when retention is off.",
         _ => "Tower tool",
     }
 }

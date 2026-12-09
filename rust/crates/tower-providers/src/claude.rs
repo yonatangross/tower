@@ -229,6 +229,203 @@ pub fn email(token: &str) -> Result<Option<String>, String> {
     Ok(parsed.resolved_email().map(str::to_string))
 }
 
+// MARK: Seat renewal (#58)
+
+/// The renewal step the refresh loop runs before a retained seat's access
+/// token dies, plus the one retry it gets when the usage endpoint refuses a
+/// token early. Endpoint, body and client id are what Claude Code itself
+/// sends: POST platform.claude.com/v1/oauth/token with a refresh_token grant.
+///
+/// The one seat Tower never renews is the active login: Claude Code renews
+/// that pair itself, and presenting the same refresh token from two processes
+/// could rotate it out from under the CLI. Everything the CLI no longer holds
+/// is Tower's to keep alive.
+pub const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+pub const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+/// Renew this long before expiry. The poll runs every 300s, so a 30-minute
+/// lead gives about six cycles for a renewal to land before the seat would
+/// read needs-login; a failed attempt costs nothing while the token works.
+pub const RENEW_LEAD_SECS: f64 = 30.0 * 60.0;
+/// Service prefix of Tower-owned seat items; anything else is not Tower's to
+/// renew.
+pub const OWNED_SERVICE_PREFIX: &str = "Tower-seat-";
+
+/// What one credential is to the renewer. Times are Apple-epoch seconds,
+/// matching the store and the keychain payload.
+pub struct RenewalSeat {
+    pub service: String,
+    pub email_hint: Option<String>,
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub scopes: Vec<String>,
+    pub expires_at_unix: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewalDecision {
+    /// The CLI credential, or a foreign item: not Tower's to renew.
+    NotRetained,
+    /// The seat the CLI currently holds; Claude Code renews it.
+    ActiveSeat,
+    /// Tower could not verify which seat the CLI holds, so every retained
+    /// seat may be it. Failing closed here is what keeps an unreadable
+    /// default item from letting Tower rotate the refresh token under the
+    /// live session.
+    PossiblyActive,
+    /// A retained seat with nothing to present.
+    NoRefreshToken,
+    /// Renewable, but its access token is good for longer than the lead.
+    Fresh,
+    /// Renewable and inside the lead, or already expired.
+    Due,
+}
+
+/// `active_email` is the VERIFIED active login, never the credential's own
+/// hint. None means Tower could not establish the active seat at all, which
+/// is a refusal, not a pass: nil used to let every seat renew, including the
+/// live one.
+pub fn renewal_decision(
+    seat: &RenewalSeat,
+    active_email: Option<&str>,
+    now_unix: f64,
+) -> RenewalDecision {
+    if !seat.service.starts_with(OWNED_SERVICE_PREFIX) {
+        return RenewalDecision::NotRetained;
+    }
+    if let Some(active) = active_email {
+        if seat.email_hint.as_deref() == Some(active) {
+            return RenewalDecision::ActiveSeat;
+        }
+    } else {
+        return RenewalDecision::PossiblyActive;
+    }
+    if seat.refresh_token.as_deref().unwrap_or("").is_empty() {
+        return RenewalDecision::NoRefreshToken;
+    }
+    let Some(expires) = seat.expires_at_unix else {
+        return RenewalDecision::Due;
+    };
+    if expires - RENEW_LEAD_SECS <= now_unix {
+        RenewalDecision::Due
+    } else {
+        RenewalDecision::Fresh
+    }
+}
+
+/// Whether this seat may be renewed at all, ignoring the clock. Used for the
+/// retry after a 401, where the server has already decided the token is not
+/// good.
+pub fn renewal_can_attempt(seat: &RenewalSeat, active_email: Option<&str>) -> bool {
+    matches!(
+        renewal_decision(seat, active_email, f64::NEG_INFINITY),
+        RenewalDecision::Fresh | RenewalDecision::Due
+    )
+}
+
+/// The server refused the refresh token itself: HTTP 400 whose OAuth error
+/// field is invalid_grant, or 401. The token is dead; presenting it again
+/// every five minutes would only add noise.
+pub struct Rejected(pub String);
+
+/// Anything else: offline, a 5xx, a malformed answer. The token may still be
+/// good, so the next cycle tries again.
+pub struct RenewUnavailable(pub String);
+
+pub enum RenewalOutcome {
+    Renewed {
+        access_token: String,
+        refresh_token: String,
+        scopes: Vec<String>,
+        expires_at_unix: f64,
+    },
+    Rejected(String),
+    Unavailable(String),
+}
+
+/// Parse one token-endpoint answer. Pure so tests never need a socket; the
+/// network shell below is the only part that can fail offline.
+pub fn parse_token_reply(status: u16, data: &[u8], now_unix: f64, prior_refresh: &str, prior_scopes: &[String]) -> RenewalOutcome {
+    if !(200..300).contains(&status) {
+        if status == 401 {
+            return RenewalOutcome::Rejected("HTTP 401".to_string());
+        }
+        if status == 400 {
+            let code = serde_json::from_slice::<serde_json::Value>(data)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                .unwrap_or_else(|| "no error code".to_string());
+            if code == "invalid_grant" {
+                return RenewalOutcome::Rejected(code);
+            }
+            return RenewalOutcome::Unavailable(format!("HTTP 400 {code}"));
+        }
+        return RenewalOutcome::Unavailable(format!("HTTP {status}"));
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(data) else {
+        return RenewalOutcome::Unavailable("malformed token response".to_string());
+    };
+    let access = json.get("access_token").and_then(|v| v.as_str()).unwrap_or("");
+    let expires_in = json.get("expires_in").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if access.is_empty() || expires_in <= 0.0 {
+        return RenewalOutcome::Unavailable("malformed token response".to_string());
+    }
+    // A server that does not rotate the refresh token keeps the old one valid.
+    let refresh = json
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(prior_refresh)
+        .to_string();
+    let scopes = json
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .map(|s| s.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| prior_scopes.to_vec());
+    RenewalOutcome::Renewed {
+        access_token: access.to_string(),
+        refresh_token: refresh,
+        scopes,
+        expires_at_unix: now_unix + expires_in,
+    }
+}
+
+/// One renewal request against the live endpoint.
+pub fn renew_seat(seat: &RenewalSeat, now_unix: f64) -> RenewalOutcome {
+    let Some(refresh) = seat.refresh_token.as_deref().filter(|s| !s.is_empty()) else {
+        return RenewalOutcome::Rejected("no refresh token".to_string());
+    };
+    let mut body = serde_json::json!({
+        "grant_type": "refresh_token",
+        "refresh_token": refresh,
+        "client_id": CLIENT_ID,
+    });
+    if !seat.scopes.is_empty() {
+        body["scope"] = serde_json::Value::String(seat.scopes.join(" "));
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .user_agent(USER_AGENT)
+        // The 401/400 distinction is the whole point of the renewal verdict:
+        // a refused refresh token is dead and dropped, anything else retries.
+        // Errors must arrive as responses, not transport failures.
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let resp = agent
+        .post(TOKEN_URL)
+        .header("Content-Type", "application/json")
+        .send(body.to_string());
+    match resp {
+        Err(_) => RenewalOutcome::Unavailable("network error".to_string()),
+        Ok(mut r) => {
+            let status = r.status().as_u16();
+            let data = r.body_mut().read_to_vec().unwrap_or_default();
+            parse_token_reply(status, &data, now_unix, refresh, &seat.scopes)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,7 +461,7 @@ mod tests {
         let t = parse_iso_date("2026-07-24T23:10:00.499475+00:00");
         assert!(t.is_some());
         let z = parse_iso_date("2026-07-24T23:10:00Z");
-        assert_eq!(z, t.map(|v| v)); // same instant, fraction irrelevant
+        assert_eq!(z, t); // same instant, fraction irrelevant
         assert!(parse_iso_date("not-a-date").is_none());
         assert!(parse_iso_date("").is_none());
         // Offset form shifts the instant.
@@ -294,5 +491,117 @@ mod tests {
         assert!(shape.contains("fable/model{"));
         assert!(!shape.contains("88"), "numbers must never reach the shape");
         assert!(!shape.contains("2026"), "dates must never reach the shape");
+    }
+
+    fn seat(service: &str, hint: Option<&str>, refresh: Option<&str>, expires: Option<f64>) -> RenewalSeat {
+        RenewalSeat {
+            service: service.to_string(),
+            email_hint: hint.map(str::to_string),
+            access_token: "at".to_string(),
+            refresh_token: refresh.map(str::to_string),
+            scopes: vec![],
+            expires_at_unix: expires,
+        }
+    }
+
+    const NOW: f64 = 1_785_000_000.0;
+
+    #[test]
+    fn decision_matrix_matches_swift() {
+        let retained = format!("{OWNED_SERVICE_PREFIX}seat@example.com");
+        // Foreign service is never Tower's.
+        assert_eq!(
+            renewal_decision(&seat("Claude Code-credentials", None, Some("r"), Some(NOW)), Some("a@b.c"), NOW),
+            RenewalDecision::NotRetained
+        );
+        // The verified active seat is Claude Code's own job.
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("live@example.com"), Some("r"), Some(NOW)), Some("live@example.com"), NOW),
+            RenewalDecision::ActiveSeat
+        );
+        // No verified active seat: fail closed, renew nothing.
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("x@example.com"), Some("r"), Some(NOW)), None, NOW),
+            RenewalDecision::PossiblyActive
+        );
+        // Nothing to present.
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("x@example.com"), None, Some(NOW)), Some("a@b.c"), NOW),
+            RenewalDecision::NoRefreshToken
+        );
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("x@example.com"), Some(""), Some(NOW)), Some("a@b.c"), NOW),
+            RenewalDecision::NoRefreshToken
+        );
+        // Outside the lead: fresh. Inside: due. Expired: due.
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("x@example.com"), Some("r"), Some(NOW + 3600.0)), Some("a@b.c"), NOW),
+            RenewalDecision::Fresh
+        );
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("x@example.com"), Some("r"), Some(NOW + 60.0)), Some("a@b.c"), NOW),
+            RenewalDecision::Due
+        );
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("x@example.com"), Some("r"), Some(NOW - 5.0)), Some("a@b.c"), NOW),
+            RenewalDecision::Due
+        );
+        // No expiry at all renews: an unreadable expiry is as good as due.
+        assert_eq!(
+            renewal_decision(&seat(&retained, Some("x@example.com"), Some("r"), None), Some("a@b.c"), NOW),
+            RenewalDecision::Due
+        );
+    }
+
+    #[test]
+    fn can_attempt_ignores_the_clock() {
+        let retained = format!("{OWNED_SERVICE_PREFIX}seat@example.com");
+        let fresh_seat = seat(&retained, Some("x@example.com"), Some("r"), Some(NOW + 86_400.0));
+        assert!(renewal_can_attempt(&fresh_seat, Some("a@b.c")));
+        let active = seat(&retained, Some("live@example.com"), Some("r"), Some(NOW + 86_400.0));
+        assert!(!renewal_can_attempt(&active, Some("live@example.com")));
+        assert!(!renewal_can_attempt(&fresh_seat, None), "unverified active fails closed");
+    }
+
+    #[test]
+    fn token_reply_verdicts() {
+        // 401 and invalid_grant are the only death verdicts.
+        match parse_token_reply(401, b"{}", NOW, "old", &[]) {
+            RenewalOutcome::Rejected(m) => assert_eq!(m, "HTTP 401"),
+            _ => panic!("401 must reject"),
+        }
+        match parse_token_reply(400, br#"{"error": "invalid_grant"}"#, NOW, "old", &[]) {
+            RenewalOutcome::Rejected(m) => assert_eq!(m, "invalid_grant"),
+            _ => panic!("invalid_grant must reject"),
+        }
+        // Any other 400 is a hiccup, not a verdict: one bad answer must not
+        // drop every seat's refresh token.
+        match parse_token_reply(400, br#"{"error": "bad_request"}"#, NOW, "old", &[]) {
+            RenewalOutcome::Unavailable(_) => {}
+            _ => panic!("other 400 must stay retryable"),
+        }
+        match parse_token_reply(500, b"", NOW, "old", &[]) {
+            RenewalOutcome::Unavailable(_) => {}
+            _ => panic!("5xx retries"),
+        }
+        // A rotating answer replaces both tokens; a non-rotating one keeps the
+        // old refresh token valid.
+        match parse_token_reply(200, br#"{"access_token": "new", "refresh_token": "r2", "expires_in": 3600}"#, NOW, "old", &[]) {
+            RenewalOutcome::Renewed { access_token, refresh_token, expires_at_unix, .. } => {
+                assert_eq!(access_token, "new");
+                assert_eq!(refresh_token, "r2");
+                assert!((expires_at_unix - (NOW + 3600.0)).abs() < 0.5);
+            }
+            _ => panic!("good reply renews"),
+        }
+        match parse_token_reply(200, br#"{"access_token": "new", "expires_in": 3600}"#, NOW, "old", &[]) {
+            RenewalOutcome::Renewed { refresh_token, .. } => assert_eq!(refresh_token, "old"),
+            _ => panic!("missing refresh_token keeps the old one"),
+        }
+        // Malformed successes are retryable, never fatal.
+        match parse_token_reply(200, b"not json", NOW, "old", &[]) {
+            RenewalOutcome::Unavailable(_) => {}
+            _ => panic!("malformed retries"),
+        }
     }
 }
