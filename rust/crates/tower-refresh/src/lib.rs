@@ -157,6 +157,212 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
     }
 }
 
+// MARK: Cursor cycle
+
+/// The label row the Cursor IDE publishes in its own state database. Tower
+/// reads it for display only: since 2026-10-31 nothing read from the Cursor
+/// app is ever sent to a network host, because its stored token is opaque and
+/// refused by the dashboard route.
+pub struct CursorLabel {
+    pub email: String,
+    pub plan: String,
+}
+
+/// Read cachedEmail and stripeMembershipType out of Cursor's state.vscdb with
+/// the sqlite3 CLI (no linking, and the shell tool tolerates the locked-db
+/// journal modes the editor leaves behind). Missing db, missing keys and a
+/// missing CLI all read as None: the row falls back, never fails.
+pub fn cursor_label(home: &std::path::Path) -> Option<CursorLabel> {
+    let db = home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
+    if !db.exists() {
+        return None;
+    }
+    let read = |key: &str| -> Option<String> {
+        let sql = format!(
+            "SELECT value FROM ItemTable WHERE key='cursorAuth/{key}'"
+        );
+        let out = std::process::Command::new("/usr/bin/sqlite3")
+            .arg("-readonly")
+            .arg(&db)
+            .arg(&sql)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    let email = read("cachedEmail")?;
+    let plan = read("stripeMembershipType").unwrap_or_else(|| "?".to_string());
+    Some(CursorLabel { email, plan })
+}
+
+/// The Cursor half of a refresh cycle: Tower's own sign-in from the keychain,
+/// renewed a week ahead of expiry, then the dashboard read folded into the
+/// roster. Outcome vocabulary matches Swift exactly; a refusal is loud and
+/// never looks like absence. NotConfigured (no sign-in, no Cursor install)
+/// stays silent so the section can hide.
+pub fn refresh_cursor(store: &Store) -> RefreshReport {
+    if store.dir.demo {
+        return RefreshReport::err(
+            vec!["refresh: demo mode never networks".to_string()],
+            "demo mode never networks".to_string(),
+        );
+    }
+    let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let label = cursor_label(&home);
+    let raw = tower_keychain::seats::read_owned_item(
+        tower_providers::cursor::SIGNIN_SERVICE,
+        tower_providers::cursor::SIGNIN_ACCOUNT,
+    );
+    let Some(raw) = raw else {
+        // An item another signer wrote (the Swift app owns the sign-in until
+        // the Rust build connects its own) reads as unreadable, never as
+        // absent: writing connectNeeded over a working sign-in would send the
+        // operator to reconnect a connection that is fine.
+        if tower_keychain::seats::owned_item_exists(
+            tower_providers::cursor::SIGNIN_SERVICE,
+            tower_providers::cursor::SIGNIN_ACCOUNT,
+        ) {
+            return RefreshReport::ok(
+                vec!["cursor: sign-in owned by another build; skipped".to_string()],
+                None,
+            );
+        }
+        if label.is_none() {
+            return RefreshReport::ok(
+                vec!["cursor: not configured".to_string()],
+                None,
+            );
+        }
+        return write_cursor_error(
+            store,
+            &label,
+            tower_providers::cursor::CONNECT_REASON,
+        );
+    };
+    let mut tokens: tower_providers::cursor::Tokens = match serde_json::from_slice(&raw) {
+        Ok(t) => t,
+        Err(_) => {
+            return write_cursor_error(store, &label, tower_providers::cursor::CONNECT_REASON)
+        }
+    };
+
+    let now_apple = apple_now();
+    if tower_providers::cursor::needs_renewal(&tokens, now_apple) {
+        match tower_providers::cursor::renew(&tokens.refresh_token) {
+            tower_providers::cursor::Renewal::Renewed(fresh) => {
+                if let Ok(data) = serde_json::to_vec(&fresh) {
+                    let _ = tower_keychain::seats::write_seat(
+                        tower_providers::cursor::SIGNIN_SERVICE,
+                        tower_providers::cursor::SIGNIN_ACCOUNT,
+                        "Tower Cursor sign-in",
+                        &data,
+                    );
+                }
+                tokens = fresh;
+            }
+            tower_providers::cursor::Renewal::LoggedOut => {
+                let _ = tower_keychain::seats::remove_seat(
+                    tower_providers::cursor::SIGNIN_SERVICE,
+                    tower_providers::cursor::SIGNIN_ACCOUNT,
+                    "Tower Cursor sign-in",
+                );
+                return write_cursor_error(store, &label, tower_providers::cursor::SIGNED_OUT_REASON);
+            }
+            tower_providers::cursor::Renewal::Failed => {
+                // Keep the current token while it still works; once expired,
+                // the only fix is a new sign-in.
+                let expired = tower_providers::cursor::jwt_expiry(&tokens.access_token)
+                    .map(|exp| exp <= now_apple)
+                    .unwrap_or(true);
+                if expired {
+                    return write_cursor_error(
+                        store,
+                        &label,
+                        tower_providers::cursor::SIGNED_OUT_REASON,
+                    );
+                }
+            }
+        }
+    }
+
+    let (email, plan) = match &label {
+        Some(l) => (l.email.clone(), l.plan.clone()),
+        None => ("cursor@tower.local".to_string(), "?".to_string()),
+    };
+    match tower_providers::cursor::fetch_bearer(&tokens.access_token, &email, &plan, now_apple) {
+        tower_providers::cursor::Outcome::Ok(reading) => {
+            let mut accounts = match store.load() {
+                Ok(o) => o.accounts,
+                Err(e) => {
+                    return RefreshReport::err(
+                        vec![format!("cursor: cannot read the store: {e}")],
+                        format!("cannot read the store: {e}"),
+                    )
+                }
+            };
+            let key = format!("cursor:{email}");
+            let mut snap = accounts.get(&key).cloned().unwrap_or_else(|| {
+                let mut s = blank_snapshot(&email);
+                s.provider = Some(tower_core::Provider::Cursor);
+                s.nickname = nickname_from(&email);
+                s
+            });
+            tower_providers::fold::apply_cursor_reading(&mut snap, &reading, now_apple);
+            snap.provider = Some(tower_core::Provider::Cursor);
+            accounts.insert(key.clone(), snap);
+            match store.save(&accounts) {
+                Ok(()) => RefreshReport::ok(vec![format!("cursor: {key} captured")], Some(key)),
+                Err(e) => RefreshReport::err(
+                    vec![format!("cursor: the store would not save: {e}")],
+                    format!("the store would not save: {e}"),
+                ),
+            }
+        }
+        tower_providers::cursor::Outcome::ConnectNeeded(reason) => {
+            write_cursor_error(store, &label, &reason)
+        }
+        tower_providers::cursor::Outcome::Rejected(code) => write_cursor_error(
+            store,
+            &label,
+            &tower_providers::cursor::refused_own_reason(code),
+        ),
+        other => RefreshReport::err(
+            vec![format!("cursor: usage unavailable ({other:?})")],
+            "cursor usage unavailable".to_string(),
+        ),
+    }
+}
+
+/// Loud error write for the cursor row: the failure must never look like
+/// absence or zero spend, so it is recorded on the row itself.
+fn write_cursor_error(
+    store: &Store,
+    label: &Option<CursorLabel>,
+    reason: &str,
+) -> RefreshReport {
+    let email = label
+        .as_ref()
+        .map(|l| l.email.clone())
+        .unwrap_or_else(|| "cursor@tower.local".to_string());
+    let key = format!("cursor:{email}");
+    if let Ok(mut outcome) = store.load() {
+        let mut snap = outcome.accounts.get(&key).cloned().unwrap_or_else(|| {
+            let mut s = blank_snapshot(&email);
+            s.provider = Some(tower_core::Provider::Cursor);
+            s.nickname = nickname_from(&email);
+            s
+        });
+        snap.last_error = Some(reason.to_string());
+        snap.provider = Some(tower_core::Provider::Cursor);
+        outcome.accounts.insert(key, snap);
+        let _ = store.save(&outcome.accounts);
+    }
+    RefreshReport::err(vec![format!("cursor: {reason}")], reason.to_string())
+}
+
 fn blank_snapshot(email: &str) -> AccountSnapshot {
     AccountSnapshot {
         email: email.to_string(),

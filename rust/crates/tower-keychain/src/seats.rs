@@ -335,6 +335,65 @@ unsafe fn read_one(service: &str, account: &str, label: &str) -> Result<Option<V
     Ok(Some(bytes))
 }
 
+/// Whether an item exists under service+account, whoever wrote it. Existence
+/// needs no data access, so it answers true even for an item whose ACL trusts
+/// a different signer: callers use it to tell "absent" apart from "present
+/// but owned by another build", which must never read as absence.
+pub fn owned_item_exists(service: &str, account: &str) -> bool {
+    unsafe {
+        SecKeychainSetUserInteractionAllowed(0);
+        let Some(svc) = cf_string(service) else { return false };
+        let Some(acct) = cf_string(account) else { return false };
+        let one = k_sec_match_limit_one();
+        let q = cf_dictionary(&[
+            (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
+            (k_sec_attr_service() as CFTypeRef, svc.0),
+            (k_sec_attr_account() as CFTypeRef, acct.0),
+            (k_sec_match_limit() as CFTypeRef, one as CFTypeRef),
+        ]);
+        let mut item: CFTypeRef = std::ptr::null();
+        let status = SecItemCopyMatching(q.0 as CFDictionaryRef, &mut item);
+        if !item.is_null() {
+            let _obj = CFObject(item);
+        }
+        status == ERR_SEC_SUCCESS || status == ERR_SEC_INTERACTION_NOT_ALLOWED
+    }
+}
+
+/// Read one Tower-owned item's payload by service and account, in-process with
+/// interaction suppressed. Used for items outside the seat family (the Cursor
+/// sign-in), which share the trust-only-the-running-build ACL. Returns None for
+/// missing or unreadable alike: the caller's vocabulary separates absence from
+/// refusal where it matters.
+pub fn read_owned_item(service: &str, account: &str) -> Option<Vec<u8>> {
+    unsafe {
+        SecKeychainSetUserInteractionAllowed(0);
+        let svc = cf_string(service)?;
+        let acct = cf_string(account)?;
+        let one = k_sec_match_limit_one();
+        let true_val = k_cf_boolean_true();
+        let q = cf_dictionary(&[
+            (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
+            (k_sec_attr_service() as CFTypeRef, svc.0),
+            (k_sec_attr_account() as CFTypeRef, acct.0),
+            (k_sec_match_limit() as CFTypeRef, one as CFTypeRef),
+            (k_sec_return_data() as CFTypeRef, true_val),
+        ]);
+        let mut item: CFTypeRef = std::ptr::null();
+        let status = SecItemCopyMatching(q.0 as CFDictionaryRef, &mut item);
+        if status != ERR_SEC_SUCCESS || item.is_null() {
+            return None;
+        }
+        let obj = CFObject(item);
+        let len = CFDataGetLength(obj.0 as CFDataRef);
+        let ptr = CFDataGetBytePtr(obj.0 as CFDataRef);
+        if ptr.is_null() || len <= 0 {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(ptr, len as usize).to_vec())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
