@@ -1,0 +1,52 @@
+TOWER RUST UI · approved design v3                       2026-12-09
+======================================================================
+Approved by operator word "go" after the four named flaws of the old
+design: unreadable rings, flat type hierarchy, spreadsheet density,
+color noise. This file is the immutable reference; the build compares
+against it and nothing else.
+
+LAYOUT, top to bottom (one panel, dark)
+----------------------------------------------------------------------
+1. VERDICT - the only big type on screen: YES / SWITCH / CAN'T TELL
+   plus one human sentence ("yai2g has the whole week ahead of it",
+   "y2g runs out in ~10h. yai2g is ready.")
+2. SWITCH ACTION - when the verdict is SWITCH, one big primary
+   button: [ /login to <target> ]. Absent in YES state.
+3. ACTIVE SEAT CARD - big room percent, reset time + countdown,
+   two pace needles (5h, week) each with a one-line pace read
+   ("even pace, calm" / "4d of headroom"). Red when switching away.
+4. THE WEEK - horizontal lanes, one per seat, now at left flowing
+   right across weekday columns. Each lane carries its refill
+   marker and label ("refill Tue 08:59"). Capped seats colored,
+   everything else monochrome. Clusterings must be visible at a
+   glance. THE RINGS ARE DEAD.
+5. PROVIDER ROWS - compact one-liners: codex/cursor/openrouter with
+   state and one action each where relevant ([connect]).
+6. FOOTER - freshness ("read 1m ago"), classic toggle, re-trust,
+   quit.
+
+STATES
+----------------------------------------------------------------------
+YES          green verdict, no button, calm copy
+SWITCH       orange verdict, big button primary, active card red
+CAN'T TELL   verdict orange-grey, "?" where numbers would be -
+             unknown never reads as zero anywhere, the repo rule
+======================================================================
+
+ROUND 2 APPROVAL (same session, operator word "ok go")
+----------------------------------------------------------------------
+The hierarchy correction, approved as rendered in the browser:
+1. verdict is a small letterspaced STATE TAG, color carries it
+2. the hero is TIME-WORDS at 21px: "fine for 4 days · then yai2g
+   refills Wednesday" - the unit the operator thinks in
+3. THE ATTENTION STRIP directly under: the few things needing the
+   operator, each with its inline action button. Actionable rows
+   first, informational rows (codex full, nothing to do) after.
+   This strip is the product; everything below is reference.
+4. then the active card, week lanes, credits, providers, footer.
+Attention-strip items do not duplicate in provider rows: while a
+fact is triaged in the strip its provider row goes quiet.
+Credits: decision models only (jev, clef as real entries exist),
+never-entered models show "?" not zero; stale entries are named
+with their age. Ticks: amber at $10, red at $5.
+======================================================================

@@ -206,6 +206,7 @@ pub fn remove_seat(service: &str, account: &str, label: &str) -> Option<String> 
 
 /// One listed seat item's coordinates plus its payload, when the ACL lets this
 /// build read it.
+#[derive(Clone)]
 pub struct SeatRecord {
     pub service: String,
     pub account: String,
@@ -214,26 +215,101 @@ pub struct SeatRecord {
 }
 
 /// A seat item that exists but would not read, with the status the read got.
+#[derive(Clone)]
 pub struct UnreadableSeat {
     pub service: String,
     pub account: String,
     pub status: OSStatus,
 }
 
+#[derive(Clone)]
 pub struct SeatReadout {
     pub records: Vec<SeatRecord>,
     pub unreadable: Vec<UnreadableSeat>,
 }
 
-/// List every Tower-owned seat item, then read each payload one at a time.
-/// Listing and reading are separate calls because macOS 26 rejects
-/// kSecMatchLimitAll combined with kSecReturnData with errSecParam even when
-/// nothing matches (measured in the Swift app, 2026-09-13). A denied read is
-/// reported per item, never as a failure of the whole scan.
-///
-/// `interaction` true maps to the operator's explicit re-trust: the one read
-/// that may show the Keychain dialog. Background scans always pass false.
+// MARK: Launch cache backoff
+
+/// The vault backoff from AccountRefresh.swift: a failed read counts as the
+/// attempt, the next real keychain read waits out the backoff, and a signer
+/// refusal (-25308 locked/failed, -25293 not trusted) costs the longer wait
+/// because it rarely changes inside a minute while an unlock recovers inside
+/// ten. User-initiated retrust reads bypass the cache entirely: the panel
+/// button must always reach the keychain, or Always Allow never appears.
+const READ_RETRY_BACKOFF: f64 = 60.0;
+const SIGNER_REFUSAL_RETRY_BACKOFF: f64 = 600.0;
+
+struct CacheEntry {
+    attempted_at_unix: f64,
+    outcome: Result<SeatReadout, String>,
+    refusal_only: bool,
+}
+
+static LAUNCH_CACHE: std::sync::Mutex<Option<CacheEntry>> = std::sync::Mutex::new(None);
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn is_signer_refusal(outcome: &Result<SeatReadout, String>) -> bool {
+    match outcome {
+        Err(e) => e.contains("-25308") || e.contains("-25293"),
+        Ok(_) => false,
+    }
+}
+
+/// Read the retained seats with the vault's backoff semantics. Silent scans
+/// inside the backoff answer from the launch cache instead of touching the
+/// keychain again; interaction reads always go through.
 pub fn read_seats(interaction: bool) -> Result<SeatReadout, String> {
+    if !interaction {
+        if let Ok(cache) = LAUNCH_CACHE.lock() {
+            if let Some(entry) = cache.as_ref() {
+                let wait = if entry.refusal_only { SIGNER_REFUSAL_RETRY_BACKOFF } else { READ_RETRY_BACKOFF };
+                if unix_now() - entry.attempted_at_unix < wait {
+                    return entry.outcome.clone();
+                }
+            }
+        }
+    }
+    let outcome = scan_seats(interaction);
+    let refusal = is_signer_refusal(&outcome);
+    if let Ok(mut cache) = LAUNCH_CACHE.lock() {
+        *cache = Some(CacheEntry {
+            attempted_at_unix: unix_now(),
+            outcome: outcome.clone(),
+            refusal_only: refusal,
+        });
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn refusal_detection_matches_the_two_signer_statuses() {
+        assert!(is_signer_refusal(&Err("list failed (-25308)".to_string())));
+        assert!(is_signer_refusal(&Err("list failed (-25293)".to_string())));
+        assert!(!is_signer_refusal(&Err("list failed (-50)".to_string())));
+        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![] })));
+    }
+}
+
+/// The raw keychain scan: list every Tower-owned seat item, then read each
+/// payload one at a time. Listing and reading are separate calls because
+/// macOS 26 rejects kSecMatchLimitAll combined with kSecReturnData with
+/// errSecParam even when nothing matches (measured in the Swift app,
+/// 2026-09-13). A denied read is reported per item, never as a failure of
+/// the whole scan. `interaction` true maps to the operator's explicit
+/// re-trust: the one read that may show the Keychain dialog. Background scans
+/// always pass false. Callers almost always want read_seats, which applies
+/// the vault backoff.
+fn scan_seats(interaction: bool) -> Result<SeatReadout, String> {
     unsafe {
         // The gate is process-wide, so both directions are pinned explicitly:
         // a background scan must never raise the dialog, and the operator's

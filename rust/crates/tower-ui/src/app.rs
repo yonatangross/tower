@@ -11,24 +11,22 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::{define_class, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSFont, NSPanel,
-    NSStatusBar, NSTextField, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSPanel, NSStatusBar, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSObject, NSRect, NSRunLoop, NSString, NSTimer};
+use objc2_foundation::{NSObject, NSRunLoop, NSString, NSTimer};
 use tower_core::AccountSnapshot;
 use tower_store::Store;
 
 use crate::render;
 
-const PANEL_WIDTH: CGFloat = 320.0;
-const ROW_HEIGHT: CGFloat = 15.0;
-const PAD: CGFloat = 10.0;
+const PANEL_WIDTH: CGFloat = 720.0;
+const PANEL_HEIGHT: CGFloat = 860.0;
 
 struct UiState {
     panel: Retained<NSPanel>,
     status_item: Retained<objc2_app_kit::NSStatusItem>,
-    rows: Vec<Retained<NSTextField>>,
+    web: crate::webpanel::WebPanel,
     store: Store,
     visible: bool,
 }
@@ -70,6 +68,29 @@ define_class!(
                 let _ = tower_keychain::seats::read_seats(true);
             });
         }
+
+        #[unsafe(method(forget:))]
+        fn forget(&self, _sender: &NSObject) {
+            // The panel's Forget button: delete every Tower-owned seat item.
+            // Destructive and user-initiated, exactly the MCP forget tool's
+            // semantics; keychain work stays off the main thread.
+            std::thread::spawn(|| {
+                let Ok(readout) = tower_keychain::seats::read_seats(false) else { return };
+                let mut coords: Vec<(String, String)> = readout
+                    .records
+                    .iter()
+                    .map(|r| (r.service.clone(), r.account.clone()))
+                    .collect();
+                for u in &readout.unreadable {
+                    coords.push((u.service.clone(), u.account.clone()));
+                }
+                coords.sort();
+                coords.dedup();
+                for (service, account) in coords {
+                    let _ = tower_keychain::seats::remove_seat(&service, &account, tower_keychain::seats::OWNERSHIP_MARKER);
+                }
+            });
+        }
     }
 );
 
@@ -86,16 +107,33 @@ fn toggle_panel_impl() {
             state.visible = false;
         } else {
             render_into(state);
-            // Position under the menubar: top-right of the screen, like
-            // every menu bar app. The exact anchor is the status item's
-            // button window when available; the fallback is fine on v1.
-            state.panel.center();
-            if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(MainThreadMarker::new().unwrap()) {
-                let frame = screen.frame();
-                let mut origin = state.panel.frame().origin;
-                origin.x = frame.size.width - PANEL_WIDTH - 12.0;
-                origin.y = frame.size.height - state.panel.frame().size.height - 24.0;
-                state.panel.setFrameOrigin(origin);
+            // Anchor to the status item button itself: the panel's top edge
+            // sits just under the menubar, horizontally centered on the
+            // button, exactly like the Swift app. Falls back to the screen
+            // corner only when the button has no window yet.
+            let mtm = MainThreadMarker::new().unwrap();
+            let mut anchored = false;
+            if let Some(button) = state.status_item.button(mtm) {
+                if let Some(win) = button.window() {
+                    let wf = win.frame();
+                    let panel_size = state.panel.frame().size;
+                    let origin = CGPoint::new(
+                        wf.origin.x + wf.size.width / 2.0 - panel_size.width / 2.0,
+                        wf.origin.y - panel_size.height - 4.0,
+                    );
+                    state.panel.setFrameOrigin(origin);
+                    anchored = true;
+                }
+            }
+            if !anchored {
+                if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) {
+                    let frame = screen.frame();
+                    let origin = CGPoint::new(
+                        frame.size.width - PANEL_WIDTH - 12.0,
+                        frame.size.height - state.panel.frame().size.height - 24.0,
+                    );
+                    state.panel.setFrameOrigin(origin);
+                }
             }
             state.panel.makeKeyAndOrderFront(None);
             state.visible = true;
@@ -106,74 +144,10 @@ fn toggle_panel_impl() {
 /// Re-render the panel rows from the persisted store. Reads no network and
 /// no keychain; the refresh thread owns those.
 fn render_into(state: &mut UiState) {
-    let now = tower_core::snapshot::apple_now();
-    let accounts: Vec<AccountSnapshot> = state
-        .store
-        .load()
-        .map(|o| o.accounts.into_values().collect())
-        .unwrap_or_default();
-
-    let active_email = tower_keychain::login_account_name();
-    let mut lines: Vec<String> = Vec::new();
-    let mut claude_rows: Vec<String> = Vec::new();
-    let mut provider_rows: Vec<String> = Vec::new();
-    for a in &accounts {
-        match a.kind() {
-            tower_core::Provider::Claude => {
-                let active = active_email
-                    .as_deref()
-                    .map(|e| e.eq_ignore_ascii_case(&a.email))
-                    .unwrap_or(false);
-                claude_rows.extend(render::seat_rows(a, active, None, now));
-                claude_rows.push(String::new());
-            }
-            other => {
-                let _ = other;
-                provider_rows.extend(render::provider_row(a, now));
-            }
-        }
-    }
-    if claude_rows.is_empty() && provider_rows.is_empty() {
-        lines.push("sign in with /login and Tower starts watching".to_string());
-    } else {
-        lines.extend(claude_rows);
-        if !provider_rows.is_empty() {
-            lines.push("──────────────────────────────────────────".to_string());
-            lines.extend(provider_rows);
-        }
-    }
-    lines.push("──────────────────────────────────────────".to_string());
-    lines.push("retrust…   forget…       updated just now".to_string());
-
-    // Grow or shrink the row pool to the line count, then reframe the panel.
-    let mtm = MainThreadMarker::new().unwrap();
-    while state.rows.len() < lines.len() {
-        let field = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-        let font = NSFont::monospacedSystemFontOfSize_weight(11.0, 0.0);
-        field.setFont(Some(&font));
-        field.setTextColor(Some(&NSColor::labelColor()));
-        state.panel.contentView().unwrap().addSubview(&field);
-        state.rows.push(field);
-    }
-    let height = lines.len() as CGFloat * ROW_HEIGHT + PAD * 2.0;
-    for (i, row) in state.rows.iter().enumerate() {
-        if i < lines.len() {
-            row.setStringValue(&NSString::from_str(&lines[i]));
-            row.setHidden(false);
-            let y = height - PAD - (i as CGFloat + 1.0) * ROW_HEIGHT;
-            row.setFrame(NSRect::new(CGPoint::new(PAD, y), CGSize::new(PANEL_WIDTH - PAD * 2.0, ROW_HEIGHT)));
-        } else {
-            row.setHidden(true);
-        }
-    }
-    let frame = state.panel.frame();
-    state.panel.setFrame_display(
-        NSRect::new(frame.origin, CGSize::new(PANEL_WIDTH, height)),
-        true,
-    );
+    let feed = crate::webpanel::live_feed(&state.store);
+    crate::webpanel::push_feed(&state.web.view, &feed);
 }
 
-/// The menubar title, recomputed on every tick from the persisted store.
 fn retitle(state: &UiState, mtm: MainThreadMarker) {
     let accounts: Vec<AccountSnapshot> = state
         .store
@@ -188,8 +162,19 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
                 .map(|e| e.eq_ignore_ascii_case(&a.email))
                 .unwrap_or(false)
     });
+    let ahead = active
+        .and_then(|a| {
+            let now = tower_core::snapshot::apple_now();
+            let samples = state.store.pace_samples();
+            let burn = samples
+                .get(&a.email)
+                .and_then(|rows| tower_core::pace::burn(rows, tower_core::pace::size_of(a), now))?;
+            let even = 100.0 / 5.0;
+            Some(burn.five_hour_per_hour.map(|r| r > even * 1.15).unwrap_or(false))
+        })
+        .unwrap_or(false);
     if let Some(button) = state.status_item.button(mtm) {
-        button.setTitle(&NSString::from_str(&render::menubar_title(active)));
+        button.setTitle(&NSString::from_str(&render::menubar_title(active, ahead)));
     }
 }
 
@@ -219,7 +204,7 @@ pub fn run(store: Store) -> Result<(), String> {
     // The mtm-gated alloc is what keeps construction on the main thread.
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
-        CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(PANEL_WIDTH, 200.0)),
+        CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(PANEL_WIDTH, PANEL_HEIGHT)),
         style,
         NSBackingStoreType::Buffered,
         false,
@@ -229,11 +214,14 @@ pub fn run(store: Store) -> Result<(), String> {
     panel.setTitle(&NSString::from_str(""));
     panel.setTitlebarAppearsTransparent(true);
 
+    let web = crate::webpanel::new_web_panel(mtm);
+    panel.contentView().unwrap().addSubview(&web.view);
+
     STATE.with(|s| {
         *s.borrow_mut() = Some(UiState {
             panel: panel.clone(),
             status_item: status_item.clone(),
-            rows: Vec::new(),
+            web,
             store: store.clone(),
             visible: false,
         });

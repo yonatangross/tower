@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tower</title>
+<style>
+:root{
+  --bg:#131315; --card:#1c1c1f; --card2:#232327; --line:#2e2e33;
+  --tx:#f2f2f4; --tx2:#9c9ca4; --tx3:#63636b;
+  --yes:#34c77b; --switch:#f0a13c; --bad:#e5534b; --unk:#8a8a92;
+  --accent:#7c7cff;
+  font-size:15px;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:var(--bg)}
+body{
+  font-family:-apple-system,"SF Pro Text",system-ui,sans-serif;
+  color:var(--tx); padding:28px 28px 14px; width:720px;
+  -webkit-font-smoothing:antialiased; user-select:none; cursor:default;
+}
+
+/* 1. verdict - the only big type on screen */
+#verdict{font-size:15px;font-weight:800;letter-spacing:2.5px;line-height:1;text-transform:uppercase}
+#verdict.yes{color:var(--yes)} #verdict.switch{color:var(--switch)} #verdict.canttell{color:var(--unk)}
+#sentence{font-size:21px;color:var(--tx);margin-top:8px;font-weight:600;letter-spacing:-.2px}
+
+/* 2. the one big button */
+#act{margin-top:16px;display:none}
+#act.show{display:block}
+#act button{
+  background:linear-gradient(#8d8dff,#6a6af0);color:#fff;border:0;width:100%;
+  padding:13px;border-radius:10px;font:inherit;font-size:17px;font-weight:700;cursor:pointer;
+  box-shadow:inset 0 1px .4px #ffffffa0,0 0 18px #7c7cff30;
+}
+#act button:active{filter:brightness(1.15)}
+
+/* the attention strip: what needs the operator, inline actions */
+#attention{margin-top:14px;display:flex;flex-direction:column;gap:6px}
+.atrow{display:flex;align-items:center;gap:10px;background:var(--card);border-radius:10px;
+  padding:9px 14px;font-size:13.5px}
+.atrow .adot{width:7px;height:7px;border-radius:50%;flex:none}
+.atrow.act .adot{background:var(--switch)} .atrow.bad .adot{background:var(--bad)} .atrow.info .adot{background:var(--tx3)}
+.atrow .atext{flex:1;color:var(--tx)} .atrow .atext b{font-weight:700}
+.atrow .atdim{color:var(--tx2)}
+.atrow button{background:var(--card2);color:var(--tx);border:0;padding:5px 13px;border-radius:7px;
+  font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;flex:none}
+
+/* 3. active seat card */
+#card{
+  margin-top:18px;background:var(--card);border-radius:14px;padding:18px 20px 16px;
+  box-shadow:0 1px 0 #ffffff10 inset,0 8px 24px #00000050;position:relative;
+}
+#card.away{box-shadow:0 1px 0 #ffffff10 inset,0 0 0 1.5px #e5534b66,0 8px 24px #00000050}
+#cardhead{display:flex;align-items:baseline;gap:8px}
+#cardnick{font-size:19px;font-weight:700}
+#cardplan{color:var(--tx3);font-size:13px}
+#carduse{margin-left:auto;font-size:11px;font-weight:700;color:var(--yes);background:#34c77b1e;
+  padding:3px 9px;border-radius:20px;letter-spacing:.4px;text-transform:uppercase}
+#bignum{font-size:44px;font-weight:800;letter-spacing:-1px;margin-top:6px;line-height:1}
+#bignum .unit{font-size:22px;font-weight:600;color:var(--tx2)}
+#cardsub{color:var(--tx2);font-size:13.5px;margin-top:4px}
+.pacerow{display:flex;align-items:center;gap:10px;margin-top:12px}
+.pacerow .wname{width:42px;color:var(--tx3);font-size:12px;font-weight:600}
+.pacetrack{flex:1;height:7px;background:var(--card2);border-radius:3px;position:relative}
+.pacefill{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--tx3)}
+.pacedot{position:absolute;top:50%;width:13px;height:13px;border-radius:50%;background:var(--tx);
+  transform:translate(-50%,-50%);box-shadow:0 0 6px #00000080}
+.paceeven{position:absolute;top:-4px;bottom:-4px;width:2px;background:#ffffff70}
+.pacenote{width:150px;color:var(--tx2);font-size:12px;text-align:right}
+
+/* 4. the week lanes */
+#week{margin-top:26px}
+#weektitle{font-size:12px;font-weight:700;letter-spacing:1.2px;color:var(--tx3);text-transform:uppercase}
+#weeksub{color:var(--tx3);font-size:12px;margin-top:2px}
+#daygrid{display:flex;margin:14px 0 0 112px;position:relative}
+#daygrid span{flex:1;font-size:10.5px;color:var(--tx3);font-weight:600}
+.lane{display:flex;align-items:center;height:30px}
+.lane .lname{width:104px;font-size:13px;font-weight:600;color:var(--tx2);text-align:right;padding-right:8px}
+.lane .ltrack{flex:1;position:relative;height:22px}
+.lane .lrule{position:absolute;left:0;right:0;top:50%;height:1px;background:var(--line)}
+.lane .ldot{position:absolute;top:50%;width:9px;height:9px;border-radius:50%;
+  transform:translate(-50%,-50%);background:var(--tx2)}
+.lane.capped .ldot{background:var(--bad);box-shadow:0 0 8px #e5534b60}
+.lane.active .ldot{background:var(--yes);box-shadow:0 0 8px #34c77b60}
+.lane .llabel{position:absolute;top:50%;transform:translate(12px,-50%);font-size:10.5px;color:var(--tx3);white-space:nowrap}
+.lane.capped .llabel{color:var(--bad)}
+.lane .lnow{position:absolute;top:-3px;bottom:-3px;left:0;width:1.5px;background:#ffffff50}
+
+/* 5. provider rows */
+#providers{margin-top:22px;border-top:1px solid var(--line);padding-top:4px}
+.prow{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid #2e2e3340}
+.prow:last-child{border-bottom:0}
+.prow .pname{width:90px;font-weight:700;font-size:13.5px}
+.prow .pline{color:var(--tx2);font-size:13px;flex:1}
+.prow .pline .hot{color:var(--bad)}
+.prow button{background:var(--card2);color:var(--tx);border:0;padding:5px 13px;border-radius:7px;
+  font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+.spark{display:flex;align-items:flex-end;gap:2px;height:18px}
+.spark i{width:4px;background:var(--accent);border-radius:1px;opacity:.75}
+
+/* provider monogram tiles + model tags */
+.tile{width:20px;height:20px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;
+  font-size:10px;font-weight:800;color:#fff;flex:none;letter-spacing:.2px}
+.mtag{font-size:10.5px;font-weight:600;color:var(--tx3);background:var(--card2);padding:1px 6px;border-radius:5px;margin-left:6px}
+.how{color:var(--tx3);font-size:11px;display:block;margin-top:1px}
+.pcol{display:flex;flex-direction:column;flex:1;min-width:0}
+
+/* credits: decision-model money gauges, amber at $10, red at $5 */
+#credits{margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
+#creditstitle{font-size:12px;font-weight:700;letter-spacing:1.2px;color:var(--tx3);text-transform:uppercase}
+.crow{display:flex;align-items:center;gap:10px;padding:8px 2px}
+.crow .cname{width:56px;font-weight:700;font-size:13.5px}
+.crow .ctrack{flex:1;height:8px;background:var(--card2);border-radius:4px;position:relative}
+.crow .cfill{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--yes)}
+.crow .cfill.warn{background:var(--switch)} .crow .cfill.low{background:var(--bad)}
+.crow .ctick{position:absolute;top:-2px;bottom:-2px;width:1.5px}
+.crow .ctick.t10{background:#f0a13c66} .crow .ctick.t5{background:#e5534b80}
+.crow .cusd{width:92px;text-align:right;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.crow .casof{width:90px;text-align:right;color:var(--tx3);font-size:11px}
+
+/* 6. footer */
+#foot{display:flex;align-items:center;margin-top:14px;color:var(--tx3);font-size:12px}
+#foot .sp{flex:1}
+#foot a{color:var(--tx3);text-decoration:none;margin-left:16px;cursor:pointer}
+#foot a:hover{color:var(--tx2)}
+</style>
+</head>
+<body>
+
+<div id="verdict">…</div>
+<div id="sentence"></div>
+
+<div id="act"><button id="actbtn"></button></div>
+
+<div id="attention"></div>
+
+<div id="card">
+  <div id="cardhead">
+    <span id="cardnick"></span><span id="cardplan"></span>
+    <span id="carduse">in use</span>
+  </div>
+  <div id="bignum"></div>
+  <div id="cardsub"></div>
+  <div class="pacerow">
+    <span class="wname">5h</span>
+    <div class="pacetrack"><div class="pacefill" id="f5fill"></div><div class="paceeven" id="f5even"></div><div class="pacedot" id="f5dot"></div></div>
+    <span class="pacenote" id="f5note"></span>
+  </div>
+  <div class="pacerow">
+    <span class="wname">week</span>
+    <div class="pacetrack"><div class="pacefill" id="fwfill"></div><div class="paceeven" id="fweven"></div><div class="pacedot" id="fwdot"></div></div>
+    <span class="pacenote" id="fwnote"></span>
+  </div>
+</div>
+
+<div id="week">
+  <div id="weektitle">The week</div>
+  <div id="weeksub">seats by when they refill, now → right</div>
+  <div id="daygrid"></div>
+  <div id="lanes"></div>
+</div>
+
+<div id="credits"><div id="creditstitle">credits · decision models</div><div id="creditrows"></div></div>
+
+<div id="providers"></div>
+
+<div id="foot">
+  <span id="fresh"></span><span class="sp"></span>
+  <a id="classic">classic</a><a id="retrust">re-trust</a><a id="quit">quit</a>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const DAYS=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+
+function weekdayGrid(){
+  const now=new Date(),out=[];
+  for(let i=0;i<7;i++){const d=new Date(now.getTime()+i*86400000);out.push(DAYS[d.getDay()])}
+  $("daygrid").innerHTML=out.map(d=>`<span>${d}</span>`).join("");
+}
+weekdayGrid();
+
+function pace(el,fracUsed,evenFrac,note){
+  const f=Math.max(0,Math.min(1,fracUsed==null?0:fracUsed));
+  $(el+"fill").style.width=(f*100)+"%";
+  $(el+"dot").style.left=(f*100)+"%";
+  $(el+"even").style.left=(Math.max(0,Math.min(1,evenFrac))*100)+"%";
+  $(el+"note").textContent=note||"";
+  $(el+"dot").style.display=fracUsed==null?"none":"";
+}
+
+window.towerUpdate=function(feed){
+  const v=feed.verdict||"canttell";
+  const V=$("verdict");
+  V.className=v;
+  V.textContent=v==="yes"?"YES":v==="switch"?"SWITCH":"CAN'T TELL";
+  $("sentence").textContent=feed.sentence||"";
+
+  if(v==="switch"&&feed.switchTarget){
+    $("act").className="show";
+    $("actbtn").textContent="/login to "+feed.switchTarget;
+  }else{$("act").className=""}
+
+  const attn=feed.attention||[];
+  $("attention").innerHTML=attn.map(t=>{
+    const btn=t.action?`<button data-act="${t.action.verb}">${t.action.label}</button>`:"";
+    return `<div class="atrow ${t.kind||"info"}"><span class="adot"></span><span class="atext">${t.text} <span class="atdim">${t.dim||""}</span></span>${btn}</div>`;
+  }).join("");
+
+  const a=feed.active;
+  if(a){
+    $("card").style.display="";
+    $("card").className=v==="switch"?"away":"";
+    $("cardnick").textContent=a.nick||"?";
+    $("cardplan").textContent=(a.plan||"")+(a.model?" · "+a.model:"");
+    if(a.roomPct==null){
+      $("bignum").innerHTML='<span style="color:var(--unk)">?</span>';
+    }else{
+      $("bignum").innerHTML=Math.round(a.roomPct)+'<span class="unit">%</span>';
+    }
+    $("cardsub").textContent=a.resetLine||"";
+    pace("f5",a.fiveFrac,a.fiveEven,a.fiveNote);
+    pace("fw",a.weekFrac,a.weekEven,a.weekNote);
+  }else{$("card").style.display="none"}
+
+  const lanes=feed.lanes||[];
+  $("lanes").innerHTML=lanes.map(l=>{
+    const x=(Math.max(0,Math.min(1,l.resetFrac))*100);
+    const cls="lane"+(l.capped?" capped":"")+(l.inUse?" active":"");
+    const dot=l.resetFrac==null?"":`<div class="ldot" style="left:${x}%"></div><div class="llabel" style="left:${x}%;`+""+`">${l.label||""}</div>`;
+    return `<div class="${cls}"><span class="lname">${l.nick}${l.model?`<span class="mtag">${l.model}</span>`:""}</span><div class="ltrack"><div class="lnow"></div><div class="lrule"></div>${dot}</div></div>`;
+  }).join("");
+
+  const cr=feed.credits||[];
+  $("credits").style.display=cr.length?"":"none";
+  $("creditrows").innerHTML=cr.map(c=>{
+    const cap=c.cap&&c.cap>0?c.cap:Math.max(20,(c.usd||0)*1.4);
+    const frac=Math.max(0,Math.min(1,(c.usd==null?0:c.usd)/cap));
+    const cls=c.usd==null?"":c.usd<=5?"low":c.usd<=10?"warn":"";
+    const t10=Math.min(100,10/cap*100), t5=Math.min(100,5/cap*100);
+    const usd=c.usd==null?'<span style="color:var(--unk)">?</span>':"$"+c.usd.toFixed(2);
+    return `<div class="crow"><span class="cname">${c.name}</span><div class="ctrack"><div class="cfill ${cls}" style="width:${frac*100}%"></div><div class="ctick t10" style="left:${t10}%"></div><div class="ctick t5" style="left:${t5}%"></div></div><span class="cusd">${usd}</span><span class="casof">${c.asOf||""}</span></div>`;
+  }).join("");
+
+  const MONOCOLOR={claude:"#d4825a",codex:"#3aa89e",cursor:"#8a8a92",openrouter:"#5a7dd4",agy:"#6a6ad4",typesafe:"#d46a9c",muse:"#9c6ad4",devin:"#4ab8a0",pi:"#a0785a"};
+  $("providers").innerHTML=(feed.providers||[]).map(p=>{
+    const btn=p.action?`<button data-act="${p.action.verb}">${p.action.label}</button>`:"";
+    const spark=p.spark?`<div class="spark">${p.spark.map(h=>`<i style="height:${Math.max(2,h*18)}px"></i>`).join("")}</div>`:"";
+    const mc=MONOCOLOR[p.key]||"#63636b";
+    const mark=p.mark||(p.key||"?").slice(0,2);
+    const tile=p.icon?`<img class="tile" src="${p.icon}" style="background:transparent" alt="">`:`<span class="tile" style="background:${mc}">${mark}</span>`;
+    const how=p.how?`<span class="how">${p.how}</span>`:"";
+    return `<div class="prow">${tile}<div class="pcol"><span class="pline"><b style="font-size:13.5px">${p.name}</b>&ensp;${p.line}</span>${how}</div>${spark}${btn}</div>`;
+  }).join("");
+
+  $("fresh").textContent=feed.freshness||"";
+};
+
+/* the bridge: buttons post one word to the host, exactly the swift pattern */
+document.addEventListener("click",e=>{
+  const b=e.target.closest("[data-act]");
+  if(b&&window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.tower){
+    window.webkit.messageHandlers.tower.postMessage(b.dataset.act);
+  }
+});
+$("quit").onclick=()=>window.webkit&&window.webkit.messageHandlers.tower&&window.webkit.messageHandlers.tower.postMessage("quit");
+$("retrust").onclick=()=>window.webkit&&window.webkit.messageHandlers.tower&&window.webkit.messageHandlers.tower.postMessage("retrust");
+$("classic").onclick=()=>window.webkit&&window.webkit.messageHandlers.tower&&window.webkit.messageHandlers.tower.postMessage("classic");
+</script>
+</body>
+</html>
