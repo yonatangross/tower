@@ -32,3 +32,21 @@ SWITCH       orange verdict, big button primary, active card red
 CAN'T TELL   verdict orange-grey, "?" where numbers would be -
              unknown never reads as zero anywhere, the repo rule
 ======================================================================
+
+ROUND 2 APPROVAL (same session, operator word "ok go")
+----------------------------------------------------------------------
+The hierarchy correction, approved as rendered in the browser:
+1. verdict is a small letterspaced STATE TAG, color carries it
+2. the hero is TIME-WORDS at 21px: "fine for 4 days · then yai2g
+   refills Wednesday" - the unit the operator thinks in
+3. THE ATTENTION STRIP directly under: the few things needing the
+   operator, each with its inline action button. Actionable rows
+   first, informational rows (codex full, nothing to do) after.
+   This strip is the product; everything below is reference.
+4. then the active card, week lanes, credits, providers, footer.
+Attention-strip items do not duplicate in provider rows: while a
+fact is triaged in the strip its provider row goes quiet.
+Credits: decision models only (jev, clef as real entries exist),
+never-entered models show "?" not zero; stale entries are named
+with their age. Ticks: amber at $10, red at $5.
+======================================================================
