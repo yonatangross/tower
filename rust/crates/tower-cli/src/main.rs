@@ -72,6 +72,10 @@ fn main() {
             for line in &codex.lines {
                 println!("{line}");
             }
+            let openrouter = tower_refresh::refresh_openrouter(&store);
+            for line in &openrouter.lines {
+                println!("{line}");
+            }
             exit(report.code);
         }
         "retrust" => {

@@ -157,6 +157,117 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
     }
 }
 
+// MARK: OpenRouter cycle
+
+/// Read the OpenRouter key from its configured source. A configured command is
+/// the only source when set: an exported copy of an old key must never
+/// override the manager after a rotation. Tower never persists the key itself.
+pub fn openrouter_key() -> Option<String> {
+    let command = tower_keychain::prefs::read_string_array("openRouterKeyCommand")
+        .filter(|c| !c.is_empty());
+    let raw = if let Some(cmd) = command {
+        let (prog, args) = cmd.split_first()?;
+        let out = std::process::Command::new(prog).args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
+        std::env::var("OPENROUTER_API_KEY").ok()?.trim().to_string()
+    };
+    (!raw.is_empty()).then_some(raw)
+}
+
+/// The OpenRouter half of a refresh cycle. No configured key means the section
+/// hides, never an error row. A refusal deletes the key-command cache file once
+/// and reads again, so a rotated key is picked up; a second refusal is written
+/// loud on the row, never as zero.
+pub fn refresh_openrouter(store: &Store) -> RefreshReport {
+    if store.dir.demo {
+        return RefreshReport::err(
+            vec!["openrouter: demo mode never networks".to_string()],
+            "demo mode".to_string(),
+        );
+    }
+    let Some(key) = openrouter_key() else {
+        return RefreshReport::ok(vec!["openrouter: no key configured".to_string()], None);
+    };
+    let now_apple = apple_now();
+
+    let mut result = tower_providers::openrouter::fetch(&key);
+    if let Err(e) = &result {
+        if tower_providers::openrouter::refused_code(e) == Some(401) {
+            // A 401 with a cache file means the cached key may be stale: delete
+            // it once and read again so a rotation is picked up. Without the
+            // file a refusal is reported straight away.
+            if let Some(path) = tower_keychain::prefs::read_string("openRouterKeyCacheFile") {
+                let expanded = if let Some(rest) = path.strip_prefix("~/") {
+                    std::env::var("HOME").map(|h| format!("{h}/{rest}")).unwrap_or(path.clone())
+                } else {
+                    path.clone()
+                };
+                let _ = std::fs::remove_file(expanded);
+                if let Some(fresh) = openrouter_key() {
+                    result = tower_providers::openrouter::fetch(&fresh);
+                }
+            }
+        }
+    }
+
+    match result {
+        Ok(budget) => {
+            let mut accounts = match store.load() {
+                Ok(o) => o.accounts,
+                Err(e) => {
+                    return RefreshReport::err(
+                        vec![format!("openrouter: cannot read the store: {e}")],
+                        format!("cannot read the store: {e}"),
+                    )
+                }
+            };
+            let key_name = format!(
+                "openrouter:{}",
+                tower_providers::openrouter::STORE_EMAIL
+            );
+            let mut snap = accounts.get(&key_name).cloned().unwrap_or_else(|| {
+                let mut s = blank_snapshot(tower_providers::openrouter::STORE_EMAIL);
+                s.provider = Some(tower_core::Provider::Openrouter);
+                s.nickname = "openrouter".to_string();
+                s
+            });
+            tower_providers::fold::apply_openrouter_budget(&mut snap, &budget, now_apple);
+            snap.provider = Some(tower_core::Provider::Openrouter);
+            accounts.insert(key_name.clone(), snap);
+            match store.save(&accounts) {
+                Ok(()) => RefreshReport::ok(
+                    vec![format!("openrouter: {key_name} captured")],
+                    Some(key_name),
+                ),
+                Err(e) => RefreshReport::err(
+                    vec![format!("openrouter: the store would not save: {e}")],
+                    format!("the store would not save: {e}"),
+                ),
+            }
+        }
+        Err(message) => {
+            // Loud on the row: a refusal or a miss must never read as zero
+            // spend or as absence.
+            let key_name = format!(
+                "openrouter:{}",
+                tower_providers::openrouter::STORE_EMAIL
+            );
+            if let Ok(mut outcome) = store.load() {
+                if let Some(mut snap) = outcome.accounts.get(&key_name).cloned() {
+                    snap.last_error = Some(message.clone());
+                    outcome.accounts.insert(key_name, snap);
+                    let _ = store.save(&outcome.accounts);
+                }
+            }
+            RefreshReport::err(vec![format!("openrouter: {message}")], message)
+        }
+    }
+}
+
 // MARK: Codex cycle
 
 /// The Codex half of a refresh cycle. The CLI's attributed live answer is the
