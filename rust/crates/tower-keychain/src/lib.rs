@@ -299,6 +299,44 @@ pub fn first_credential(
     None
 }
 
+/// The full active-credential scan against the real keychain: dump the item
+/// list without secret bytes, walk newest-first with the preferred account
+/// leading, and return the first item that parses to a token-bearing
+/// credential. Silent always: background reads never raise the dialog.
+pub fn active_credential(service: &str, preferred_account: Option<&str>) -> Option<ClaudeCredential> {
+    let dump = security(&["dump-keychain"])?;
+    let refs = parse_item_refs(&dump, service);
+    if refs.is_empty() {
+        return None;
+    }
+    first_credential(&refs, preferred_account, |account| read_credential(service, Some(account)), service, None)
+}
+
+/// The account name Claude Code writes under: $USER, or "unknown" when the
+/// session has none. Sessions without $USER are exactly how the tokenless
+/// "unknown" stub item appears.
+pub fn login_account_name() -> Option<String> {
+    std::env::var("USER").ok().filter(|u| !u.is_empty())
+}
+
+impl ClaudeCredential {
+    /// An access token with no expiry is not demonstrably safe to use. Claude
+    /// Code normally writes this field; treat a malformed or older item as
+    /// needing login rather than gambling with an undocumented renewal path.
+    /// `now` is unix seconds here, matching the wire conversion at parse time.
+    pub fn is_expired_unix(&self, now_unix: f64) -> bool {
+        match self.expires_at {
+            None => true,
+            Some(exp) => exp <= now_unix,
+        }
+    }
+
+    /// A seat Tower can renew: it has a refresh token to present.
+    pub fn can_renew(&self) -> bool {
+        self.refresh_token.as_deref().map(|t| !t.is_empty()).unwrap_or(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

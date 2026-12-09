@@ -5,6 +5,7 @@
 //! provider port. Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
 //! TOWER_SUPPORT_DIR reads the invented store and nothing else.
 
+mod refresh;
 mod rotate;
 
 use std::io::{BufReader, Write};
@@ -57,6 +58,14 @@ fn main() {
             };
             run_mcp(&service);
         }
+        "refresh" => {
+            let store = Store::new(dir);
+            let report = refresh::refresh_active(&store);
+            for line in &report.lines {
+                println!("{line}");
+            }
+            exit(report.code);
+        }
         "rotate" => {
             let store = Store::new(dir);
             exit(rotate_cmd(&store));
@@ -66,7 +75,7 @@ fn main() {
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, selftest");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, selftest");
             exit(2);
         }
     }
