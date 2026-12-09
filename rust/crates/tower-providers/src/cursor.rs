@@ -292,6 +292,9 @@ pub fn renew(refresh_token: &str) -> Renewal {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(15)))
         .user_agent(crate::claude::USER_AGENT)
+        // shouldLogout is a verdict in the body of a non-2xx reply; transport
+        // errors must not swallow it or a dead sign-in is never cleared.
+        .http_status_as_error(false)
         .build()
         .into();
     let body = serde_json::json!({
