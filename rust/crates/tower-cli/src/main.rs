@@ -1,8 +1,7 @@
 //! tower-rs: the Rust port of the tower command line.
 //!
-//! This milestone: `status` (read-only, computed from the persisted store) and
-//! `mcp` (the stdio server). The refresh path, retrust and rotate land with the
-//! provider port. Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
+//! Implemented: status, mcp, rotate, refresh, retrust, selftest.
+//! Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
 //! TOWER_SUPPORT_DIR reads the invented store and nothing else.
 
 mod rotate;
@@ -65,6 +64,34 @@ fn main() {
             }
             exit(report.code);
         }
+        "retrust" => {
+            // The one read that may show the Keychain dialog, started from a
+            // terminal or an agent; macOS asks Always Allow once per seat and
+            // the user answers it. Demo stores and unsigned builds refuse:
+            // neither may show the dialog.
+            if dir.demo {
+                eprintln!("Re-trust failed: demo mode never reads the real keychain");
+                exit(1);
+            }
+            if !tower_keychain::seats::running_signed() {
+                eprintln!("Re-trust failed: keychain access requires a signed build");
+                exit(1);
+            }
+            match tower_keychain::seats::read_seats(true) {
+                Ok(readout) => {
+                    println!(
+                        "Re-trust: {} remembered seats readable, {} still unreadable. macOS asks Always Allow once per seat.",
+                        readout.records.len(),
+                        readout.unreadable.len()
+                    );
+                    exit(0);
+                }
+                Err(e) => {
+                    eprintln!("Re-trust failed: {e}");
+                    exit(1);
+                }
+            }
+        }
         "rotate" => {
             let store = Store::new(dir);
             exit(rotate_cmd(&store));
@@ -74,7 +101,7 @@ fn main() {
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, selftest");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, selftest");
             exit(2);
         }
     }

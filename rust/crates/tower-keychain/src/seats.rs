@@ -235,11 +235,10 @@ pub struct SeatReadout {
 /// that may show the Keychain dialog. Background scans always pass false.
 pub fn read_seats(interaction: bool) -> Result<SeatReadout, String> {
     unsafe {
-        if !interaction {
-            // Background reads never raise the dialog; the first denial-class
-            // status is the end of the story for that item.
-            SecKeychainSetUserInteractionAllowed(0);
-        }
+        // The gate is process-wide, so both directions are pinned explicitly:
+        // a background scan must never raise the dialog, and the operator's
+        // re-trust must be able to even if a scan ran earlier in this process.
+        SecKeychainSetUserInteractionAllowed(if interaction { 1 } else { 0 });
         let label = cf_string(OWNERSHIP_MARKER).ok_or("marker string")?;
         let limit_all = k_sec_match_limit_all();
         let true_val = k_cf_boolean_true();

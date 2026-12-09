@@ -33,7 +33,7 @@ Extracted from `Sources/Tower/Core.swift` (active login reads) and
 6. `noCredentialDetail` UX: when items exist but none parses, report count and
    account names (metadata, never secret bytes).
 
-## Write path (NOT yet ported: needs Security-framework FFI)
+## Write path (DONE: ffi.rs + seats.rs, live-verified)
 
 The seat retention path cannot shell out, because trusting
 `/usr/bin/security` in the ACL would let ANY process read seat tokens without a
@@ -53,11 +53,13 @@ trust list limited to the running build's designated requirement, then
 - a bare unsigned dev binary must fail closed: no crash, no prompt, just
   NotRetained
 
-Decision needed at implementation time: use deprecated `SecAccess` via FFI
-(small, works, matches Swift exactly) versus migrating to
-`kSecAttrAccessGroup` + application-identifier entitlements (modern, but needs
-a paid Developer ID signature to be meaningful and changes the trust model).
-The Swift app already runs ad-hoc signed, so FFI parity is the honest port.
+Decision taken: deprecated `SecAccess` via raw FFI, matching Swift exactly.
+Proven live on the real login keychain 2026-12-09 (examples/seatwrite.rs):
+write with ACL, read through ACL, payload match, delete, verified gone.
+Apple Silicon linker ad-hoc signs every binary by default, so dev builds pass
+SecStaticCodeCheckValidity; every rebuild is still a new signer, which is why
+the Swift repair-and-rewrite pass must port with retention renewal. Still
+pending: retrust wiring, renewal, the ACL repair pass, forget-seats.
 
 ## Retrust semantics
 
