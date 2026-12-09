@@ -8,5 +8,7 @@ description = "Tower's stdio MCP server: newline-delimited JSON-RPC, dual era."
 [dependencies]
 tower-core = { path = "../tower-core" }
 tower-store = { path = "../tower-store" }
+tower-refresh = { path = "../tower-refresh" }
+tower-keychain = { path = "../tower-keychain" }
 serde.workspace = true
 serde_json.workspace = true

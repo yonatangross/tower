@@ -36,14 +36,22 @@ pub const READ_TOOLS: &[&str] = &[
     "tower_freshness",
 ];
 
-pub const WRITE_TOOLS_NOT_YET: &[&str] = &[
+/// Write tools implemented in this milestone. tower_refresh covers the machine's
+/// active login; multi-seat renewal and the keychain write path land with #75.
+pub const WRITE_TOOLS: &[&str] = &[
     "tower_refresh",
-    "tower_retrust",
-    "tower_renew",
-    "tower_forget_seats",
-    "tower_config_set",
     "tower_alert_ack",
+    "tower_retrust",
+    "tower_forget_seats",
 ];
+
+pub const WRITE_TOOLS_NOT_YET: &[&str] = &["tower_renew", "tower_config_set"];
+
+/// Retrust may raise the Keychain dialog at most once per minute per server
+/// process, so an agent cannot prompt the operator again and again. The CLI
+/// verb and the panel button are not limited. Unix seconds of the last run.
+static LAST_RETRUST_UNIX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const RETRUST_COOLDOWN_SECS: u64 = 60;
 
 impl Service {
     fn now(&self) -> AppleTime {
@@ -144,12 +152,19 @@ impl Service {
                 }
                 let accounts = self.load_accounts();
                 let key_lower = key.to_lowercase();
-                let row = accounts.iter().find(|r| {
-                    r.nickname.eq_ignore_ascii_case(key)
-                        || r.email.eq_ignore_ascii_case(key)
-                        || r.id().eq_ignore_ascii_case(key)
-                        || r.id().to_lowercase() == key_lower
-                });
+                // Several providers can share one email and nickname; a bare
+                // identifier means the Claude row (the unprefixed store key).
+                let mut candidates: Vec<&AccountSnapshot> = accounts
+                    .iter()
+                    .filter(|r| {
+                        r.nickname.eq_ignore_ascii_case(key)
+                            || r.email.eq_ignore_ascii_case(key)
+                            || r.id().eq_ignore_ascii_case(key)
+                            || r.id().to_lowercase() == key_lower
+                    })
+                    .collect();
+                candidates.sort_by_key(|r| if r.id().contains(':') { 1 } else { 0 });
+                let row = candidates.first().copied();
                 match row {
                     Some(r) => Ok(tool_result(
                         json!({
@@ -331,6 +346,212 @@ impl Service {
                 }),
                 "freshness ttl 15m",
             )),
+            "tower_refresh" => {
+                if self.store.dir.demo {
+                    return Err(
+                        "NotPollable: demo mode never networks; the invented store is already current"
+                            .to_string(),
+                    );
+                }
+                let report = tower_refresh::refresh_active(&self.store);
+                // An account argument narrower than the active login is refused:
+                // only the machine-global credential is pollable until retained-seat
+                // renewal lands with the keychain write path (#75).
+                if let Some(acct) = _args.get("account").and_then(|v| v.as_str()) {
+                    let matches = report
+                        .captured
+                        .as_deref()
+                        .map(|key| key.eq_ignore_ascii_case(acct))
+                        .unwrap_or(false);
+                    if !matches {
+                        if let Some(err) = &report.error {
+                            return Err(format!("NotCaptured: {err}"));
+                        }
+                        return Err(format!(
+                            "NotPollable: {acct} is not the machine's active login; only the active seat is pollable in this milestone"
+                        ));
+                    }
+                }
+                if report.code != 0 {
+                    let err = report.error.unwrap_or_else(|| "refresh failed".to_string());
+                    return Err(format!("NotCaptured: {err}"));
+                }
+                let captured = report.captured.unwrap_or_default();
+                // The alerts a poll would announce, computed on a copy: consuming
+                // them here must never cost the app its notification.
+                let mut alerts: Vec<Value> = Vec::new();
+                if let Ok(outcome) = self.store.load() {
+                    if let Some(row) = outcome.accounts.get(&captured) {
+                        let mut copy = row.clone();
+                        let now_unix = now + tower_core::APPLE_EPOCH_OFFSET;
+                        for a in tower_core::evaluate_thresholds(&mut copy, now, now_unix) {
+                            alerts.push(json!({
+                                "nickname": a.nickname,
+                                "window": a.window,
+                                "pct": a.pct,
+                            }));
+                        }
+                    }
+                }
+                Ok(tool_result(
+                    json!({
+                        "generatedAt": now,
+                        "outcome": "captured",
+                        "activeEmail": captured,
+                        "keychainCalls": 1,
+                        "alerts": alerts,
+                    }),
+                    &format!("{captured} captured"),
+                ))
+            }
+            "tower_alert_ack" => {
+                let account_key = _args
+                    .get("account")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let window = _args.get("window").and_then(|v| v.as_str()).unwrap_or("");
+                let level = _args.get("level").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if !tower_core::THRESHOLD_LEVELS.contains(&level) {
+                    return Err(format!(
+                        "BadLevel: level must be one of {:?}",
+                        tower_core::THRESHOLD_LEVELS
+                    ));
+                }
+                let mut outcome = self
+                    .store
+                    .load()
+                    .map_err(|e| format!("StoreError: {e}"))?;
+                let key_lower = account_key.to_lowercase();
+                // Several providers can share one email and nickname; a bare
+                // identifier means the Claude row (the unprefixed store key),
+                // matching how tower_account resolves the same ambiguity.
+                let mut candidates: Vec<&String> = outcome
+                    .accounts
+                    .keys()
+                    .filter(|k| {
+                        let r = &outcome.accounts[*k];
+                        r.nickname.eq_ignore_ascii_case(account_key)
+                            || r.email.eq_ignore_ascii_case(account_key)
+                            || k.to_lowercase() == key_lower
+                    })
+                    .collect();
+                candidates.sort_by_key(|k| if k.contains(':') { 1 } else { 0 });
+                let store_key = candidates.first().map(|k| (*k).clone());
+                let Some(store_key) = store_key else {
+                    return Err(format!("UnknownAccount: no account named {account_key}"));
+                };
+                let row = outcome.accounts.get_mut(&store_key).unwrap();
+                let resets_at = match window {
+                    "5h" => row.five_hour_resets_at,
+                    w if w == row.kind().primary_window_label() => row.weekly_resets_at,
+                    "Fable" => row
+                        .scoped
+                        .iter()
+                        .find(|s| s.label == "Fable")
+                        .and_then(|s| s.resets_at),
+                    _ => {
+                        return Err(format!(
+                            "UnknownWindow: window must be 5h, {} or Fable",
+                            row.kind().primary_window_label()
+                        ))
+                    }
+                };
+                let Some(resets_at) = resets_at else {
+                    return Err(format!(
+                        "NoResetTime: {store_key} {window} has no reset to key on"
+                    ));
+                };
+                let resets_unix = tower_core::snapshot::apple_to_unix(resets_at);
+                let k = tower_core::alerts::threshold_key(window, Some(resets_unix));
+                row.notified.insert(k.clone(), level);
+                self.store
+                    .save(&outcome.accounts)
+                    .map_err(|e| format!("StoreError: {e}"))?;
+                Ok(tool_result(
+                    json!({
+                        "generatedAt": now,
+                        "account": store_key,
+                        "window": window,
+                        "level": level,
+                        "key": k,
+                    }),
+                    &format!("ack {window} {level}"),
+                ))
+            }
+            "tower_retrust" => {
+                if self.store.dir.demo {
+                    return Err("RetrustRefused: a demo store may never show the dialog".to_string());
+                }
+                if !tower_keychain::seats::running_signed() {
+                    return Err("RetrustRefused: keychain access requires a signed build".to_string());
+                }
+                use std::sync::atomic::Ordering;
+                let now_unix = (now + tower_core::APPLE_EPOCH_OFFSET) as u64;
+                let last = LAST_RETRUST_UNIX.load(Ordering::SeqCst);
+                if last > 0 && now_unix.saturating_sub(last) < RETRUST_COOLDOWN_SECS {
+                    return Err(format!(
+                        "RetrustCooldown: retrust ran {}s ago; the panel button and tower retrust are not limited",
+                        now_unix - last
+                    ));
+                }
+                match tower_keychain::seats::read_seats(true) {
+                    Ok(readout) => {
+                        LAST_RETRUST_UNIX.store(now_unix, Ordering::SeqCst);
+                        Ok(tool_result(
+                            json!({
+                                "generatedAt": now,
+                                "readable": readout.records.len(),
+                                "unreadable": readout.unreadable.len(),
+                            }),
+                            &format!(
+                                "{} readable, {} unreadable",
+                                readout.records.len(),
+                                readout.unreadable.len()
+                            ),
+                        ))
+                    }
+                    Err(e) => Err(format!("KeychainRefused: {e}")),
+                }
+            }
+            "tower_forget_seats" => {
+                if self.store.dir.demo {
+                    return Err("KeychainRefused: a demo store owns no real seat items".to_string());
+                }
+                let readout = tower_keychain::seats::read_seats(false)
+                    .map_err(|e| format!("KeychainRefused: {e}"))?;
+                let mut failures: Vec<String> = Vec::new();
+                let mut removed = 0usize;
+                let mut coords: Vec<(String, String)> = readout
+                    .records
+                    .iter()
+                    .map(|r| (r.service.clone(), r.account.clone()))
+                    .collect();
+                for u in &readout.unreadable {
+                    coords.push((u.service.clone(), u.account.clone()));
+                }
+                coords.sort();
+                coords.dedup();
+                for (service, account) in coords {
+                    match tower_keychain::seats::remove_seat(
+                        &service,
+                        &account,
+                        tower_keychain::seats::OWNERSHIP_MARKER,
+                    ) {
+                        None => removed += 1,
+                        Some(e) => failures.push(format!("{service}: {e}")),
+                    }
+                }
+                if !failures.is_empty() {
+                    return Err(format!("KeychainRefused: {}", failures.join("; ")));
+                }
+                Ok(tool_result(
+                    json!({
+                        "generatedAt": now,
+                        "removed": removed,
+                    }),
+                    &format!("{removed} seat items deleted"),
+                ))
+            }
             _ => Err(format!("unknown or not yet implemented tool {name}")),
         }
     }
@@ -372,16 +593,13 @@ pub fn initialize_result(protocol_version: &str) -> Value {
 }
 
 pub fn tools_list() -> Value {
-    let tools: Vec<Value> = READ_TOOLS
+    let mut tools: Vec<Value> = READ_TOOLS
         .iter()
         .map(|name| {
             json!({
                 "name": name,
                 "description": tool_description(name),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {},
-                },
+                "inputSchema": tool_input_schema(name),
                 "annotations": {
                     "readOnlyHint": true,
                     "destructiveHint": false,
@@ -391,7 +609,51 @@ pub fn tools_list() -> Value {
             })
         })
         .collect();
+    for name in WRITE_TOOLS {
+        tools.push(json!({
+            "name": name,
+            "description": tool_description(name),
+            "inputSchema": tool_input_schema(name),
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": *name == "tower_forget_seats",
+                "idempotentHint": true,
+                "openWorldHint": true,
+            },
+        }));
+    }
     json!({ "tools": tools })
+}
+
+fn tool_input_schema(name: &str) -> Value {
+    match name {
+        "tower_refresh" => json!({
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string",
+                    "description": "Restrict the cycle to one seat by email or nickname. Refused NotPollable when the seat is not the machine's active login.",
+                },
+            },
+        }),
+        "tower_alert_ack" => json!({
+            "type": "object",
+            "properties": {
+                "account": {"type": "string", "description": "Email, nickname or store key."},
+                "window": {"type": "string", "description": "5h, the provider's primary window label, or Fable."},
+                "level": {"type": "number", "description": "One of 80, 95, 100."},
+            },
+            "required": ["account", "window", "level"],
+        }),
+        "tower_account" => json!({
+            "type": "object",
+            "properties": {
+                "account": {"type": "string", "description": "Email, nickname or store key."},
+            },
+            "required": ["account"],
+        }),
+        _ => json!({"type": "object", "properties": {}}),
+    }
 }
 
 fn tool_description(name: &str) -> &'static str {
@@ -404,6 +666,10 @@ fn tool_description(name: &str) -> &'static str {
         "tower_resets" => "Every window's reset instant per account.",
         "tower_alerts" => "Threshold state per account and window: the levels, the notified bookkeeping, and the standing rail crossing.",
         "tower_freshness" => "Per-window trust model: the freshness TTL and why inactive seats drift.",
+        "tower_refresh" => "One refresh cycle of the machine's active login: keychain read, probe, fold, atomic save. Refused with a named error when the preconditions fail.",
+        "tower_alert_ack" => "Record a threshold level as already announced for one account window, so the app will not announce it again until the window resets.",
+        "tower_retrust" => "One keychain read of the remembered Claude seats with the system dialog allowed; macOS asks Always Allow once per seat. Cooldown-limited per server process.",
+        "tower_forget_seats" => "Delete every Tower-owned seat item from the keychain. Destructive and irreversible: seats must be retained again from a verified login.",
         _ => "Tower tool",
     }
 }
@@ -420,7 +686,15 @@ mod tests {
     fn demo_service() -> Service {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/demo-store");
-        let tmp = std::env::temp_dir().join(format!("tower-mcp-test-{}", std::process::id()));
+        // Unique per call: tests in one process run in parallel threads, and a
+        // pid-only path lets one test wipe another's fixture mid-assertion.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let tmp = std::env::temp_dir().join(format!(
+            "tower-mcp-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let raw = std::fs::read_to_string(fixture.join("accounts.json")).unwrap();
@@ -483,6 +757,73 @@ mod tests {
     fn unknown_tool_is_a_named_error() {
         let svc = demo_service();
         assert!(svc.call_tool("tower_nope", &Map::new()).is_err());
+    }
+
+    #[test]
+    fn alert_ack_writes_the_notified_key() {
+        let svc = demo_service();
+        let mut args = Map::new();
+        args.insert("account".to_string(), json!("work"));
+        args.insert("window".to_string(), json!("5h"));
+        args.insert("level".to_string(), json!(80.0));
+        let result = svc.call_tool("tower_alert_ack", &args).unwrap();
+        let key = result["structuredContent"]["key"].as_str().unwrap().to_string();
+        assert!(key.contains("5h"), "key names the window: {key}");
+        // Persisted: a fresh load carries the bookkeeping.
+        let outcome = svc.store.load().unwrap();
+        let row = &outcome.accounts["work@example.com"];
+        assert_eq!(row.notified.get(&key).copied(), Some(80.0));
+    }
+
+    #[test]
+    fn alert_ack_refusals_are_named() {
+        let svc = demo_service();
+        let mut args = Map::new();
+        args.insert("account".to_string(), json!("work"));
+        args.insert("window".to_string(), json!("5h"));
+        args.insert("level".to_string(), json!(42.0));
+        let err = svc.call_tool("tower_alert_ack", &args).unwrap_err();
+        assert!(err.starts_with("BadLevel"), "named refusal: {err}");
+
+        args.insert("level".to_string(), json!(80.0));
+        args.insert("account".to_string(), json!("nobody@example.com"));
+        let err = svc.call_tool("tower_alert_ack", &args).unwrap_err();
+        assert!(err.starts_with("UnknownAccount"), "named refusal: {err}");
+
+        args.insert("account".to_string(), json!("work"));
+        args.insert("window".to_string(), json!("fortnightly"));
+        let err = svc.call_tool("tower_alert_ack", &args).unwrap_err();
+        assert!(err.starts_with("UnknownWindow"), "named refusal: {err}");
+    }
+
+    #[test]
+    fn refresh_refuses_demo_mode_with_a_named_error() {
+        let svc = demo_service();
+        let err = svc.call_tool("tower_refresh", &Map::new()).unwrap_err();
+        assert!(err.starts_with("NotPollable"), "named refusal: {err}");
+    }
+
+    #[test]
+    fn retrust_and_forget_refuse_demo_mode_with_named_errors() {
+        let svc = demo_service();
+        let err = svc.call_tool("tower_retrust", &Map::new()).unwrap_err();
+        assert!(err.starts_with("RetrustRefused"), "named refusal: {err}");
+        let err = svc.call_tool("tower_forget_seats", &Map::new()).unwrap_err();
+        assert!(err.starts_with("KeychainRefused"), "named refusal: {err}");
+    }
+
+    #[test]
+    fn write_tools_are_listed_as_writes() {
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        let refresh = tools.iter().find(|t| t["name"] == "tower_refresh").unwrap();
+        assert_eq!(refresh["annotations"]["readOnlyHint"], false);
+        let ack = tools.iter().find(|t| t["name"] == "tower_alert_ack").unwrap();
+        assert_eq!(ack["annotations"]["readOnlyHint"], false);
+        assert_eq!(
+            ack["inputSchema"]["required"],
+            json!(["account", "window", "level"])
+        );
     }
 
     #[test]

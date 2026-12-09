@@ -11,6 +11,7 @@
 //! - Money and agent lanes never rank against resetting quota.
 
 pub mod advice;
+pub mod chrome;
 pub mod alerts;
 pub mod provider;
 pub mod snapshot;
@@ -22,6 +23,9 @@ pub use advice::{
 pub use alerts::{
     evaluate_rail, evaluate_thresholds, menubar_glyph, rail_level, Alert, RailCrossing, RailLevel,
     RAIL_AMBER_MARK, RAIL_RED_MARK, THRESHOLD_LEVELS,
+};
+pub use chrome::{
+    account_emails, join_profiles, parse_local_state_rows, ChromeProfileHint, ProfileRow,
 };
 pub use provider::Provider;
 pub use snapshot::{
