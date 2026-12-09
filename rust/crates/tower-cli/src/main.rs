@@ -56,6 +56,20 @@ fn main() {
             };
             run_mcp(&service);
         }
+        "ui" => {
+            // The menu bar app: boots AppKit and never returns. Demo mode is
+            // allowed so the panel can be compared against the approved
+            // mockup with invented data; it reads no keychain either way
+            // beyond the account-name lookup the title needs.
+            let store = Store::new(dir);
+            match tower_ui::run(store) {
+                Ok(()) => exit(0),
+                Err(e) => {
+                    eprintln!("ui: {e}");
+                    exit(1);
+                }
+            }
+        }
         "refresh" => {
             let store = Store::new(dir);
             let report = tower_refresh::refresh_active(&store);

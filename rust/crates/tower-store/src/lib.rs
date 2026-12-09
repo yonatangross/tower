@@ -132,6 +132,7 @@ pub struct LoadOutcome {
     pub dropped: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 pub struct Store {
     pub dir: SupportDir,
 }
@@ -386,8 +387,25 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
         let src = Store::new(SupportDir { root: demo_dir(), demo: true });
         let outcome = src.load().unwrap();
+        // The fixture was written once, so its captures age out of KEEP as
+        // wall time passes and record_pace drops every sample: the test must
+        // shift the timestamps forward exactly as the MCP harness does, or
+        // it passes on the day the fixture was generated and never again.
+        let newest = outcome
+            .accounts
+            .values()
+            .filter_map(|a| a.captured_at)
+            .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |m: f64| m.max(t))))
+            .unwrap_or(0.0);
+        let shift = tower_core::snapshot::apple_now() - 120.0 - newest;
+        let mut shifted = outcome.accounts.clone();
+        for a in shifted.values_mut() {
+            if let Some(t) = a.captured_at {
+                a.captured_at = Some(t + shift);
+            }
+        }
         let dst = Store::new(SupportDir { root: tmp.clone(), demo: true });
-        dst.save(&outcome.accounts).unwrap();
+        dst.save(&shifted).unwrap();
         let samples = dst.pace_samples();
         assert!(!samples.is_empty(), "claude captures record samples");
         let work = samples.get("work@example.com").expect("work samples");
@@ -413,8 +431,25 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
         let src = Store::new(SupportDir { root: demo_dir(), demo: true });
         let outcome = src.load().unwrap();
+        // The fixture was written once, so its captures age out of KEEP as
+        // wall time passes and record_pace drops every sample: the test must
+        // shift the timestamps forward exactly as the MCP harness does, or
+        // it passes on the day the fixture was generated and never again.
+        let newest = outcome
+            .accounts
+            .values()
+            .filter_map(|a| a.captured_at)
+            .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |m: f64| m.max(t))))
+            .unwrap_or(0.0);
+        let shift = tower_core::snapshot::apple_now() - 120.0 - newest;
+        let mut shifted = outcome.accounts.clone();
+        for a in shifted.values_mut() {
+            if let Some(t) = a.captured_at {
+                a.captured_at = Some(t + shift);
+            }
+        }
         let dst = Store::new(SupportDir { root: tmp.clone(), demo: true });
-        dst.save(&outcome.accounts).unwrap();
+        dst.save(&shifted).unwrap();
         let reread = dst.load().unwrap();
         assert_eq!(reread.accounts.len(), outcome.accounts.len());
         assert!(reread.dropped.is_empty());
