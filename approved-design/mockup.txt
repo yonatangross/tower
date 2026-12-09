@@ -1,0 +1,64 @@
+APPROVED 2026-12-09 by operator word "approved" in the rewrite session.
+This file is the reference. It does not change. A changed design is a new
+approval and a new saved mockup, not an edit to this one. Every compare
+during the UI build is against this file.
+
+MENUBAR TITLE · the three states it rotates through
+────────────────────────────────────────────────────────────
+ normal      ⌂ 42%           active seat 5h, worst window
+ pace-warn   ⌂ 42%↗          burning ahead of pace
+ resting     ⌂ zzz           every seat past 95%, nothing usable
+────────────────────────────────────────────────────────────
+
+THE PANEL · click the title, this drops down (320px wide)
+┌──────────────────────────────────────────────────────────┐
+│ yonaigross · max · ACTIVE                        ⌂ 42%   │
+│ 5h      ▓▓▓▓▓▓▓▓░░░░░░░░░░  42%   resets 14:00 (1h 12m)   │
+│ weekly  ▓▓▓▓▓▓▓▓▓▓▓░░░░░░░  61%   resets Thu 04:00        │
+│ pace    ━━━━━━━╸━━━━━━━━━━  on pace, 3h of headroom       │
+│                                                          │
+│ work · pro                                        ⌂ 88%  │
+│ 5h      ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░  88%↗  resets 15:30            │
+│ weekly  ▓▓▓▓▓▓░░░░░░░░░░░░  31%   resets Fri 02:00        │
+│ pace    ━━━━━━━━━━━━╸━━━━━  ahead: hits 95% in ~2h        │
+│                                                          │
+│ oldseat · pro              needs login: Keychain item    │
+│                            Tower-seat-oldseat unreadable │
+│                            (-25308); sign in to re-create│
+│──────────────────────────────────────────────────────────│
+│ cursor              Connect Cursor in Tower →            │
+│ codex · gpt-5.3     weekly ▓▓▓▓░░░ 23%  resets Mon 20:00  │
+│ openrouter          $4.18 of $25.00 this month  ▓▓░░ 17% │
+│──────────────────────────────────────────────────────────│
+│ advice  switch at 90% → work is mapped to Chrome profile │
+│         WORK, chooser row 2                              │
+│──────────────────────────────────────────────────────────│
+│ [✓] retain seats   re-trust…   forget…       updated 41s │
+└──────────────────────────────────────────────────────────┘
+
+STATES THAT MUST EXIST
+────────────────────────────────────────────────────────────
+ empty      no accounts yet → one row: "sign in with /login
+            and Tower starts watching", no ghost bars
+ loading    rows render from the store instantly; a thin
+            pulse line under "updated" during a refresh,
+            never a spinner blocking the panel
+ error      per-row, never global: the row keeps its last
+            good bars greyed + the named error line under
+ unknown    a reading Tower could not take shows "?" with
+            an empty bar, NEVER zero (the repo rule)
+────────────────────────────────────────────────────────────
+
+APPROVED DESIGN DECISIONS
+- Pace is a first-class row, not a color tint: the ━━━╸━━━ line shows
+  where the needle should be versus where it is.
+- The menubar title stays dumb: one percentage, worst window of the
+  active seat, three glyph states. No sparklines in the menubar.
+- Errors are sentences inside the row, never modal alerts, never red
+  badges on the icon.
+- Money never competes for a seat: openrouter sits with the providers,
+  dollars not percentages.
+- Nothing moves when data is missing: "?" and empty bars; a reading
+  Tower could not take is unknown, never zero.
+- 320px wide panel, two lines per seat plus the pace line, providers
+  below the first rule, advice below the second, controls in the footer.
