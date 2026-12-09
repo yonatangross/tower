@@ -381,6 +381,7 @@ dependencies = [
  "tower-keychain",
  "tower-mcp",
  "tower-providers",
+ "tower-refresh",
  "tower-store",
 ]
 
@@ -408,6 +409,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tower-core",
+ "tower-refresh",
  "tower-store",
 ]
 
@@ -419,6 +421,16 @@ dependencies = [
  "serde_json",
  "tower-core",
  "ureq",
+]
+
+[[package]]
+name = "tower-refresh"
+version = "0.1.0"
+dependencies = [
+ "tower-core",
+ "tower-keychain",
+ "tower-providers",
+ "tower-store",
 ]
 
 [[package]]

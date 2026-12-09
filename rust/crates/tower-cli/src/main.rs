@@ -5,7 +5,6 @@
 //! provider port. Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
 //! TOWER_SUPPORT_DIR reads the invented store and nothing else.
 
-mod refresh;
 mod rotate;
 
 use std::io::{BufReader, Write};
@@ -60,7 +59,7 @@ fn main() {
         }
         "refresh" => {
             let store = Store::new(dir);
-            let report = refresh::refresh_active(&store);
+            let report = tower_refresh::refresh_active(&store);
             for line in &report.lines {
                 println!("{line}");
             }

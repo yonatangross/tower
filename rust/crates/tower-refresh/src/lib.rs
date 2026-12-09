@@ -1,4 +1,4 @@
-//! `tower refresh`: the active-seat refresh engine.
+//! tower-refresh: the active-seat refresh engine.
 //!
 //! Reads the active Claude credential silently, verifies identity before usage
 //! (a verified login survives a later usage failure), folds the reply and
@@ -14,6 +14,19 @@ use tower_store::Store;
 pub struct RefreshReport {
     pub code: i32,
     pub lines: Vec<String>,
+    /// The seat the cycle captured, when it succeeded.
+    pub captured: Option<String>,
+    /// The failure text when the cycle refused or the probe failed.
+    pub error: Option<String>,
+}
+
+impl RefreshReport {
+    fn ok(lines: Vec<String>, captured: Option<String>) -> Self {
+        RefreshReport { code: 0, lines, captured, error: None }
+    }
+    fn err(lines: Vec<String>, error: String) -> Self {
+        RefreshReport { code: 1, lines, captured: None, error: Some(error) }
+    }
 }
 
 fn nickname_from(email: &str) -> String {
@@ -55,22 +68,22 @@ pub fn fetch_claude(
 /// store needs no refresh.
 pub fn refresh_active(store: &Store) -> RefreshReport {
     if store.dir.demo {
-        return RefreshReport {
-            code: 1,
-            lines: vec!["refresh: demo mode never networks; the invented store is already current"
+        return RefreshReport::err(
+            vec!["refresh: demo mode never networks; the invented store is already current"
                 .to_string()],
-        };
+            "demo mode never networks".to_string(),
+        );
     }
 
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
     let Some(credential) = active_credential(&service, login_account_name().as_deref()) else {
-        return RefreshReport {
-            code: 1,
-            lines: vec![format!(
+        return RefreshReport::err(
+            vec![format!(
                 "refresh: no Claude credential for {service}; sign in with /login first"
             )],
-        };
+            format!("no Claude credential for {service}"),
+        );
     };
 
     let now_apple = apple_now();
@@ -87,10 +100,10 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
     let mut outcome_accounts = match store.load() {
         Ok(o) => o.accounts,
         Err(e) => {
-            return RefreshReport {
-                code: 1,
-                lines: vec![format!("refresh: cannot read the store: {e}")],
-            }
+            return RefreshReport::err(
+                vec![format!("refresh: cannot read the store: {e}")],
+                format!("cannot read the store: {e}"),
+            )
         }
     };
 
@@ -113,14 +126,14 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
             // account fetched; every other roster row keeps its own state.
             outcome_accounts.insert(key.clone(), snap);
             match store.save(&outcome_accounts) {
-                Ok(()) => RefreshReport {
-                    code: 0,
-                    lines: vec![format!("refresh: {key} captured")],
-                },
-                Err(e) => RefreshReport {
-                    code: 1,
-                    lines: vec![format!("refresh: the store would not save: {e}")],
-                },
+                Ok(()) => RefreshReport::ok(
+                    vec![format!("refresh: {key} captured")],
+                    Some(key),
+                ),
+                Err(e) => RefreshReport::err(
+                    vec![format!("refresh: the store would not save: {e}")],
+                    format!("the store would not save: {e}"),
+                ),
             }
         }
         Err(message) => {
@@ -136,10 +149,10 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
                 outcome_accounts.insert(hint.to_string(), snap);
                 let _ = store.save(&outcome_accounts);
             }
-            RefreshReport {
-                code: 1,
-                lines: vec![format!("refresh: {message}")],
-            }
+            RefreshReport::err(
+                vec![format!("refresh: {message}")],
+                message,
+            )
         }
     }
 }

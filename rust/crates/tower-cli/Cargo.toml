@@ -15,5 +15,6 @@ tower-store = { path = "../tower-store" }
 tower-mcp = { path = "../tower-mcp" }
 tower-keychain = { path = "../tower-keychain" }
 tower-providers = { path = "../tower-providers" }
+tower-refresh = { path = "../tower-refresh" }
 serde.workspace = true
 serde_json.workspace = true
