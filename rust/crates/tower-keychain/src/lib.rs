@@ -16,6 +16,7 @@
 //!    ships the model and the whole read side first.
 
 pub mod ffi;
+pub mod prefs;
 pub mod seats;
 
 use serde::{Deserialize, Serialize};

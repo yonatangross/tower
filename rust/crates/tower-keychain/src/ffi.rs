@@ -184,6 +184,24 @@ pub fn k_cf_boolean_true() -> CFTypeRef {
     unsafe { K_CF_BOOLEAN_TRUE_CONST }
 }
 
+// Preferences domain read/write. CFPreferencesCopyAppValue follows the Copy
+// rule: the caller owns the result and must release it.
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    pub fn CFPreferencesCopyAppValue(key: CFStringRef, app_id: CFStringRef) -> CFTypeRef;
+    pub fn CFPreferencesSetAppValue(key: CFStringRef, value: CFTypeRef, app_id: CFStringRef);
+    pub fn CFPreferencesAppSynchronize(app_id: CFStringRef) -> u8;
+    pub fn CFStringGetTypeID() -> u64;
+    pub fn CFArrayGetTypeID() -> u64;
+    pub fn CFBooleanGetTypeID() -> u64;
+    pub fn CFNumberGetTypeID() -> u64;
+    pub fn CFBooleanGetValue(b: CFTypeRef) -> u8;
+    pub fn CFNumberGetValue(num: CFTypeRef, the_type: isize, out: *mut c_void) -> u8;
+}
+
+/// kCFNumberDoubleType in the CFNumberType enum.
+pub const K_CF_NUMBER_DOUBLE_TYPE: isize = 13;
+
 /// Small RAII wrapper so every CF object this crate creates or copies is
 /// released exactly once.
 pub struct CFObject(pub CFTypeRef);

@@ -10,3 +10,4 @@ tower-core = { path = "../tower-core" }
 tower-store = { path = "../tower-store" }
 tower-keychain = { path = "../tower-keychain" }
 tower-providers = { path = "../tower-providers" }
+serde_json = { workspace = true }

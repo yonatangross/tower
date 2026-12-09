@@ -208,6 +208,137 @@ pub fn fetch_bearer(token: &str, email: &str, plan_fallback: &str, now: AppleTim
     })
 }
 
+// MARK: Tower's own sign-in
+
+/// The keychain item holding Tower's own Cursor tokens (service name matches
+/// Swift CursorSignIn). The access token is a 60-day JWT byte-identical to
+/// the refresh token and renewed at oauth/token about a week before expiry.
+pub const SIGNIN_SERVICE: &str = "ai.yonyon.tower.cursor-signin";
+pub const SIGNIN_ACCOUNT: &str = "cursor";
+pub const TOKEN_URL: &str = "https://api2.cursor.sh/oauth/token";
+pub const CLIENT_ID: &str = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
+/// Renew this long before the JWT exp so a Mac that is off around expiry
+/// still renews in time.
+pub const RENEW_LEAD_SECS: f64 = 7.0 * 86_400.0;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tokens {
+    pub access_token: String,
+    pub refresh_token: String,
+}
+
+/// Decode a JWT payload segment without verifying the signature: Tower only
+/// reads its own token's expiry, a fact the holder already knows.
+pub fn jwt_expiry(token: &str) -> Option<AppleTime> {
+    let payload = token.split('.').nth(1)?;
+    let data = base64url_decode(payload)?;
+    let json: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    let exp = json.get("exp")?.as_f64()?;
+    Some(exp - tower_core::APPLE_EPOCH_OFFSET)
+}
+
+/// Minimal base64url decoder; pulling in a crate for fifteen lines buys nothing.
+pub fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    let table = |b: u8| -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
+        }
+    };
+    let bytes: Vec<u8> = input.bytes().filter(|b| *b != b'=').collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc: u32 = 0;
+        for b in chunk {
+            acc = (acc << 6) | table(*b)?;
+        }
+        // Right-align: the chunk holds chunk.len() * 6 meaningful bits.
+        let bits = chunk.len() * 6;
+        let full_bytes = bits / 8;
+        let shift_base = bits - full_bytes * 8;
+        for i in 0..full_bytes {
+            out.push((acc >> (shift_base + (full_bytes - 1 - i) * 8)) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Whether the token must be renewed: inside the lead window of expiry, or
+/// the expiry cannot be read at all (a malformed token is as good as expired).
+pub fn needs_renewal(tokens: &Tokens, now: AppleTime) -> bool {
+    match jwt_expiry(&tokens.access_token) {
+        Some(exp) => now >= exp - RENEW_LEAD_SECS,
+        None => true,
+    }
+}
+
+pub enum Renewal {
+    Renewed(Tokens),
+    /// Cursor answered shouldLogout: the sign-in is dead and only a fresh
+    /// Connect flow revives it.
+    LoggedOut,
+    /// Network or parse failure; retry next cycle.
+    Failed,
+}
+
+/// POST the refresh-token grant. The reply keeps the old refresh token when
+/// the server omits a new one.
+pub fn renew(refresh_token: &str) -> Renewal {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .user_agent(crate::claude::USER_AGENT)
+        .build()
+        .into();
+    let body = serde_json::json!({
+        "grant_type": "refresh_token",
+        "client_id": CLIENT_ID,
+        "refresh_token": refresh_token,
+    });
+    let mut resp = match agent
+        .post(TOKEN_URL)
+        .header("Content-Type", "application/json")
+        .send(body.to_string())
+    {
+        Ok(r) => r,
+        Err(_) => return Renewal::Failed,
+    };
+    let data = match resp.body_mut().read_to_vec() {
+        Ok(d) => d,
+        Err(_) => return Renewal::Failed,
+    };
+    let json: serde_json::Value = match serde_json::from_slice(&data) {
+        Ok(j) => j,
+        Err(_) => return Renewal::Failed,
+    };
+    if json.get("shouldLogout").and_then(|v| v.as_bool()) == Some(true) {
+        return Renewal::LoggedOut;
+    }
+    let access = json
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    match access {
+        Some(a) => {
+            let refresh = json
+                .get("refresh_token")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(a)
+                .to_string();
+            Renewal::Renewed(Tokens {
+                access_token: a.to_string(),
+                refresh_token: refresh,
+            })
+        }
+        None => Renewal::Failed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +404,71 @@ mod tests {
         // ISO text.
         assert!(cycle_date(&serde_json::json!("2026-08-01T00:00:00Z")).is_some());
         assert!(cycle_date(&serde_json::json!(null)).is_none());
+    }
+
+    #[test]
+    fn base64url_roundtrip_lengths() {
+        // "hi" is aA — wait, encode by hand: "hi" = 0x68 0x69. base64url of
+        // two bytes is three chars: bits 011010 000110 1001xx -> "aGk".
+        assert_eq!(base64url_decode("aGk"), Some(b"hi".to_vec()));
+        assert_eq!(base64url_decode("aGk="), Some(b"hi".to_vec()));
+        // Three bytes encode exactly: "hey" -> "aGV5".
+        assert_eq!(base64url_decode("aGV5"), Some(b"hey".to_vec()));
+        assert_eq!(base64url_decode("a!k"), None);
+    }
+
+    #[test]
+    fn jwt_expiry_reads_unix_exp() {
+        // Payload {"exp": 1800000000} base64url-encoded by hand construction.
+        let payload = base64url_encode_for_test(br#"{"exp": 1800000000}"#);
+        let token = format!("header.{payload}.sig");
+        let exp = jwt_expiry(&token).unwrap();
+        assert!((exp - (1_800_000_000.0 - tower_core::APPLE_EPOCH_OFFSET)).abs() < 0.5);
+        assert!(jwt_expiry("not-a-jwt").is_none());
+        assert!(jwt_expiry("a.b.c").is_none());
+    }
+
+    #[test]
+    fn needs_renewal_inside_lead_or_malformed() {
+        let now = 1000.0;
+        let far = Tokens {
+            access_token: make_jwt(now + tower_core::APPLE_EPOCH_OFFSET + 30.0 * 86_400.0),
+            refresh_token: String::new(),
+        };
+        assert!(!needs_renewal(&far, now), "30 days out is outside the 7-day lead");
+        let near = Tokens {
+            access_token: make_jwt(now + tower_core::APPLE_EPOCH_OFFSET + 3.0 * 86_400.0),
+            refresh_token: String::new(),
+        };
+        assert!(needs_renewal(&near, now), "3 days out is inside the lead");
+        let broken = Tokens {
+            access_token: "garbage".into(),
+            refresh_token: String::new(),
+        };
+        assert!(needs_renewal(&broken, now), "unreadable exp renews");
+    }
+
+    fn base64url_encode_for_test(data: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let b0 = chunk[0] as usize;
+            out.push(T[b0 >> 2] as char);
+            out.push(T[((b0 & 3) << 4) | if chunk.len() > 1 { (chunk[1] as usize) >> 4 } else { 0 }] as char);
+            if chunk.len() > 1 {
+                let b1 = chunk[1] as usize;
+                out.push(T[((b1 & 15) << 2) | if chunk.len() > 2 { (chunk[2] as usize) >> 6 } else { 0 }] as char);
+            }
+            if chunk.len() > 2 {
+                out.push(T[(chunk[2] as usize) & 63] as char);
+            }
+        }
+        out
+    }
+
+    fn make_jwt(unix_exp: f64) -> String {
+        let payload = format!("{{\"exp\": {}}}", unix_exp as u64);
+        format!("h.{}.s", base64url_encode_for_test(payload.as_bytes()))
     }
 
     #[test]
