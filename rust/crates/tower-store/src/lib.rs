@@ -15,6 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use tower_core::AccountSnapshot;
+use tower_core::{parse_local_state, signed_in_count, with_chooser, ChromeProfileHint};
 
 pub const ACCOUNTS_FILE: &str = "accounts.json";
 pub const KNOWN_ACCOUNTS_FILE: &str = "known-accounts.json";
@@ -110,6 +111,35 @@ pub struct Store {
 impl Store {
     pub fn new(dir: SupportDir) -> Self {
         Store { dir }
+    }
+
+    /// The operator switches with `/login` inside Claude Code and then signs in
+    /// through the matching Chrome profile. Chrome's `Local State` carries the
+    /// authoritative profile-directory to account-email mapping, and each
+    /// profile's own `Preferences` says how many Google accounts are signed in.
+    /// An account with no Chrome profile is genuinely harder to switch into, so
+    /// the gate means something. A demo shows none.
+    pub fn switch_profiles_by_email(&self) -> HashMap<String, ChromeProfileHint> {
+        if self.dir.demo {
+            return HashMap::new();
+        }
+        let home = match std::env::var("HOME") {
+            Ok(h) => h,
+            Err(_) => return HashMap::new(),
+        };
+        let chrome = Path::new(&home).join("Library/Application Support/Google/Chrome");
+        let Ok(local_state) = fs::read(chrome.join("Local State")) else {
+            return HashMap::new();
+        };
+        let scanned = parse_local_state(&local_state);
+        let mut out = HashMap::new();
+        for (email, (dir, hint)) in scanned {
+            let count = fs::read(chrome.join(&dir).join("Preferences"))
+                .map(|bytes| signed_in_count(&bytes))
+                .unwrap_or(1);
+            out.insert(email.clone(), with_chooser(hint, &email, count));
+        }
+        out
     }
 
     /// Load every row, decoding row by row so one unknown shape cannot empty the store.

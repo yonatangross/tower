@@ -5,11 +5,31 @@
 //! provider port. Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
 //! TOWER_SUPPORT_DIR reads the invented store and nothing else.
 
+mod rotate;
+
 use std::io::{BufReader, Write};
 use std::process::exit;
 use tower_core::{advise, partition, snapshot::apple_now, AccountSnapshot, RestRule, SWITCH_THRESHOLD_DEFAULT_PCT};
 use tower_store::Store;
 use tower_store::SupportDir;
+
+fn rotate_cmd(store: &Store) -> i32 {
+    let now = apple_now();
+    let outcome = match store.load() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("cannot read the store: {e}");
+            return 1;
+        }
+    };
+    let accounts: Vec<AccountSnapshot> = outcome.accounts.into_values().collect();
+    let profiles = store.switch_profiles_by_email();
+    let report = rotate::rotate_report(&accounts, &profiles, now);
+    for line in &report.lines {
+        println!("{line}");
+    }
+    report.code
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,12 +57,16 @@ fn main() {
             };
             run_mcp(&service);
         }
+        "rotate" => {
+            let store = Store::new(dir);
+            exit(rotate_cmd(&store));
+        }
         "selftest" => {
             println!("tower-rs selftest: core logic checks run under `cargo test`");
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, selftest");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, selftest");
             exit(2);
         }
     }
