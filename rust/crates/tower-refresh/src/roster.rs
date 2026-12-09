@@ -618,6 +618,85 @@ mod tests {
         assert_eq!(obs.successes.len(), 1, "only the CLI captured");
     }
 
+    fn fixture_payload() -> Vec<u8> {
+        // What Swift's PropertyListEncoder writes: binary plist, plist DATE
+        // for expiresAt, snake-free camelCase keys, metadata intact.
+        let mut dict = plist::Dictionary::new();
+        dict.insert("email".into(), plist::Value::String("seat@x.com".into()));
+        dict.insert("accessToken".into(), plist::Value::String("old-token".into()));
+        let expires = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(NOW + 28_800.0);
+        dict.insert("expiresAt".into(), plist::Value::Date(plist::Date::from(expires)));
+        dict.insert("subscriptionType".into(), plist::Value::String("pro".into()));
+        dict.insert("generation".into(), plist::Value::Integer(3.into()));
+        dict.insert("observationTicket".into(), plist::Value::Integer(7.into()));
+        dict.insert("refreshToken".into(), plist::Value::String("rt-old".into()));
+        dict.insert(
+            "scopes".into(),
+            plist::Value::Array(vec![plist::Value::String("user:profile".into())]),
+        );
+        let mut buf = Vec::new();
+        plist::Value::Dictionary(dict).to_writer_binary(&mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn seat_payload_round_trips_through_binary_plist() {
+        let bytes = fixture_payload();
+        let cred = decode_seat_payload(&bytes).expect("decodes");
+        assert_eq!(cred.access_token, "old-token");
+        assert_eq!(cred.email_hint.as_deref(), Some("seat@x.com"));
+        assert_eq!(cred.subscription_type, "pro");
+        assert_eq!(cred.refresh_token.as_deref(), Some("rt-old"));
+        assert_eq!(cred.scopes, vec!["user:profile".to_string()]);
+        let exp = cred.expires_at_unix.expect("expiry decoded");
+        assert!((exp - (NOW + 28_800.0)).abs() < 2.0, "unix seconds within slop: {exp}");
+        assert!(!cred.is_cli);
+        assert!(cred.service.starts_with(tower_providers::claude::OWNED_SERVICE_PREFIX));
+    }
+
+    #[test]
+    fn renewed_payload_replaces_pair_and_keeps_metadata() {
+        let bytes = fixture_payload();
+        let pair = RenewedPair {
+            service: "Tower-seat-seat@x.com".into(),
+            email_hint: Some("seat@x.com".into()),
+            previous_access_token: "old-token".into(),
+            new_access_token: "new-token".into(),
+            new_refresh_token: "rt-new".into(),
+            new_scopes: vec!["user:profile".into()],
+            expires_at_unix: NOW + 57_600.0,
+            subscription_type: "pro".into(),
+            rate_limit_tier: None,
+        };
+        let rewritten = encode_renewed_payload(&bytes, &pair).expect("encodes");
+        let cred = decode_seat_payload(&rewritten).expect("still decodes");
+        assert_eq!(cred.access_token, "new-token");
+        assert_eq!(cred.refresh_token.as_deref(), Some("rt-new"));
+        let exp = cred.expires_at_unix.expect("expiry decoded");
+        assert!((exp - (NOW + 57_600.0)).abs() < 2.0);
+        // Metadata the vault carries survives the rewrite.
+        let tree = plist::Value::from_reader(std::io::Cursor::new(&rewritten)).unwrap();
+        let dict = tree.as_dictionary().unwrap();
+        assert_eq!(dict.get("generation").and_then(|v| v.as_signed_integer()), Some(3));
+        assert_eq!(dict.get("observationTicket").and_then(|v| v.as_signed_integer()), Some(7));
+    }
+
+    #[test]
+    fn dropped_refresh_keeps_the_access_token() {
+        let bytes = fixture_payload();
+        let rewritten = encode_dropped_refresh(&bytes).expect("encodes");
+        let cred = decode_seat_payload(&rewritten).expect("still decodes");
+        assert_eq!(cred.access_token, "old-token", "the access token stays for its remaining life");
+        assert_eq!(cred.refresh_token, None, "the dead refresh token is gone");
+    }
+
+    #[test]
+    fn garbage_bytes_decode_to_none_not_a_row() {
+        assert!(decode_seat_payload(b"not a plist").is_none());
+        assert!(decode_seat_payload(b"").is_none());
+        assert!(encode_dropped_refresh(b"not a plist").is_none());
+    }
+
     #[test]
     fn apply_reconciles_needs_login_then_success_clears() {
         let creds = vec![cli_cred("live@x.com", "cli-token")];
