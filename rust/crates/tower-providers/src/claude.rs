@@ -461,7 +461,7 @@ mod tests {
         let t = parse_iso_date("2026-07-24T23:10:00.499475+00:00");
         assert!(t.is_some());
         let z = parse_iso_date("2026-07-24T23:10:00Z");
-        assert_eq!(z, t.map(|v| v)); // same instant, fraction irrelevant
+        assert_eq!(z, t); // same instant, fraction irrelevant
         assert!(parse_iso_date("not-a-date").is_none());
         assert!(parse_iso_date("").is_none());
         // Offset form shifts the instant.

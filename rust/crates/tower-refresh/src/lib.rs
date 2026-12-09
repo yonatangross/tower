@@ -6,6 +6,8 @@
 //! keychain write path (#75); this covers the machine's active login, which is
 //! the seat every session actually rides.
 
+pub mod roster;
+
 use tower_core::snapshot::apple_now;
 use tower_core::AccountSnapshot;
 use tower_keychain::{active_credential, credential_service, login_account_name};
@@ -63,10 +65,13 @@ pub fn fetch_claude(
     Ok((email, usage))
 }
 
-/// The live refresh: keychain scan, probe, fold, save. Demo mode refuses:
-/// TOWER_DEMO never networks, never reads the real keychain, and the invented
-/// store needs no refresh.
-pub fn refresh_active(store: &Store) -> RefreshReport {
+/// The multi-seat live refresh. The CLI credential walks first so the
+/// verified active email is known before any retained seat is considered;
+/// retained seats renew inside their lead or after a 401, renewed pairs are
+/// persisted back into their keychain items, and a refused refresh token is
+/// dropped so the loop stops presenting it. Falls back to nothing when no
+/// CLI credential exists: a machine with no Claude Code login has no roster.
+pub fn refresh_roster(store: &Store) -> RefreshReport {
     if store.dir.demo {
         return RefreshReport::err(
             vec!["refresh: demo mode never networks; the invented store is already current"
@@ -77,27 +82,101 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
 
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
-    let Some(credential) = active_credential(&service, login_account_name().as_deref()) else {
+    let mut credentials: Vec<roster::RosterCredential> = Vec::new();
+    if let Some(cred) = active_credential(&service, login_account_name().as_deref()) {
+        credentials.push(roster::RosterCredential {
+            service: cred.service.clone(),
+            access_token: cred.access_token.clone(),
+            subscription_type: cred.subscription_type.clone(),
+            rate_limit_tier: cred.rate_limit_tier.clone(),
+            expires_at_unix: cred.expires_at,
+            email_hint: cred.email_hint.clone(),
+            refresh_token: cred.refresh_token.clone(),
+            scopes: cred.scopes.clone(),
+            is_cli: true,
+        });
+    }
+    // Retained seats join the walk. Items that will not decode simply have no
+    // credential this cycle; the unreadable overlay is future work.
+    let mut seat_items: Vec<(String, String, Vec<u8>)> = Vec::new();
+    if let Ok(readout) = tower_keychain::seats::read_seats(false) {
+        for record in readout.records {
+            if let Some(cred) = roster::decode_seat_payload(&record.data) {
+                credentials.push(cred);
+                seat_items.push((record.service.clone(), record.account.clone(), record.data.clone()));
+            }
+        }
+    }
+    if credentials.is_empty() {
         return RefreshReport::err(
-            vec![format!(
-                "refresh: no Claude credential for {service}; sign in with /login first"
-            )],
+            vec![format!("refresh: no Claude credential for {service}; sign in with /login first")],
             format!("no Claude credential for {service}"),
         );
-    };
+    }
 
     let now_apple = apple_now();
     let now_unix = now_apple + tower_core::APPLE_EPOCH_OFFSET;
 
-    let outcome = fetch_claude(
-        &credential.access_token,
-        credential.expires_at,
-        &|token| tower_providers::claude::email(token),
-        &|token| tower_providers::claude::usage(token),
-        now_unix,
-    );
+    let fetch = |cred: &roster::RosterCredential| -> roster::FetchResult {
+        let outcome = fetch_claude(
+            &cred.access_token,
+            cred.expires_at_unix,
+            &|token| tower_providers::claude::email(token),
+            &|token| tower_providers::claude::usage(token),
+            now_unix,
+        );
+        match outcome {
+            Ok((email, usage)) => Ok((email, usage)),
+            Err(message) => {
+                // "needs login" from the fetch layer means the server refused
+                // the token: that is the expired marker earning one renewal.
+                let expired = message == "needs login";
+                Err(roster::FetchError { message, email: cred.email_hint.clone(), expired })
+            }
+        }
+    };
+    let renew = |cred: &roster::RosterCredential| -> roster::RenewReply {
+        let seat = tower_providers::claude::RenewalSeat {
+            service: cred.service.clone(),
+            email_hint: cred.email_hint.clone(),
+            access_token: cred.access_token.clone(),
+            refresh_token: cred.refresh_token.clone(),
+            scopes: cred.scopes.clone(),
+            expires_at_unix: cred.expires_at_unix,
+        };
+        match tower_providers::claude::renew_seat(&seat, now_unix) {
+            tower_providers::claude::RenewalOutcome::Renewed {
+                access_token,
+                refresh_token,
+                scopes,
+                expires_at_unix,
+            } => roster::RenewReply::Renewed { access_token, refresh_token, scopes, expires_at_unix },
+            tower_providers::claude::RenewalOutcome::Rejected(m) => roster::RenewReply::Rejected(m),
+            tower_providers::claude::RenewalOutcome::Unavailable(m) => roster::RenewReply::Unavailable(m),
+        }
+    };
 
-    let mut outcome_accounts = match store.load() {
+    let observation = roster::collect(&credentials, now_unix, &fetch, &renew);
+
+    // Persist before folding: a renewed pair lives in its keychain item, a
+    // refused refresh token is dropped. A seat whose item no longer decodes
+    // is left alone rather than rewritten wrong.
+    for pair in &observation.renewed {
+        if let Some((svc, acct, data)) = seat_items.iter().find(|(s, _, _)| *s == pair.service) {
+            if let Some(bytes) = roster::encode_renewed_payload(data, pair) {
+                let _ = tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, &bytes);
+            }
+        }
+    }
+    for cred in &observation.rejected {
+        if let Some((svc, acct, data)) = seat_items.iter().find(|(s, _, _)| *s == cred.service) {
+            if let Some(bytes) = roster::encode_dropped_refresh(data) {
+                let _ = tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, &bytes);
+            }
+        }
+    }
+
+    let mut accounts = match store.load() {
         Ok(o) => o.accounts,
         Err(e) => {
             return RefreshReport::err(
@@ -106,55 +185,38 @@ pub fn refresh_active(store: &Store) -> RefreshReport {
             )
         }
     };
-
-    match outcome {
-        Ok((email, usage)) => {
-            let key = email.clone();
-            let mut snap = outcome_accounts.get(&key).cloned().unwrap_or_else(|| {
-                let mut s = blank_snapshot(&email);
-                s.nickname = nickname_from(&email);
-                s
-            });
-            tower_providers::fold::apply_claude_usage(
-                &mut snap,
-                &usage,
-                &credential.subscription_type,
-                credential.rate_limit_tier.as_deref(),
-                now_apple,
-            );
-            // Successful observations clear the needs-login status only for the
-            // account fetched; every other roster row keeps its own state.
-            outcome_accounts.insert(key.clone(), snap);
-            match store.save(&outcome_accounts) {
-                Ok(()) => RefreshReport::ok(
-                    vec![format!("refresh: {key} captured")],
-                    Some(key),
-                ),
-                Err(e) => RefreshReport::err(
-                    vec![format!("refresh: the store would not save: {e}")],
-                    format!("the store would not save: {e}"),
-                ),
+    roster::apply(&observation, &mut accounts, now_apple);
+    let captured = observation.verified_active_email.clone();
+    match store.save(&accounts) {
+        Ok(()) => {
+            let mut lines = Vec::new();
+            if let Some(active) = &captured {
+                lines.push(format!("refresh: {active} captured"));
             }
-        }
-        Err(message) => {
-            // A failed refresh still reconciles: the hint names whose row carries
-            // the error, and the fold is never half-written.
-            if let Some(hint) = credential.email_hint.as_deref().filter(|h| !h.is_empty()) {
-                let mut snap = outcome_accounts.get(hint).cloned().unwrap_or_else(|| {
-                    let mut s = blank_snapshot(hint);
-                    s.nickname = nickname_from(hint);
-                    s
-                });
-                snap.last_error = Some(message.clone());
-                outcome_accounts.insert(hint.to_string(), snap);
-                let _ = store.save(&outcome_accounts);
+            lines.push(format!(
+                "roster: {} captured, {} failed, {} expired, {} renewed",
+                observation.successes.len(),
+                observation.failures.len(),
+                observation.expired.len(),
+                observation.renewed.len(),
+            ));
+            if observation.successes.is_empty() && !observation.failures.is_empty() {
+                let first = &observation.failures[0].message;
+                return RefreshReport::err(lines, first.clone());
             }
-            RefreshReport::err(
-                vec![format!("refresh: {message}")],
-                message,
-            )
+            RefreshReport::ok(lines, captured)
         }
+        Err(e) => RefreshReport::err(
+            vec![format!("refresh: the store would not save: {e}")],
+            format!("the store would not save: {e}"),
+        ),
     }
+}
+
+/// The live refresh walks the whole roster: the CLI credential first, then
+/// every retained seat, renewing where due. See refresh_roster for the walk.
+pub fn refresh_active(store: &Store) -> RefreshReport {
+    refresh_roster(store)
 }
 
 // MARK: OpenRouter cycle
@@ -552,6 +614,10 @@ fn write_cursor_error(
         let _ = store.save(&outcome.accounts);
     }
     RefreshReport::err(vec![format!("cursor: {reason}")], reason.to_string())
+}
+
+pub fn blank_snapshot_pub(email: &str) -> AccountSnapshot {
+    blank_snapshot(email)
 }
 
 fn blank_snapshot(email: &str) -> AccountSnapshot {
