@@ -32,7 +32,18 @@ fn rotate_cmd(store: &Store) -> i32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let verb = args.first().map(String::as_str).unwrap_or("");
+    let mut verb = args.first().map(String::as_str).unwrap_or("");
+    // Finder and `open` launch the bundle binary with no arguments. Inside a
+    // .app that can only mean the menu bar app; outside one (a terminal) the
+    // bare invocation keeps falling through to the usage error, because a CLI
+    // silently becoming a GUI is its own surprise.
+    if verb.is_empty() {
+        if let Ok(exe) = std::env::current_exe() {
+            if exe.to_string_lossy().contains(".app/Contents/MacOS/") {
+                verb = "ui";
+            }
+        }
+    }
 
     let getenv = |k: &str| std::env::var(k).ok();
     let dir = match SupportDir::resolve(getenv) {
