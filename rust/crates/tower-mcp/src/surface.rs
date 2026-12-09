@@ -4,7 +4,7 @@
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use tower_core::{
-    advise, next_window_expiry, partition, reopening, AccountSnapshot, AppleTime, Provider,
+    advise, next_window_expiry, partition, reopening, AccountSnapshot, AppleTime,
     RestRule, Trust, CAPPED_PCT, FRESHNESS_TTL, RESTING_STALE_TTL,
 };
 use tower_store::Store;

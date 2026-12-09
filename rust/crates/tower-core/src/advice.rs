@@ -259,7 +259,7 @@ pub fn reopening(a: &AccountSnapshot, now: AppleTime) -> Option<AppleTime> {
 /// The soonest reset among stored windows that still carry a nonzero percentage.
 pub fn next_window_expiry(accounts: &[AccountSnapshot]) -> Option<AppleTime> {
     let mut soonest: Option<AppleTime> = None;
-    let mut consider = |pct: Option<f64>, reset: Option<AppleTime>, soonest: &mut Option<AppleTime>| {
+    let consider = |pct: Option<f64>, reset: Option<AppleTime>, soonest: &mut Option<AppleTime>| {
         if let (Some(p), Some(r)) = (pct, reset) {
             if p > 0.0 {
                 *soonest = Some(soonest.map_or(r, |s: AppleTime| s.min(r)));

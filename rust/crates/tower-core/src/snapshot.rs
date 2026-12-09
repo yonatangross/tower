@@ -380,9 +380,7 @@ impl AccountSnapshot {
     /// The poll attempt that explains a stored cause: read_at postdating the last good
     /// capture means the failure is younger than the numbers.
     pub fn failed_poll_at(&self) -> Option<AppleTime> {
-        if self.resting_cause().is_none() {
-            return None;
-        }
+        self.resting_cause()?;
         let read_at = self.read_at?;
         if read_at > self.captured_at.unwrap_or(f64::NEG_INFINITY) {
             Some(read_at)

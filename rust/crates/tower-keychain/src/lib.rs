@@ -101,6 +101,7 @@ pub fn parse_item_refs(dump: &str, service: &str) -> Vec<ItemRef> {
     parse_item_refs_matching(dump, |s| s == service)
 }
 
+#[allow(unused_assignments)]
 pub fn parse_item_refs_matching(dump: &str, matches: impl Fn(&str) -> bool) -> Vec<ItemRef> {
     let mut refs = Vec::new();
     let mut is_generic = false;

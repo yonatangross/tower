@@ -48,6 +48,20 @@ jobs:
       - name: Unit tests
         run: |
           swift test
+
+  rust:
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e97e2d8cc8f867937edccf52b8e5eaf70c178a4d # stable
+      - name: Test
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
           .build/debug/Tower selftest
       # The assembled bundle, the way a release builds it: Tower's own icon and
       # menu-bar glyph are in Contents/Resources and Info.plist names AppIcon.

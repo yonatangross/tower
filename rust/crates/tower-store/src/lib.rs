@@ -53,7 +53,7 @@ impl SupportDir {
     /// Resolve the support directory. Demo mode wins only when both variables are set
     /// and the directory exists; a misconfigured demo must fail closed, never fall
     /// through to the real store.
-    pub fn resolve(getenv: impl Fn(&str) -> Option<String>) -> ioResult<SupportDir> {
+    pub fn resolve(getenv: impl Fn(&str) -> Option<String>) -> IoResult<SupportDir> {
         let demo = getenv("TOWER_DEMO").as_deref() == Some("1");
         if demo {
             let dir = getenv("TOWER_SUPPORT_DIR").ok_or_else(|| {
@@ -92,7 +92,7 @@ impl SupportDir {
     }
 }
 
-type ioResult<T> = Result<T, io::Error>;
+type IoResult<T> = Result<T, io::Error>;
 
 /// What a load found, including the rows it had to drop.
 #[derive(Debug, Default)]
@@ -113,7 +113,7 @@ impl Store {
     }
 
     /// Load every row, decoding row by row so one unknown shape cannot empty the store.
-    pub fn load(&self) -> ioResult<LoadOutcome> {
+    pub fn load(&self) -> IoResult<LoadOutcome> {
         let path = self.dir.accounts_path();
         let data = match fs::read(&path) {
             Ok(d) => d,
@@ -138,7 +138,7 @@ impl Store {
 
     /// Write the store atomically: temp sibling, then rename. A crash between the two
     /// leaves either the old file or the new one, never a truncated one.
-    pub fn save(&self, accounts: &HashMap<String, AccountSnapshot>) -> ioResult<()> {
+    pub fn save(&self, accounts: &HashMap<String, AccountSnapshot>) -> IoResult<()> {
         let path = self.dir.accounts_path();
         let data = serde_json::to_vec_pretty(accounts)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -146,7 +146,7 @@ impl Store {
     }
 
     /// The mirror is byte-identical to accounts.json; it is what the hooks read.
-    pub fn write_mirror(&self, mirror_path: &Path) -> ioResult<()> {
+    pub fn write_mirror(&self, mirror_path: &Path) -> IoResult<()> {
         let data = fs::read(self.dir.accounts_path())?;
         atomic_write(mirror_path, &data)
     }
@@ -164,7 +164,7 @@ impl Store {
     }
 }
 
-pub fn atomic_write(path: &Path, data: &[u8]) -> ioResult<()> {
+pub fn atomic_write(path: &Path, data: &[u8]) -> IoResult<()> {
     let tmp = path.with_extension(format!(
         "tmp-{}",
         std::process::id()

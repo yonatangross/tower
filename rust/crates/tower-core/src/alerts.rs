@@ -119,7 +119,7 @@ pub fn evaluate_thresholds(
         let resets_unix = crate::snapshot::apple_to_unix(resets_at);
         let k = threshold_key(window, Some(resets_unix));
         let already = snap.notified.get(&k).copied().unwrap_or(0.0);
-        let Some(hit) = THRESHOLD_LEVELS.iter().copied().filter(|l| pct >= *l).last() else {
+        let Some(hit) = THRESHOLD_LEVELS.iter().copied().rfind(|l| pct >= *l) else {
             return;
         };
         if hit <= already {

@@ -84,7 +84,7 @@ fn status(store: &Store) -> i32 {
     };
     println!("{line}");
     println!();
-    println!("{:<12}{:<12}{:<10}{:<10}{}", "seat", "provider", "week left", "5h left", "state");
+    println!("{:<12}{:<12}{:<10}{:<10}state", "seat", "provider", "week left", "5h left");
 
     let (active, resting) = partition(&accounts, RestRule::Either, now);
     for row in &active {
