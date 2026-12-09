@@ -15,7 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use tower_core::AccountSnapshot;
-use tower_core::{parse_local_state, signed_in_count, with_chooser, ChromeProfileHint};
+use tower_core::{account_emails, join_profiles, parse_local_state_rows, ChromeProfileHint};
 
 pub const ACCOUNTS_FILE: &str = "accounts.json";
 pub const KNOWN_ACCOUNTS_FILE: &str = "known-accounts.json";
@@ -50,6 +50,22 @@ pub struct SupportDir {
     pub demo: bool,
 }
 
+/// `expandingTildeInPath` for the override: `~/x` becomes `$HOME/x`, anything
+/// else passes through. Only the leading tilde is special.
+fn expand_tilde(path: &str, home: Option<&str>) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = home {
+            return format!("{home}/{rest}");
+        }
+    }
+    if path == "~" {
+        if let Some(home) = home {
+            return home.to_string();
+        }
+    }
+    path.to_string()
+}
+
 impl SupportDir {
     /// Resolve the support directory. Demo mode wins only when both variables are set
     /// and the directory exists; a misconfigured demo must fail closed, never fall
@@ -78,6 +94,18 @@ impl SupportDir {
                 ));
             }
             return Ok(SupportDir { root: canon, demo: true });
+        }
+        // `~/Library/Application Support/Tower`, or `TOWER_SUPPORT_DIR` when
+        // set. The override exists for the MCP integration test, which runs
+        // the real binary against a throwaway store, and it applies with demo
+        // mode OFF too: rotate must plan from the configured roster, since
+        // demo mode is no workaround (it hides Chrome profiles on purpose).
+        if let Some(override_dir) = getenv("TOWER_SUPPORT_DIR").filter(|d| !d.is_empty()) {
+            let home = getenv("HOME");
+            return Ok(SupportDir {
+                root: PathBuf::from(expand_tilde(&override_dir, home.as_deref())),
+                demo: false,
+            });
         }
         let home = getenv("HOME").ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "HOME is not set")
@@ -131,15 +159,16 @@ impl Store {
         let Ok(local_state) = fs::read(chrome.join("Local State")) else {
             return HashMap::new();
         };
-        let scanned = parse_local_state(&local_state);
-        let mut out = HashMap::new();
-        for (email, (dir, hint)) in scanned {
-            let count = fs::read(chrome.join(&dir).join("Preferences"))
-                .map(|bytes| signed_in_count(&bytes))
-                .unwrap_or(1);
-            out.insert(email.clone(), with_chooser(hint, &email, count));
-        }
-        out
+        let rows = parse_local_state_rows(&local_state);
+        // Preferences is read per directory inside the join, so a seat signed
+        // in only as a secondary Google account is still mapped, with its own
+        // chooser row. An unreadable Preferences yields the quiet fallback:
+        // primary only, no chooser annotation.
+        join_profiles(&rows, |dir| {
+            fs::read(chrome.join(dir).join("Preferences"))
+                .map(|bytes| account_emails(&bytes))
+                .unwrap_or_default()
+        })
     }
 
     /// Load every row, decoding row by row so one unknown shape cannot empty the store.
@@ -271,5 +300,48 @@ mod tests {
     fn demo_resolution_fails_closed_without_support_dir() {
         let result = SupportDir::resolve(|k| if k == "TOWER_DEMO" { Some("1".into()) } else { None });
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn non_demo_honors_support_dir_override() {
+        let result = SupportDir::resolve(|k| {
+            match k {
+                "TOWER_SUPPORT_DIR" => Some("/tmp/tower-alt-store".into()),
+                "HOME" => Some("/home/x".into()),
+                _ => None,
+            }
+        })
+        .expect("resolves");
+        assert!(!result.demo);
+        assert_eq!(result.root, PathBuf::from("/tmp/tower-alt-store"));
+    }
+
+    #[test]
+    fn non_demo_override_expands_tilde() {
+        let result = SupportDir::resolve(|k| {
+            match k {
+                "TOWER_SUPPORT_DIR" => Some("~/alt".into()),
+                "HOME" => Some("/home/x".into()),
+                _ => None,
+            }
+        })
+        .expect("resolves");
+        assert_eq!(result.root, PathBuf::from("/home/x/alt"));
+    }
+
+    #[test]
+    fn non_demo_empty_override_falls_back_to_default() {
+        let result = SupportDir::resolve(|k| {
+            match k {
+                "TOWER_SUPPORT_DIR" => Some("".into()),
+                "HOME" => Some("/home/x".into()),
+                _ => None,
+            }
+        })
+        .expect("resolves");
+        assert_eq!(
+            result.root,
+            PathBuf::from("/home/x").join("Library/Application Support/Tower")
+        );
     }
 }

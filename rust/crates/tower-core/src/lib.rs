@@ -24,7 +24,9 @@ pub use alerts::{
     evaluate_rail, evaluate_thresholds, menubar_glyph, rail_level, Alert, RailCrossing, RailLevel,
     RAIL_AMBER_MARK, RAIL_RED_MARK, THRESHOLD_LEVELS,
 };
-pub use chrome::{parse_local_state, signed_in_count, with_chooser, ChromeProfileHint};
+pub use chrome::{
+    account_emails, join_profiles, parse_local_state_rows, ChromeProfileHint, ProfileRow,
+};
 pub use provider::Provider;
 pub use snapshot::{
     age_of, age_str, cursor_needs_connect, AccountSnapshot, AppleTime, CursorPool, RestReason,
