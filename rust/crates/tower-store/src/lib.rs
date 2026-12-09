@@ -1,0 +1,245 @@
+//! tower-store: the support directory on disk.
+//!
+//! Ported semantics from Core.swift's `Store`:
+//! - `accounts.json` is a map of storeKey -> AccountSnapshot.
+//! - Decode is row by row: one row a newer build cannot read must never empty the store.
+//! - Writes are atomic: write a temp sibling, then rename over the target.
+//! - The quota mirror (`$CLAUDE_CONFIG_DIR/quota-cache.json`) is byte-identical to
+//!   `accounts.json`; it is the file the hooks read.
+//! - Demo mode: `TOWER_DEMO=1` plus `TOWER_SUPPORT_DIR` redirects everything and the
+//!   store must never touch the real directory.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use tower_core::AccountSnapshot;
+
+pub const ACCOUNTS_FILE: &str = "accounts.json";
+pub const KNOWN_ACCOUNTS_FILE: &str = "known-accounts.json";
+pub const RETIRED_ACCOUNTS_FILE: &str = "retired-accounts.json";
+pub const ACTIVE_SEAT_FILE: &str = "active-seat.json";
+pub const NICKNAMES_FILE: &str = "nicknames.json";
+pub const DEMO_CREDENTIAL_FILE: &str = "demo-credential.json";
+pub const QUOTA_MIRROR_FILE: &str = "quota-cache.json";
+
+/// The active login's email as last proven by a profile fetch, with when.
+/// `~/.claude.json`'s oauthAccount is only a hint: every session rewrites it, so
+/// reading it back cannot tell you who is actually logged in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VerifiedActiveSeat {
+    pub email: String,
+    #[serde(rename = "verifiedAt")]
+    pub verified_at: f64,
+    /// SHA-256 of the access token the verification was taken from.
+    #[serde(default, rename = "tokenDigest")]
+    pub token_digest: String,
+}
+
+impl VerifiedActiveSeat {
+    /// A verification older than one OAuth token lifetime cannot describe the
+    /// credential the CLI holds now.
+    pub const MAX_AGE: f64 = 12.0 * 3600.0;
+}
+
+#[derive(Debug, Clone)]
+pub struct SupportDir {
+    pub root: PathBuf,
+    pub demo: bool,
+}
+
+impl SupportDir {
+    /// Resolve the support directory. Demo mode wins only when both variables are set
+    /// and the directory exists; a misconfigured demo must fail closed, never fall
+    /// through to the real store.
+    pub fn resolve(getenv: impl Fn(&str) -> Option<String>) -> ioResult<SupportDir> {
+        let demo = getenv("TOWER_DEMO").as_deref() == Some("1");
+        if demo {
+            let dir = getenv("TOWER_SUPPORT_DIR").ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "TOWER_DEMO=1 needs TOWER_SUPPORT_DIR pointing at a demo store",
+                )
+            })?;
+            let root = PathBuf::from(dir);
+            let canon = root.canonicalize().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "TOWER_SUPPORT_DIR does not resolve to a demo store",
+                )
+            })?;
+            // A root-level or filesystem-root path is never a demo store.
+            if canon.parent().is_none() || canon == Path::new("/") {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "TOWER_SUPPORT_DIR must be a dedicated demo directory",
+                ));
+            }
+            return Ok(SupportDir { root: canon, demo: true });
+        }
+        let home = getenv("HOME").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "HOME is not set")
+        })?;
+        Ok(SupportDir {
+            root: PathBuf::from(home).join("Library/Application Support/Tower"),
+            demo: false,
+        })
+    }
+
+    pub fn accounts_path(&self) -> PathBuf {
+        self.root.join(ACCOUNTS_FILE)
+    }
+}
+
+type ioResult<T> = Result<T, io::Error>;
+
+/// What a load found, including the rows it had to drop.
+#[derive(Debug, Default)]
+pub struct LoadOutcome {
+    pub accounts: HashMap<String, AccountSnapshot>,
+    /// Keys whose row failed to decode, with the error text. Surfaced, never silent:
+    /// a dropped row is exactly how an empty store bug starts.
+    pub dropped: Vec<(String, String)>,
+}
+
+pub struct Store {
+    pub dir: SupportDir,
+}
+
+impl Store {
+    pub fn new(dir: SupportDir) -> Self {
+        Store { dir }
+    }
+
+    /// Load every row, decoding row by row so one unknown shape cannot empty the store.
+    pub fn load(&self) -> ioResult<LoadOutcome> {
+        let path = self.dir.accounts_path();
+        let data = match fs::read(&path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(LoadOutcome::default())
+            }
+            Err(e) => return Err(e),
+        };
+        let raw: HashMap<String, serde_json::Value> = serde_json::from_slice(&data)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let mut outcome = LoadOutcome::default();
+        for (key, value) in raw {
+            match serde_json::from_value::<AccountSnapshot>(value) {
+                Ok(row) => {
+                    outcome.accounts.insert(key, row);
+                }
+                Err(e) => outcome.dropped.push((key, e.to_string())),
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Write the store atomically: temp sibling, then rename. A crash between the two
+    /// leaves either the old file or the new one, never a truncated one.
+    pub fn save(&self, accounts: &HashMap<String, AccountSnapshot>) -> ioResult<()> {
+        let path = self.dir.accounts_path();
+        let data = serde_json::to_vec_pretty(accounts)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        atomic_write(&path, &data)
+    }
+
+    /// The mirror is byte-identical to accounts.json; it is what the hooks read.
+    pub fn write_mirror(&self, mirror_path: &Path) -> ioResult<()> {
+        let data = fs::read(self.dir.accounts_path())?;
+        atomic_write(mirror_path, &data)
+    }
+
+    pub fn load_active_seat(&self) -> Option<VerifiedActiveSeat> {
+        let data = fs::read(self.dir.root.join(ACTIVE_SEAT_FILE)).ok()?;
+        serde_json::from_slice(&data).ok()
+    }
+
+    pub fn known_accounts(&self) -> Vec<String> {
+        fs::read(self.dir.root.join(KNOWN_ACCOUNTS_FILE))
+            .ok()
+            .and_then(|d| serde_json::from_slice(&d).ok())
+            .unwrap_or_default()
+    }
+}
+
+pub fn atomic_write(path: &Path, data: &[u8]) -> ioResult<()> {
+    let tmp = path.with_extension(format!(
+        "tmp-{}",
+        std::process::id()
+    ));
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/demo-store")
+    }
+
+    #[test]
+    fn loads_the_demo_store_rows() {
+        let dir = SupportDir {
+            root: demo_dir(),
+            demo: true,
+        };
+        let store = Store::new(dir);
+        let outcome = store.load().expect("demo store decodes");
+        assert!(outcome.dropped.is_empty(), "demo rows must all decode: {:?}", outcome.dropped);
+        assert!(outcome.accounts.contains_key("work@example.com"));
+        assert!(outcome.accounts.contains_key("codex:work@example.com"));
+        assert!(outcome.accounts.contains_key("openrouter:openrouter@local"));
+        let work = &outcome.accounts["work@example.com"];
+        assert_eq!(work.nickname, "work");
+        assert_eq!(work.five_hour_pct, Some(22.0));
+        assert_eq!(work.weekly_pct, Some(41.0));
+    }
+
+    #[test]
+    fn one_bad_row_does_not_empty_the_store() {
+        let tmp = std::env::temp_dir().join(format!("tower-store-test-{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut doc = serde_json::json!({
+            "good@example.com": {
+                "email": "good@example.com", "nickname": "good", "plan": "max",
+                "fiveHourPct": 10, "weeklyPct": 20, "capturedAt": 100.0,
+                "notified": {}, "scoped": []
+            },
+            "bad@example.com": {"email": 42, "unexpected": "shape"}
+        });
+        fs::write(tmp.join(ACCOUNTS_FILE), serde_json::to_vec(&doc).unwrap()).unwrap();
+        let store = Store::new(SupportDir { root: tmp.clone(), demo: true });
+        let outcome = store.load().unwrap();
+        assert_eq!(outcome.accounts.len(), 1);
+        assert_eq!(outcome.dropped.len(), 1);
+        assert!(outcome.accounts.contains_key("good@example.com"));
+        doc.as_object_mut().unwrap().clear();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn save_is_a_valid_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("tower-store-save-{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let src = Store::new(SupportDir { root: demo_dir(), demo: true });
+        let outcome = src.load().unwrap();
+        let dst = Store::new(SupportDir { root: tmp.clone(), demo: true });
+        dst.save(&outcome.accounts).unwrap();
+        let reread = dst.load().unwrap();
+        assert_eq!(reread.accounts.len(), outcome.accounts.len());
+        assert!(reread.dropped.is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn demo_resolution_fails_closed_without_support_dir() {
+        let result = SupportDir::resolve(|k| if k == "TOWER_DEMO" { Some("1".into()) } else { None });
+        assert!(result.is_err());
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "id": "call:tower_rotate",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "no login plan",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "exitCode": 1,
+      "generatedAt": "2026-12-09T11:03:45.046Z",
+      "lines": [
+        "  No Claude seat has a known Chrome profile; no login plan was made."
+      ],
+      "usable": []
+    }
+  }
+}

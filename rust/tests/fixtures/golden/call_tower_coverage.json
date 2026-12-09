@@ -1,0 +1,206 @@
+{
+  "id": "call:tower_coverage",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "9 of 17 provider rows live",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "cursorCredentialKind": "sealed",
+      "generatedAt": "2026-12-09T11:03:55.266Z",
+      "rows": [
+        {
+          "authenticated": null,
+          "lastLiveRead": "2026-12-09T09:37:34.919Z",
+          "live": false,
+          "operatorStep": "/login as lab once so Tower retains the seat",
+          "provider": "claude",
+          "reason": "not polled",
+          "seat": "lab",
+          "state": "notPolled",
+          "supported": true
+        },
+        {
+          "authenticated": null,
+          "lastLiveRead": "2026-12-09T09:37:34.919Z",
+          "live": false,
+          "operatorStep": "/login as side once so Tower retains the seat",
+          "provider": "claude",
+          "reason": "not polled",
+          "seat": "side",
+          "state": "notPolled",
+          "supported": true
+        },
+        {
+          "authenticated": null,
+          "lastLiveRead": "2026-12-09T09:37:34.919Z",
+          "live": false,
+          "operatorStep": "/login as work once so Tower retains the seat",
+          "provider": "claude",
+          "reason": "not polled",
+          "seat": "work",
+          "state": "notPolled",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:38.711Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "claude",
+          "reason": null,
+          "seat": "seat2",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:38.711Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "claude",
+          "reason": null,
+          "seat": "seat3",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:38.711Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "claude",
+          "reason": null,
+          "seat": "seat5",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:38.711Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "claude",
+          "reason": null,
+          "seat": "seat6",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:38.711Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "claude",
+          "reason": null,
+          "seat": "seat4",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:38.711Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "claude",
+          "reason": null,
+          "seat": "seat1",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": null,
+          "lastLiveRead": "2026-12-09T09:34:34.919Z",
+          "live": false,
+          "operatorStep": "run a Codex session to renew it",
+          "provider": "codex",
+          "reason": "last capture is outside the 15 minute freshness window",
+          "seat": "work",
+          "state": "stale",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:28.307Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "codex",
+          "reason": "Codex rate limit reached",
+          "seat": "seat4",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": null,
+          "lastLiveRead": null,
+          "live": false,
+          "operatorStep": "no step restores this yet; Tower cannot read usage or check this login from a sealed token",
+          "provider": "cursor",
+          "reason": "Cursor seals its session token at rest (Electron safeStorage, envelope cursor-safe-storage); the stored bytes are ciphertext, so Tower cannot read Cursor usage or check this login from them. CURSOR_API_KEY is not used: it needs a token exchange Tower does not do yet.",
+          "seat": "seat3",
+          "state": "failed",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:01:38.327Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "openrouter",
+          "reason": null,
+          "seat": "openrouter",
+          "state": "live",
+          "supported": true
+        },
+        {
+          "authenticated": null,
+          "lastLiveRead": null,
+          "live": false,
+          "operatorStep": "read TypeSafe console Billing, then tower_config_set typesafe.balanceUSD <usd>",
+          "provider": "typesafe",
+          "reason": "no billing endpoint; balance $24.92 (entered 09-18 \u00b7 82d ago), stale, not live",
+          "seat": "typesafe",
+          "state": "manual",
+          "supported": true
+        },
+        {
+          "authenticated": null,
+          "lastLiveRead": null,
+          "live": false,
+          "operatorStep": null,
+          "provider": "muse",
+          "reason": "`muse usage` said: server_sent_no_usage",
+          "seat": "muse",
+          "state": "failed",
+          "supported": true
+        },
+        {
+          "authenticated": null,
+          "lastLiveRead": "2026-12-09T10:48:02.000Z",
+          "live": false,
+          "operatorStep": "run a Devin session; Tower reads the status cache the CLI writes",
+          "provider": "devin",
+          "reason": "last capture is outside the 15 minute freshness window",
+          "seat": "devin",
+          "state": "stale",
+          "supported": true
+        },
+        {
+          "authenticated": true,
+          "lastLiveRead": "2026-12-09T11:03:55.265Z",
+          "live": true,
+          "operatorStep": null,
+          "provider": "agy",
+          "reason": null,
+          "seat": "agy",
+          "state": "live",
+          "supported": true
+        }
+      ]
+    }
+  }
+}

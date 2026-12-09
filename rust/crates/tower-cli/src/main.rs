@@ -1,0 +1,189 @@
+//! tower-rs: the Rust port of the tower command line.
+//!
+//! This milestone: `status` (read-only, computed from the persisted store) and
+//! `mcp` (the stdio server). The refresh path, retrust and rotate land with the
+//! provider port. Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
+//! TOWER_SUPPORT_DIR reads the invented store and nothing else.
+
+use std::io::{BufReader, Write};
+use std::process::exit;
+use tower_core::{advise, partition, snapshot::apple_now, AccountSnapshot, RestRule, SWITCH_THRESHOLD_DEFAULT_PCT};
+use tower_store::Store;
+use tower_store::SupportDir;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let verb = args.first().map(String::as_str).unwrap_or("");
+
+    let getenv = |k: &str| std::env::var(k).ok();
+    let dir = match SupportDir::resolve(getenv) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            exit(2);
+        }
+    };
+
+    match verb {
+        "status" => {
+            let store = Store::new(dir);
+            exit(status(&store));
+        }
+        "mcp" => {
+            let store = Store::new(dir);
+            let service = tower_mcp::surface::Service {
+                store,
+                now: apple_now,
+            };
+            run_mcp(&service);
+        }
+        "selftest" => {
+            println!("tower-rs selftest: core logic checks run under `cargo test`");
+            exit(0);
+        }
+        other => {
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, selftest");
+            exit(2);
+        }
+    }
+}
+
+fn status(store: &Store) -> i32 {
+    let now = apple_now();
+    let outcome = match store.load() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("cannot read the store: {e}");
+            return 1;
+        }
+    };
+    let accounts: Vec<AccountSnapshot> = outcome.accounts.into_values().collect();
+    let active_email = store.load_active_seat().map(|s| s.email);
+    let advice = advise(
+        active_email.as_deref(),
+        &accounts,
+        &std::collections::HashSet::new(),
+        SWITCH_THRESHOLD_DEFAULT_PCT,
+        RestRule::Either,
+        now,
+    );
+    let line = match &advice {
+        tower_core::Advice::Stay { nick, next, .. } => {
+            let next = next.as_deref().map(|n| format!(", next {n}")).unwrap_or_default();
+            format!("advice: stay on {nick}{next}")
+        }
+        tower_core::Advice::SwitchTo { nick, .. } => format!("advice: switch to {nick} with /login"),
+        tower_core::Advice::ActiveUnknown { nick, .. } => {
+            format!("advice: roomiest is {nick}; active seat unknown")
+        }
+        tower_core::Advice::ActiveFiveHourUnknown { nick, next, .. } => {
+            let next = next.as_deref().map(|n| format!(", next {n}")).unwrap_or_default();
+            format!("advice: stay on {nick} (5h not reported){next}")
+        }
+        tower_core::Advice::AllResting { .. } => "advice: all seats resting".to_string(),
+    };
+    println!("{line}");
+    println!();
+    println!("{:<12}{:<12}{:<10}{:<10}{}", "seat", "provider", "week left", "5h left", "state");
+
+    let (active, resting) = partition(&accounts, RestRule::Either, now);
+    for row in &active {
+        println!(
+            "{:<12}{:<12}{:<10}{:<10}{}",
+            row.nickname,
+            row.kind().as_str(),
+            row.effective_weekly(now)
+                .0
+                .map(|p| format!("{}%", (100.0 - p).max(0.0).round() as i64))
+                .unwrap_or_else(|| "?".to_string()),
+            row.effective_five_hour(now)
+                .0
+                .map(|p| format!("{}%", (100.0 - p).max(0.0).round() as i64))
+                .unwrap_or_else(|| "-".to_string()),
+            if row.is_recommendable(now) { "ready" } else { "not counted" },
+        );
+    }
+    for (row, why) in &resting {
+        println!(
+            "{:<12}{:<12}{:<10}{:<10}{}",
+            row.nickname,
+            row.kind().as_str(),
+            "?",
+            "-",
+            row.resting_state_text(*why, now),
+        );
+    }
+    0
+}
+
+fn run_mcp(service: &tower_mcp::surface::Service) -> ! {
+    use serde_json::{Map, Value};
+    use tower_mcp::protocol::{error_response, result_response, serve, METHOD_NOT_FOUND};
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let reader = BufReader::new(stdin.lock());
+    let writer = stdout.lock();
+
+    let result = serve(reader, writer, |message| {
+        let id = message.get("id").cloned();
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        let is_notification = id.is_none();
+        match method {
+            "initialize" => {
+                let version = message
+                    .pointer("/params/protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("2025-11-25");
+                Some(result_response(
+                    id.unwrap_or(Value::Null),
+                    tower_mcp::surface::initialize_result(version),
+                ))
+            }
+            "notifications/initialized" | "initialized" => None,
+            "ping" => Some(result_response(id.unwrap_or(Value::Null), serde_json::json!({}))),
+            "tools/list" => Some(result_response(
+                id.unwrap_or(Value::Null),
+                tower_mcp::surface::tools_list(),
+            )),
+            "tools/call" => {
+                let name = message
+                    .pointer("/params/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let empty = Map::new();
+                let args = message
+                    .pointer("/params/arguments")
+                    .and_then(Value::as_object)
+                    .unwrap_or(&empty);
+                let response_id = id.unwrap_or(Value::Null);
+                match service.call_tool(name, args) {
+                    Ok(result) => Some(result_response(response_id, result)),
+                    Err(e) => Some(result_response(
+                        response_id,
+                        serde_json::json!({
+                            "content": [{ "type": "text", "text": e }],
+                            "isError": true,
+                        }),
+                    )),
+                }
+            }
+            _ => {
+                if is_notification {
+                    None
+                } else {
+                    Some(error_response(
+                        id.unwrap_or(Value::Null),
+                        METHOD_NOT_FOUND,
+                        &format!("method not found: {method}"),
+                    ))
+                }
+            }
+        }
+    });
+    if let Err(e) = result {
+        let _ = writeln!(std::io::stderr(), "mcp transport error: {e}");
+        exit(1);
+    }
+    exit(0);
+}

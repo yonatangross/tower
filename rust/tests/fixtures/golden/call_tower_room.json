@@ -1,0 +1,36 @@
+{
+  "id": "call:tower_room",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "advice: stay on seat3, next seat5; pace unknown; OpenRouter $20.36 left, read 4m ago\nseat         size  week left 5h left binds      resets in read  state\nagy/agy      lane  76 %      none    week       4d18h     2m    ready\ny2g          20x   76 %      ?       week       6d11h     2m    active, live (no 5h window)\nyai1g        20x   9 %       ?       week       5d19h     2m    live (no 5h window)\ny1g          20x   7 %       ?       week       4d10h     2m    live (no 5h window)\nyg           20x   6 %       ?       week       16h56m    2m    live (no 5h window)\nyaig         20x   1 %       ?       week       3d15h     2m    capped, 99 % used\nyai2g        20x   0 %       ?       week       6h56m     2m    capped, 100 % used\nyaig/codex   pro   0 %       none    week       2d21h     2m    capped, 100 % used\ndevin/devin  Max   29 %      none    week       3d20h     15m   stale, run a Devin session\nlab          20x   12 %      100 %   week       1d4h      1h26m stale, switch in to read\nside         20x   88 %      100 %   week       4d12h     1h26m stale, switch in to read\nwork/codex   pro   65 %      none    week       2d2h      1h29m stale, run a Codex session\nwork         20x   59 %      78 %    week       2d20h     1h26m stale, switch in to read\nmuse/muse    lane  ?         none    ?          ?               never read\ny2g/cursor   ultra ?         none    ?          ?               never read",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "format": "table",
+      "generatedAt": "2026-12-09T11:03:45.095Z",
+      "head": "advice: stay on seat3, next seat5; pace unknown; OpenRouter $20.36 left, read 4m ago",
+      "lines": [
+        "seat         size  week left 5h left binds      resets in read  state",
+        "agy/agy      lane  76 %      none    week       4d18h     2m    ready",
+        "seat3          20x   76 %      ?       week       6d11h     2m    active, live (no 5h window)",
+        "seat5        20x   9 %       ?       week       5d19h     2m    live (no 5h window)",
+        "seat2          20x   7 %       ?       week       4d10h     2m    live (no 5h window)",
+        "seat1           20x   6 %       ?       week       16h56m    2m    live (no 5h window)",
+        "seat4         20x   1 %       ?       week       3d15h     2m    capped, 99 % used",
+        "seat6        20x   0 %       ?       week       6h56m     2m    capped, 100 % used",
+        "seat4/codex   pro   0 %       none    week       2d21h     2m    capped, 100 % used",
+        "devin/devin  Max   29 %      none    week       3d20h     15m   stale, run a Devin session",
+        "lab          20x   12 %      100 %   week       1d4h      1h26m stale, switch in to read",
+        "side         20x   88 %      100 %   week       4d12h     1h26m stale, switch in to read",
+        "work/codex   pro   65 %      none    week       2d2h      1h29m stale, run a Codex session",
+        "work         20x   59 %      78 %    week       2d20h     1h26m stale, switch in to read",
+        "muse/muse    lane  ?         none    ?          ?               never read",
+        "seat3/cursor   ultra ?         none    ?          ?               never read"
+      ]
+    }
+  }
+}

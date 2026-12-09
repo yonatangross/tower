@@ -1,0 +1,26 @@
+{
+  "id": "init",
+  "jsonrpc": "2.0",
+  "result": {
+    "capabilities": {
+      "completions": {},
+      "logging": {},
+      "prompts": {
+        "listChanged": false
+      },
+      "resources": {
+        "listChanged": true,
+        "subscribe": true
+      },
+      "tools": {
+        "listChanged": false
+      }
+    },
+    "instructions": "Tower is the estate's account and quota instrument for Claude Code, Codex, Cursor and OpenRouter. Read tools return the persisted snapshot (no network) with Tower's own derivations: a window is live only when its capture is under 15 minutes old, a seat is recommendable only when every ranked window is live, 95 percent used is capped, and a stale row is an action (switch into it and refresh), not a wait. tower_refresh polls the providers the way tower status does. Writes are refused with a named error code when Tower's own preconditions fail. Resource tower://quota-cache is the mirror file the hooks read; subscribe to it for changes.",
+    "protocolVersion": "2025-11-25",
+    "serverInfo": {
+      "name": "tower",
+      "version": "55521e9-dirty"
+    }
+  }
+}

@@ -1,0 +1,295 @@
+{
+  "id": "call:tower_alerts",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "no standing rail crossing; 7 threshold alert(s) pending",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "accounts": [
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "agy:agy@local",
+          "nickname": "agy",
+          "pending": [],
+          "provider": "agy",
+          "railMarks": {}
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "seat5@example.com",
+          "nickname": "seat3",
+          "pending": [],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "seat1@example.com",
+          "nickname": "seat5",
+          "pending": [
+            {
+              "level": 80,
+              "percentUsed": 91,
+              "resetsAt": "2026-12-15T07:00:00.194Z",
+              "window": "7d"
+            }
+          ],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "seat4@example.com",
+          "nickname": "seat2",
+          "pending": [
+            {
+              "level": 80,
+              "percentUsed": 93,
+              "resetsAt": "2026-12-13T22:00:00.201Z",
+              "window": "7d"
+            }
+          ],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "seat6@example.com",
+          "nickname": "seat1",
+          "pending": [
+            {
+              "level": 80,
+              "percentUsed": 94,
+              "resetsAt": "2026-12-10T03:59:59.680Z",
+              "window": "7d"
+            }
+          ],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "seat3@example.com",
+          "nickname": "seat4",
+          "pending": [
+            {
+              "level": 95,
+              "percentUsed": 99,
+              "resetsAt": "2026-12-13T02:59:59.710Z",
+              "window": "7d"
+            }
+          ],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "seat2@example.com",
+          "nickname": "seat6",
+          "pending": [
+            {
+              "level": 100,
+              "percentUsed": 100,
+              "resetsAt": "2026-12-09T17:59:59.714Z",
+              "window": "7d"
+            }
+          ],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "codex:seat3@example.com",
+          "nickname": "seat4",
+          "pending": [
+            {
+              "level": 100,
+              "percentUsed": 100,
+              "resetsAt": "2026-12-12T09:02:34.000Z",
+              "window": "7d"
+            }
+          ],
+          "provider": "codex",
+          "railMarks": {
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "devin:devin@local",
+          "nickname": "devin",
+          "pending": [],
+          "provider": "devin",
+          "railMarks": {}
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "lab@example.com",
+          "nickname": "lab",
+          "pending": [
+            {
+              "level": 80,
+              "percentUsed": 88,
+              "resetsAt": "2026-12-10T15:39:34.919Z",
+              "window": "7d"
+            }
+          ],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "side@example.com",
+          "nickname": "side",
+          "pending": [],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "codex:work@example.com",
+          "nickname": "work",
+          "pending": [],
+          "provider": "codex",
+          "railMarks": {
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "work@example.com",
+          "nickname": "work",
+          "pending": [],
+          "provider": "claude",
+          "railMarks": {
+            "5h": [
+              "amber",
+              "red"
+            ],
+            "7d": [
+              "red"
+            ]
+          }
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "openrouter:openrouter@local",
+          "nickname": "openrouter",
+          "pending": [],
+          "provider": "openrouter",
+          "railMarks": {}
+        },
+        {
+          "announced": [],
+          "crossing": null,
+          "id": "cursor:seat5@example.com",
+          "nickname": "seat3",
+          "pending": [],
+          "provider": "cursor",
+          "railMarks": {
+            "month": [
+              "red"
+            ]
+          }
+        }
+      ],
+      "generatedAt": "2026-12-09T11:03:45.046Z",
+      "levels": [
+        80,
+        95,
+        100
+      ],
+      "rail": {
+        "amberMark": 80,
+        "redMark": 90
+      }
+    }
+  }
+}
