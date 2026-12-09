@@ -38,14 +38,20 @@ pub const READ_TOOLS: &[&str] = &[
 
 /// Write tools implemented in this milestone. tower_refresh covers the machine's
 /// active login; multi-seat renewal and the keychain write path land with #75.
-pub const WRITE_TOOLS: &[&str] = &["tower_refresh", "tower_alert_ack"];
-
-pub const WRITE_TOOLS_NOT_YET: &[&str] = &[
+pub const WRITE_TOOLS: &[&str] = &[
+    "tower_refresh",
+    "tower_alert_ack",
     "tower_retrust",
-    "tower_renew",
     "tower_forget_seats",
-    "tower_config_set",
 ];
+
+pub const WRITE_TOOLS_NOT_YET: &[&str] = &["tower_renew", "tower_config_set"];
+
+/// Retrust may raise the Keychain dialog at most once per minute per server
+/// process, so an agent cannot prompt the operator again and again. The CLI
+/// verb and the panel button are not limited. Unix seconds of the last run.
+static LAST_RETRUST_UNIX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const RETRUST_COOLDOWN_SECS: u64 = 60;
 
 impl Service {
     fn now(&self) -> AppleTime {
@@ -472,6 +478,80 @@ impl Service {
                     &format!("ack {window} {level}"),
                 ))
             }
+            "tower_retrust" => {
+                if self.store.dir.demo {
+                    return Err("RetrustRefused: a demo store may never show the dialog".to_string());
+                }
+                if !tower_keychain::seats::running_signed() {
+                    return Err("RetrustRefused: keychain access requires a signed build".to_string());
+                }
+                use std::sync::atomic::Ordering;
+                let now_unix = (now + tower_core::APPLE_EPOCH_OFFSET) as u64;
+                let last = LAST_RETRUST_UNIX.load(Ordering::SeqCst);
+                if last > 0 && now_unix.saturating_sub(last) < RETRUST_COOLDOWN_SECS {
+                    return Err(format!(
+                        "RetrustCooldown: retrust ran {}s ago; the panel button and tower retrust are not limited",
+                        now_unix - last
+                    ));
+                }
+                match tower_keychain::seats::read_seats(true) {
+                    Ok(readout) => {
+                        LAST_RETRUST_UNIX.store(now_unix, Ordering::SeqCst);
+                        Ok(tool_result(
+                            json!({
+                                "generatedAt": now,
+                                "readable": readout.records.len(),
+                                "unreadable": readout.unreadable.len(),
+                            }),
+                            &format!(
+                                "{} readable, {} unreadable",
+                                readout.records.len(),
+                                readout.unreadable.len()
+                            ),
+                        ))
+                    }
+                    Err(e) => Err(format!("KeychainRefused: {e}")),
+                }
+            }
+            "tower_forget_seats" => {
+                if self.store.dir.demo {
+                    return Err("KeychainRefused: a demo store owns no real seat items".to_string());
+                }
+                let readout = tower_keychain::seats::read_seats(false)
+                    .map_err(|e| format!("KeychainRefused: {e}"))?;
+                let mut failures: Vec<String> = Vec::new();
+                let mut removed = 0usize;
+                let mut coords: Vec<(String, String)> = readout
+                    .records
+                    .iter()
+                    .map(|r| (r.service.clone(), r.account.clone()))
+                    .collect();
+                for u in &readout.unreadable {
+                    coords.push((u.service.clone(), u.account.clone()));
+                }
+                coords.sort();
+                coords.dedup();
+                for (service, account) in coords {
+                    match tower_keychain::seats::remove_seat(
+                        &service,
+                        &account,
+                        tower_keychain::seats::OWNERSHIP_MARKER,
+                    ) {
+                        None => removed += 1,
+                        Some(e) => failures.push(format!("{service}: {e}")),
+                    }
+                }
+                if !failures.is_empty() {
+                    return Err(format!("KeychainRefused: {}", failures.join("; ")));
+                }
+                Ok(tool_result(
+                    json!({
+                        "generatedAt": now,
+                        "removed": removed,
+                    }),
+                    &format!("{removed} seat items deleted"),
+                ))
+            }
             _ => Err(format!("unknown or not yet implemented tool {name}")),
         }
     }
@@ -536,7 +616,7 @@ pub fn tools_list() -> Value {
             "inputSchema": tool_input_schema(name),
             "annotations": {
                 "readOnlyHint": false,
-                "destructiveHint": false,
+                "destructiveHint": *name == "tower_forget_seats",
                 "idempotentHint": true,
                 "openWorldHint": true,
             },
@@ -588,6 +668,8 @@ fn tool_description(name: &str) -> &'static str {
         "tower_freshness" => "Per-window trust model: the freshness TTL and why inactive seats drift.",
         "tower_refresh" => "One refresh cycle of the machine's active login: keychain read, probe, fold, atomic save. Refused with a named error when the preconditions fail.",
         "tower_alert_ack" => "Record a threshold level as already announced for one account window, so the app will not announce it again until the window resets.",
+        "tower_retrust" => "One keychain read of the remembered Claude seats with the system dialog allowed; macOS asks Always Allow once per seat. Cooldown-limited per server process.",
+        "tower_forget_seats" => "Delete every Tower-owned seat item from the keychain. Destructive and irreversible: seats must be retained again from a verified login.",
         _ => "Tower tool",
     }
 }
@@ -719,6 +801,15 @@ mod tests {
         let svc = demo_service();
         let err = svc.call_tool("tower_refresh", &Map::new()).unwrap_err();
         assert!(err.starts_with("NotPollable"), "named refusal: {err}");
+    }
+
+    #[test]
+    fn retrust_and_forget_refuse_demo_mode_with_named_errors() {
+        let svc = demo_service();
+        let err = svc.call_tool("tower_retrust", &Map::new()).unwrap_err();
+        assert!(err.starts_with("RetrustRefused"), "named refusal: {err}");
+        let err = svc.call_tool("tower_forget_seats", &Map::new()).unwrap_err();
+        assert!(err.starts_with("KeychainRefused"), "named refusal: {err}");
     }
 
     #[test]

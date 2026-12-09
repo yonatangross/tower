@@ -409,6 +409,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tower-core",
+ "tower-keychain",
  "tower-refresh",
  "tower-store",
 ]
