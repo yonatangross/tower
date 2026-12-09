@@ -1,0 +1,361 @@
+//! Tower-owned seat items: the retention write path.
+//!
+//! Ported from AccountRefresh.swift's SystemClaudeSeatKeychain. A seat item is
+//! a generic password whose ACL trusts only the running signed build, so a
+//! token written here is readable in-process and by nothing else - crucially
+//! not by `/usr/bin/security`, which is why this path cannot shell out.
+//!
+//! A bare unsigned binary fails closed: access creation refuses, no item is
+//! written, and the error names why. The dev-loop answer is `codesign -s -`
+//! on the built binary, exactly how the Swift ad-hoc CI build works.
+
+use crate::ffi::*;
+use std::ffi::CString;
+
+/// Every Tower-owned seat item carries this service prefix; the account is the
+/// seat email and the label is the ownership marker.
+pub const OWNED_SERVICE_PREFIX: &str = "Tower-seat-";
+pub const OWNERSHIP_MARKER: &str = "Tower-owned Claude seat v1";
+
+pub fn seat_service(email: &str) -> String {
+    format!("{OWNED_SERVICE_PREFIX}{email}")
+}
+
+fn os_err(op: &str, status: OSStatus) -> String {
+    format!("keychain {op} failed ({status})")
+}
+
+/// The running binary's own path, resolved through /proc-style self lookup:
+/// macOS has no /proc, so use the first argv entry resolved against PATH only
+/// as a last resort; the honest source is `_NSGetExecutablePath`.
+fn own_binary_path() -> Option<String> {
+    extern "C" {
+        fn _NSGetExecutablePath(buf: *mut i8, bufsize: *mut u32) -> i32;
+    }
+    let mut cap: u32 = 1024;
+    loop {
+        let mut buf = vec![0i8; cap as usize];
+        let result = unsafe { _NSGetExecutablePath(buf.as_mut_ptr(), &mut cap) };
+        if result == 0 {
+            let cstr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+            return Some(cstr.to_string_lossy().into_owned());
+        }
+        if cap as usize > 1 << 20 {
+            return None;
+        }
+    }
+}
+
+/// True only when the running binary passes code-signature validation. Mirrors
+/// Swift's validateSignedCode: an unsigned dev binary must fail closed, so
+/// every write checks this before building the ACL.
+pub fn running_signed() -> bool {
+    let Some(path) = own_binary_path() else { return false };
+    validates_signed_code(&path)
+}
+
+/// SecStaticCodeCreateWithPath + CheckValidity on the given binary or bundle.
+pub fn validates_signed_code(path: &str) -> bool {
+    let Some(cf_path) = cf_string(path) else { return false };
+    unsafe {
+        let url = CFURLCreateWithFileSystemPath(
+            std::ptr::null(),
+            cf_path.0 as CFStringRef,
+            0,
+            0,
+        );
+        if url.is_null() {
+            return false;
+        }
+        let mut code: SecStaticCodeRef = std::ptr::null();
+        let created = SecStaticCodeCreateWithPath(url, 0, &mut code);
+        CFRelease(url as CFTypeRef);
+        if created != ERR_SEC_SUCCESS || code.is_null() {
+            return false;
+        }
+        let valid = SecStaticCodeCheckValidity(code, 0, std::ptr::null());
+        CFRelease(code as CFTypeRef);
+        valid == ERR_SEC_SUCCESS
+    }
+}
+
+/// The access object for a new seat item: a SecAccess trusting only the
+/// running binary. Errors are strings because the caller surfaces them as the
+/// named refusal `NotRetained` upstream.
+pub fn make_access(descriptor: &str) -> Result<CFObject, String> {
+    let path = own_binary_path().ok_or_else(|| {
+        "keychain access requires resolving the running binary's path".to_string()
+    })?;
+    if !validates_signed_code(&path) {
+        return Err(
+            "keychain access requires a signed build; sign the binary (codesign -s -) first"
+                .to_string(),
+        );
+    }
+    let c_path = CString::new(path).map_err(|_| "binary path is not representable".to_string())?;
+    unsafe {
+        let mut app: SecTrustedApplicationRef = std::ptr::null();
+        if SecTrustedApplicationCreateFromPath(c_path.as_ptr(), &mut app) != ERR_SEC_SUCCESS
+            || app.is_null()
+        {
+            return Err("keychain trusted application creation failed".to_string());
+        }
+        let apps = CFArrayCreate(std::ptr::null(), &app as *const _ as *const CFTypeRef, 1, array_callbacks());
+        CFRelease(app as CFTypeRef);
+        if apps.is_null() {
+            return Err("keychain trust list creation failed".to_string());
+        }
+        let Some(desc) = cf_string(descriptor) else {
+            CFRelease(apps as CFTypeRef);
+            return Err("access descriptor is not representable".to_string());
+        };
+        let mut access: SecAccessRef = std::ptr::null();
+        let status = SecAccessCreate(desc.0 as CFStringRef, apps, &mut access);
+        CFRelease(apps as CFTypeRef);
+        if status != ERR_SEC_SUCCESS || access.is_null() {
+            return Err(os_err("access creation", status));
+        }
+        Ok(CFObject(access as CFTypeRef))
+    }
+}
+
+/// The query vocabulary shared by write, read and delete: class, service,
+/// account, label pin the item exactly.
+unsafe fn seat_query(service: &str, account: &str, label: &str) -> Option<(CFObject, Vec<CFObject>)> {
+    // The temporaries (strings) must outlive the query use, so they are returned
+    // alongside the dictionary and dropped after the SecItem call.
+    let class = k_sec_class();
+    let genp = k_sec_class_generic_password();
+    let svc = cf_string(service)?;
+    let acct = cf_string(account)?;
+    let lbl = cf_string(label)?;
+    let svc_key = k_sec_attr_service();
+    let acct_key = k_sec_attr_account();
+    let lbl_key = k_sec_attr_label();
+    let dict = cf_dictionary(&[
+        (class as CFTypeRef, genp as CFTypeRef),
+        (svc_key as CFTypeRef, svc.0),
+        (acct_key as CFTypeRef, acct.0),
+        (lbl_key as CFTypeRef, lbl.0),
+    ]);
+    if dict.0.is_null() {
+        return None;
+    }
+    Some((dict, vec![svc, acct, lbl]))
+}
+
+/// Write or update one seat item. Mirrors writeSeat: update first, add with
+/// the ACL when the item does not exist, retry the update once on a duplicate
+/// race. Returns None on success, the error text otherwise.
+pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Option<String> {
+    unsafe {
+        let (query, _keep) = seat_query(service, account, label)?;
+        let payload = cf_data(data);
+        let data_key = k_sec_value_data();
+        let update = cf_dictionary(&[(data_key as CFTypeRef, payload.0)]);
+        let status = SecItemUpdate(query.0 as CFDictionaryRef, update.0 as CFDictionaryRef);
+        if status == ERR_SEC_SUCCESS {
+            return None;
+        }
+        if status != ERR_SEC_ITEM_NOT_FOUND {
+            return Some(os_err("write", status));
+        }
+        let access = match make_access(label) {
+            Ok(a) => a,
+            Err(e) => return Some(e),
+        };
+        let access_key = k_sec_attr_access();
+        // The dictionary retains its keys and values (kCFType callbacks), so
+        // these temporaries may drop once the add call returns.
+        let svc = cf_string(service)?;
+        let acct = cf_string(account)?;
+        let lbl = cf_string(label)?;
+        let add = cf_dictionary(&[
+            (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
+            (k_sec_attr_service() as CFTypeRef, svc.0),
+            (k_sec_attr_account() as CFTypeRef, acct.0),
+            (k_sec_attr_label() as CFTypeRef, lbl.0),
+            (data_key as CFTypeRef, payload.0),
+            (access_key as CFTypeRef, access.0),
+        ]);
+        let add_status = SecItemAdd(add.0 as CFDictionaryRef, std::ptr::null_mut());
+        if add_status == ERR_SEC_SUCCESS {
+            return None;
+        }
+        if add_status == ERR_SEC_DUPLICATE_ITEM {
+            let retry = SecItemUpdate(query.0 as CFDictionaryRef, update.0 as CFDictionaryRef);
+            return if retry == ERR_SEC_SUCCESS { None } else { Some(os_err("write", retry)) };
+        }
+        Some(os_err("write", add_status))
+    }
+}
+
+/// Delete one seat item. Missing is success: the fence semantics treat
+/// deletion as idempotent.
+pub fn remove_seat(service: &str, account: &str, label: &str) -> Option<String> {
+    unsafe {
+        let (query, _keep) = seat_query(service, account, label)?;
+        let status = SecItemDelete(query.0 as CFDictionaryRef);
+        if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
+            None
+        } else {
+            Some(os_err("remove", status))
+        }
+    }
+}
+
+/// One listed seat item's coordinates plus its payload, when the ACL lets this
+/// build read it.
+pub struct SeatRecord {
+    pub service: String,
+    pub account: String,
+    pub label: String,
+    pub data: Vec<u8>,
+}
+
+/// A seat item that exists but would not read, with the status the read got.
+pub struct UnreadableSeat {
+    pub service: String,
+    pub account: String,
+    pub status: OSStatus,
+}
+
+pub struct SeatReadout {
+    pub records: Vec<SeatRecord>,
+    pub unreadable: Vec<UnreadableSeat>,
+}
+
+/// List every Tower-owned seat item, then read each payload one at a time.
+/// Listing and reading are separate calls because macOS 26 rejects
+/// kSecMatchLimitAll combined with kSecReturnData with errSecParam even when
+/// nothing matches (measured in the Swift app, 2026-09-13). A denied read is
+/// reported per item, never as a failure of the whole scan.
+///
+/// `interaction` true maps to the operator's explicit re-trust: the one read
+/// that may show the Keychain dialog. Background scans always pass false.
+pub fn read_seats(interaction: bool) -> Result<SeatReadout, String> {
+    unsafe {
+        if !interaction {
+            // Background reads never raise the dialog; the first denial-class
+            // status is the end of the story for that item.
+            SecKeychainSetUserInteractionAllowed(0);
+        }
+        let label = cf_string(OWNERSHIP_MARKER).ok_or("marker string")?;
+        let limit_all = k_sec_match_limit_all();
+        let true_val = k_cf_boolean_true();
+        let listing = cf_dictionary(&[
+            (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
+            (k_sec_attr_label() as CFTypeRef, label.0),
+            (k_sec_match_limit() as CFTypeRef, limit_all as CFTypeRef),
+            (k_sec_return_attributes() as CFTypeRef, true_val),
+        ]);
+        let mut listed: CFTypeRef = std::ptr::null();
+        let status = SecItemCopyMatching(listing.0 as CFDictionaryRef, &mut listed);
+        if status == ERR_SEC_ITEM_NOT_FOUND {
+            return Ok(SeatReadout { records: vec![], unreadable: vec![] });
+        }
+        if status != ERR_SEC_SUCCESS || listed.is_null() {
+            return Err(os_err("list", status));
+        }
+        let list = CFObject(listed);
+        let count = CFArrayGetCount(list.0 as CFArrayRef);
+        let mut readout = SeatReadout { records: vec![], unreadable: vec![] };
+        for i in 0..count {
+            let row = CFArrayGetValueAtIndex(list.0 as CFArrayRef, i);
+            if row.is_null() {
+                continue;
+            }
+            let Some(service) = dict_string(row, k_sec_attr_service()) else { continue };
+            let Some(account) = dict_string(row, k_sec_attr_account()) else { continue };
+            let label_s = dict_string(row, k_sec_attr_label()).unwrap_or_default();
+            match read_one(&service, &account, &label_s) {
+                Ok(Some(data)) => readout.records.push(SeatRecord {
+                    service,
+                    account,
+                    label: label_s,
+                    data,
+                }),
+                Ok(None) => {}
+                Err(status) => readout.unreadable.push(UnreadableSeat {
+                    service,
+                    account,
+                    status,
+                }),
+            }
+        }
+        Ok(readout)
+    }
+}
+
+/// Extract a CFString value from a CFDictionary row returned by the listing.
+unsafe fn dict_string(row: CFTypeRef, key: CFStringRef) -> Option<String> {
+    extern "C" {
+        fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+    }
+    let v = CFDictionaryGetValue(row, key as CFTypeRef);
+    if v.is_null() {
+        return None;
+    }
+    string_from_cf(v as CFStringRef)
+}
+
+/// Read one item's payload: match limit one, return data. Ok(None) means the
+/// item vanished between listing and read.
+unsafe fn read_one(service: &str, account: &str, label: &str) -> Result<Option<Vec<u8>>, OSStatus> {
+    let one = k_sec_match_limit_one();
+    let true_val = k_cf_boolean_true();
+    let svc = cf_string(service).ok_or(ERR_SEC_ITEM_NOT_FOUND)?;
+    let acct = cf_string(account).ok_or(ERR_SEC_ITEM_NOT_FOUND)?;
+    let lbl = cf_string(label).ok_or(ERR_SEC_ITEM_NOT_FOUND)?;
+    let q = cf_dictionary(&[
+        (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
+        (k_sec_attr_service() as CFTypeRef, svc.0),
+        (k_sec_attr_account() as CFTypeRef, acct.0),
+        (k_sec_attr_label() as CFTypeRef, lbl.0),
+        (k_sec_match_limit() as CFTypeRef, one as CFTypeRef),
+        (k_sec_return_data() as CFTypeRef, true_val),
+    ]);
+    let mut item: CFTypeRef = std::ptr::null();
+    let status = SecItemCopyMatching(q.0 as CFDictionaryRef, &mut item);
+    if status == ERR_SEC_ITEM_NOT_FOUND {
+        return Ok(None);
+    }
+    if status != ERR_SEC_SUCCESS {
+        return Err(status);
+    }
+    if item.is_null() {
+        return Ok(None);
+    }
+    let obj = CFObject(item);
+    let len = CFDataGetLength(obj.0 as CFDataRef);
+    let ptr = CFDataGetBytePtr(obj.0 as CFDataRef);
+    if ptr.is_null() || len <= 0 {
+        return Ok(None);
+    }
+    let bytes = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+    Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsigned_dev_binary_fails_closed() {
+        // cargo test binaries are unsigned ad-hoc-less artifacts: access
+        // creation must refuse with the named reason rather than write an
+        // item anyone could read. On a signed build host this test still
+        // passes because make_access is only exercised for its error text
+        // when unsigned.
+        if !running_signed() {
+            let err = make_access(OWNERSHIP_MARKER).unwrap_err();
+            assert!(err.contains("signed"), "fail-closed reason: {err}");
+        }
+    }
+
+    #[test]
+    fn service_naming_matches_swift() {
+        assert_eq!(seat_service("work@example.com"), "Tower-seat-work@example.com");
+        assert_eq!(OWNERSHIP_MARKER, "Tower-owned Claude seat v1");
+    }
+}

@@ -15,6 +15,9 @@
 //!    needs SecAccessCreate/SecItemAdd FFI and is mapped in SPIKE.md; this crate
 //!    ships the model and the whole read side first.
 
+pub mod ffi;
+pub mod seats;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::process::Command;
