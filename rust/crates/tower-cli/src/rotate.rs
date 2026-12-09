@@ -71,7 +71,7 @@ pub fn rotate_report(
         };
     }
 
-    let (active, _) = partition(&mapped, RestRule::Capped, now);
+    let (active, _) = partition(&mapped, RestRule::Capped, now, None);
 
     let mut lines = vec![
         String::new(),
@@ -134,6 +134,7 @@ pub fn rotate_report(
         SWITCH_THRESHOLD_DEFAULT_PCT,
         RestRule::Capped,
         now,
+        None,
     );
     let candidate_nick = match &advice {
         Advice::SwitchTo { nick, .. } | Advice::ActiveUnknown { nick, .. } => Some(nick.clone()),

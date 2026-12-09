@@ -61,7 +61,7 @@ pub fn burn(samples: &[PaceSample], size: Option<f64>, now: AppleTime) -> Option
     let newest = sorted.last()?;
     let oldest = sorted.iter().find(|s| {
         let gap = newest.at - s.at;
-        gap <= SPAN && gap >= MINIMUM_GAP
+        (MINIMUM_GAP..=SPAN).contains(&gap)
     })?;
     let hours = (newest.at - oldest.at) / 3600.0;
     fn rate(a: Option<f64>, b: Option<f64>, ra: Option<AppleTime>, rb: Option<AppleTime>, hours: f64) -> Option<f64> {

@@ -69,6 +69,20 @@ impl Service {
         self.store.load_active_seat().map(|s| s.email)
     }
 
+    /// The floor's measured burn on the active seat, when pace samples exist.
+    /// Fed into ranking and advice; absent means today's percent-used rule.
+    fn floor_burn(&self, accounts: &[AccountSnapshot], now: AppleTime) -> Option<tower_core::pace::Burn> {
+        let samples = self.store.pace_samples();
+        if samples.is_empty() {
+            return None;
+        }
+        let map: std::collections::HashMap<String, AccountSnapshot> = accounts
+            .iter()
+            .map(|a| (a.id(), a.clone()))
+            .collect();
+        tower_core::pace::floor_burn(self.active_email().as_deref(), &map, &samples, now)
+    }
+
     /// One account row with all persisted fields plus the derived fields Tower computes.
     pub fn account_json(row: &AccountSnapshot, now: AppleTime) -> Value {
         let binding = row.binding_quota(now);
@@ -178,7 +192,8 @@ impl Service {
             }
             "tower_room" | "tower_status" => {
                 let accounts = self.load_accounts();
-                let (active, resting) = partition(&accounts, RestRule::Either, now);
+                let burn = self.floor_burn(&accounts, now);
+                let (active, resting) = partition(&accounts, RestRule::Either, now, burn.as_ref());
                 let mut lines: Vec<String> = Vec::new();
                 for row in active.iter().filter(|r| r.kind().is_rankable()) {
                     lines.push(format!(
@@ -230,6 +245,7 @@ impl Service {
                     tower_core::SWITCH_THRESHOLD_DEFAULT_PCT,
                     RestRule::Either,
                     now,
+                    self.floor_burn(&accounts, now).as_ref(),
                 );
                 let (kind, detail) = match &advice {
                     tower_core::Advice::Stay { nick, pct, next } => (

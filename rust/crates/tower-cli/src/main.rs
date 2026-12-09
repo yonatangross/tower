@@ -107,6 +107,19 @@ fn main() {
     }
 }
 
+fn floor_burn(store: &Store, accounts: &[AccountSnapshot], now: tower_core::AppleTime) -> Option<tower_core::pace::Burn> {
+    let samples = store.pace_samples();
+    if samples.is_empty() {
+        return None;
+    }
+    let map: std::collections::HashMap<String, AccountSnapshot> = accounts
+        .iter()
+        .map(|a| (a.id(), a.clone()))
+        .collect();
+    let active = store.load_active_seat().map(|s| s.email);
+    tower_core::pace::floor_burn(active.as_deref(), &map, &samples, now)
+}
+
 fn status(store: &Store) -> i32 {
     let now = apple_now();
     let outcome = match store.load() {
@@ -118,6 +131,7 @@ fn status(store: &Store) -> i32 {
     };
     let accounts: Vec<AccountSnapshot> = outcome.accounts.into_values().collect();
     let active_email = store.load_active_seat().map(|s| s.email);
+    let burn = floor_burn(store, &accounts, now);
     let advice = advise(
         active_email.as_deref(),
         &accounts,
@@ -125,6 +139,7 @@ fn status(store: &Store) -> i32 {
         SWITCH_THRESHOLD_DEFAULT_PCT,
         RestRule::Either,
         now,
+        burn.as_ref(),
     );
     let line = match &advice {
         tower_core::Advice::Stay { nick, next, .. } => {
@@ -145,7 +160,7 @@ fn status(store: &Store) -> i32 {
     println!();
     println!("{:<12}{:<12}{:<10}{:<10}state", "seat", "provider", "week left", "5h left");
 
-    let (active, resting) = partition(&accounts, RestRule::Either, now);
+    let (active, resting) = partition(&accounts, RestRule::Either, now, burn.as_ref());
     for row in &active {
         println!(
             "{:<12}{:<12}{:<10}{:<10}{}",
