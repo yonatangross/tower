@@ -1,0 +1,34 @@
+TOWER RUST UI · approved design v3                       2026-12-09
+======================================================================
+Approved by operator word "go" after the four named flaws of the old
+design: unreadable rings, flat type hierarchy, spreadsheet density,
+color noise. This file is the immutable reference; the build compares
+against it and nothing else.
+
+LAYOUT, top to bottom (one panel, dark)
+----------------------------------------------------------------------
+1. VERDICT - the only big type on screen: YES / SWITCH / CAN'T TELL
+   plus one human sentence ("yai2g has the whole week ahead of it",
+   "y2g runs out in ~10h. yai2g is ready.")
+2. SWITCH ACTION - when the verdict is SWITCH, one big primary
+   button: [ /login to <target> ]. Absent in YES state.
+3. ACTIVE SEAT CARD - big room percent, reset time + countdown,
+   two pace needles (5h, week) each with a one-line pace read
+   ("even pace, calm" / "4d of headroom"). Red when switching away.
+4. THE WEEK - horizontal lanes, one per seat, now at left flowing
+   right across weekday columns. Each lane carries its refill
+   marker and label ("refill Tue 08:59"). Capped seats colored,
+   everything else monochrome. Clusterings must be visible at a
+   glance. THE RINGS ARE DEAD.
+5. PROVIDER ROWS - compact one-liners: codex/cursor/openrouter with
+   state and one action each where relevant ([connect]).
+6. FOOTER - freshness ("read 1m ago"), classic toggle, re-trust,
+   quit.
+
+STATES
+----------------------------------------------------------------------
+YES          green verdict, no button, calm copy
+SWITCH       orange verdict, big button primary, active card red
+CAN'T TELL   verdict orange-grey, "?" where numbers would be -
+             unknown never reads as zero anywhere, the repo rule
+======================================================================
