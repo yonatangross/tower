@@ -640,6 +640,45 @@ mod tests {
     }
 
     #[test]
+    fn decodes_swift_generated_golden_bytes() {
+        // The parity test that ends the circular one: these bytes were written
+        // by Swift's actual PropertyListEncoder on a real ClaudeSeatPayload
+        // shape (scripts/gen-seat-fixture.swift regenerates them). If the
+        // encoder's output ever drifts from what this decoder expects, this
+        // test fails before a renewed pair is written in a format the Swift
+        // app cannot read back.
+        let bytes = include_bytes!("../../../tests/fixtures/swift-generated/seat-payload.bin");
+        let cred = decode_seat_payload(bytes).expect("swift-written bytes decode");
+        assert_eq!(cred.access_token, "old-token");
+        assert_eq!(cred.email_hint.as_deref(), Some("seat@example.com"));
+        assert_eq!(cred.subscription_type, "pro");
+        assert_eq!(cred.refresh_token.as_deref(), Some("rt-old"));
+        assert_eq!(cred.scopes, vec!["user:profile".to_string()]);
+        let exp = cred.expires_at_unix.expect("expiry decoded");
+        assert!((exp - (NOW + 28_800.0)).abs() < 2.0, "unix seconds within slop: {exp}");
+    }
+
+    #[test]
+    fn rust_written_payload_decodes_in_the_same_shape() {
+        // Rust writes, Rust reads back: the rewrite path must produce bytes
+        // its own decoder accepts, or persistence corrupts the item silently.
+        let bytes = fixture_payload();
+        let pair = RenewedPair {
+            service: "Tower-seat-seat@x.com".into(),
+            email_hint: Some("seat@x.com".into()),
+            previous_access_token: "old-token".into(),
+            new_access_token: "new-token".into(),
+            new_refresh_token: "rt-new".into(),
+            new_scopes: vec!["user:profile".into()],
+            expires_at_unix: NOW + 57_600.0,
+            subscription_type: "pro".into(),
+            rate_limit_tier: None,
+        };
+        let rewritten = encode_renewed_payload(&bytes, &pair).expect("encodes");
+        assert!(decode_seat_payload(&rewritten).is_some());
+    }
+
+    #[test]
     fn seat_payload_round_trips_through_binary_plist() {
         let bytes = fixture_payload();
         let cred = decode_seat_payload(&bytes).expect("decodes");
