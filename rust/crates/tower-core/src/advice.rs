@@ -281,6 +281,7 @@ pub fn partition(
     accounts: &[AccountSnapshot],
     rule: RestRule,
     now: AppleTime,
+    pace: Option<&crate::pace::Burn>,
 ) -> (Vec<AccountSnapshot>, Vec<(AccountSnapshot, RestReason)>) {
     let mut active: Vec<AccountSnapshot> = Vec::new();
     let mut resting: Vec<(AccountSnapshot, RestReason)> = Vec::new();
@@ -299,6 +300,11 @@ pub fn partition(
         }
     }
     active.sort_by(|x, y| AccountSnapshot::ranked(x, y, now));
+    // With a measured pace, live Claude seats are ordered by how long each would
+    // last at it (seat size included), not by percent used.
+    if let Some(burn) = pace {
+        active = crate::pace::reorder(&active, burn, now);
+    }
     // Actionable rows first: a stale account can be resolved right now by switching
     // into it, while a capped one can only be waited out. Within the capped group,
     // soonest to reopen leads.
@@ -371,6 +377,7 @@ pub fn switch_away(
     threshold_pct: f64,
     rule: RestRule,
     now: AppleTime,
+    pace: Option<&crate::pace::Burn>,
 ) -> Option<SwitchAway> {
     let active = accounts
         .iter()
@@ -380,7 +387,7 @@ pub fn switch_away(
     if binding.1 < threshold_pct {
         return None;
     }
-    let (split_active, _) = partition(accounts, rule, now);
+    let (split_active, _) = partition(accounts, rule, now, pace);
     let target = split_active.into_iter().find(|s| {
         s.kind() == Provider::Claude
             && s.email != active_email
@@ -397,8 +404,25 @@ pub fn switch_away(
 }
 
 /// A move is no improvement when the best seat is not less used than the active one.
-/// (The pace-aware variant lands with the Pace port; without a pace, this is today's rule.)
-pub fn no_better(best_used: f64, active_used: f64) -> bool {
+/// A move is no improvement when the best seat would not last longer than the
+/// active one at the measured pace; without a pace for both, when it is not
+/// less used (today's rule).
+pub fn no_better(
+    best: &AccountSnapshot,
+    best_used: f64,
+    active: &AccountSnapshot,
+    active_used: f64,
+    pace: Option<&crate::pace::Burn>,
+    now: AppleTime,
+) -> bool {
+    if let Some(burn) = pace {
+        if let (Some(b), Some(a)) = (
+            crate::pace::lasts_for(best, burn, now),
+            crate::pace::lasts_for(active, burn, now),
+        ) {
+            return b <= a;
+        }
+    }
     best_used >= active_used
 }
 
@@ -411,10 +435,11 @@ pub fn advise(
     switch_threshold_pct: f64,
     rule: RestRule,
     now: AppleTime,
+    pace: Option<&crate::pace::Burn>,
 ) -> Advice {
-    let (split_active, split_resting) = partition(accounts, rule, now);
+    let (split_active, split_resting) = partition(accounts, rule, now, pace);
 
-    let away = active_email.and_then(|e| switch_away(e, accounts, switch_threshold_pct, rule, now));
+    let away = active_email.and_then(|e| switch_away(e, accounts, switch_threshold_pct, rule, now, pace));
     if let Some(away) = &away {
         if let Some(target) = &away.target {
             return Advice::SwitchTo {
@@ -497,7 +522,7 @@ pub fn advise(
                 if let (Some(active_used), Some(best_used)) =
                     (active.used_pct(now), best.used_pct(now))
                 {
-                    if no_better(best_used, active_used) {
+                    if no_better(best, best_used, active, active_used, pace, now) {
                         return Advice::Stay {
                             nick: active.nickname.clone(),
                             pct: active.trusted_used_pct(now),
@@ -571,7 +596,7 @@ mod tests {
         let good = claude("good", Some(10.0), Some(20.0), 60.0);
         let capped = claude("capped", Some(99.0), Some(99.0), 60.0);
         let stale = claude("stale", Some(5.0), Some(5.0), 90_000.0);
-        let (active, resting) = partition(&[capped.clone(), stale.clone(), good.clone()], RestRule::Either, NOW);
+        let (active, resting) = partition(&[capped.clone(), stale.clone(), good.clone()], RestRule::Either, NOW, None);
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].nickname, "good");
         assert_eq!(resting.len(), 2);
@@ -591,6 +616,7 @@ mod tests {
             SWITCH_THRESHOLD_DEFAULT_PCT,
             RestRule::Either,
             NOW,
+            None,
         );
         match advice {
             Advice::Stay { nick, next, .. } => {
@@ -612,6 +638,7 @@ mod tests {
             SWITCH_THRESHOLD_DEFAULT_PCT,
             RestRule::Either,
             NOW,
+            None,
         );
         match advice {
             Advice::SwitchTo { nick, .. } => assert_eq!(nick, "free"),
@@ -631,6 +658,7 @@ mod tests {
             SWITCH_THRESHOLD_DEFAULT_PCT,
             RestRule::Either,
             NOW,
+            None,
         );
         match advice {
             Advice::Stay { nick, .. } => assert_eq!(nick, "active"),
@@ -648,6 +676,7 @@ mod tests {
             SWITCH_THRESHOLD_DEFAULT_PCT,
             RestRule::Either,
             NOW,
+            None,
         );
         match advice {
             Advice::AllResting { first } => assert!(first.is_some()),

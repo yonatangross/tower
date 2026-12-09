@@ -11,6 +11,7 @@
 //! - Money and agent lanes never rank against resetting quota.
 
 pub mod advice;
+pub mod pace;
 pub mod chrome;
 pub mod alerts;
 pub mod provider;

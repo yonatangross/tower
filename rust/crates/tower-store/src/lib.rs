@@ -196,12 +196,109 @@ impl Store {
     }
 
     /// Write the store atomically: temp sibling, then rename. A crash between the two
-    /// leaves either the old file or the new one, never a truncated one.
+    /// leaves either the old file or the new one, never a truncated one. Also records
+    /// pace samples for captures that are new since the last save; a failed sample
+    /// write loses a pace sample, never the save itself.
     pub fn save(&self, accounts: &HashMap<String, AccountSnapshot>) -> IoResult<()> {
         let path = self.dir.accounts_path();
         let data = serde_json::to_vec_pretty(accounts)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        atomic_write(&path, &data)
+        atomic_write(&path, &data)?;
+        self.record_pace(accounts, tower_core::snapshot::apple_now());
+        Ok(())
+    }
+
+    fn pace_path(&self) -> PathBuf {
+        self.dir.root.join("pace.json")
+    }
+
+    /// Every seat's recent captures, keyed by store id. On disk the timestamps
+    /// are unix seconds (Swift's secondsSince1970 strategy); in memory the whole
+    /// workspace speaks Apple epoch, so the boundary converts.
+    pub fn pace_samples(&self) -> HashMap<String, Vec<tower_core::pace::PaceSample>> {
+        let data = match fs::read(self.pace_path()) {
+            Ok(d) => d,
+            Err(_) => return HashMap::new(),
+        };
+        let raw: HashMap<String, Vec<tower_core::pace::PaceSample>> =
+            serde_json::from_slice(&data).unwrap_or_default();
+        raw.into_iter()
+            .map(|(k, rows)| {
+                (
+                    k,
+                    rows.into_iter()
+                        .map(|mut s| {
+                            s.at -= tower_core::APPLE_EPOCH_OFFSET;
+                            s.five_hour_resets_at = s.five_hour_resets_at.map(|r| r - tower_core::APPLE_EPOCH_OFFSET);
+                            s.weekly_resets_at = s.weekly_resets_at.map(|r| r - tower_core::APPLE_EPOCH_OFFSET);
+                            s
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// One sample per new capturedAt, never a repeat; samples past KEEP are dropped.
+    fn record_pace(&self, accounts: &HashMap<String, AccountSnapshot>, now: tower_core::AppleTime) {
+        use tower_core::pace::{PaceSample, KEEP, MAX_SAMPLES};
+        use tower_core::Provider;
+        let mut log = self.pace_samples();
+        let mut changed = false;
+        for (id, a) in accounts {
+            if a.kind() != Provider::Claude {
+                continue;
+            }
+            let Some(at) = a.captured_at else { continue };
+            let rows = log.entry(id.clone()).or_default();
+            if rows.last().map(|s| s.at >= at).unwrap_or(false) {
+                continue;
+            }
+            rows.push(PaceSample {
+                at,
+                five_hour: a.five_hour_pct,
+                weekly: a.weekly_pct,
+                five_hour_resets_at: a.five_hour_resets_at,
+                weekly_resets_at: a.weekly_resets_at,
+            });
+            let kept: Vec<PaceSample> = rows
+                .iter()
+                .filter(|s| now - s.at <= KEEP)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .take(MAX_SAMPLES)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            *rows = kept;
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        // Back to unix seconds for the on-disk shape the Swift app reads.
+        let out: HashMap<String, Vec<PaceSample>> = log
+            .into_iter()
+            .map(|(k, rows)| {
+                (
+                    k,
+                    rows.into_iter()
+                        .map(|mut s| {
+                            s.at += tower_core::APPLE_EPOCH_OFFSET;
+                            s.five_hour_resets_at = s.five_hour_resets_at.map(|r| r + tower_core::APPLE_EPOCH_OFFSET);
+                            s.weekly_resets_at = s.weekly_resets_at.map(|r| r + tower_core::APPLE_EPOCH_OFFSET);
+                            s
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        if let Ok(data) = serde_json::to_vec(&out) {
+            let _ = atomic_write(&self.pace_path(), &data);
+        }
     }
 
     /// The mirror is byte-identical to accounts.json; it is what the hooks read.
@@ -279,6 +376,34 @@ mod tests {
         assert_eq!(outcome.dropped.len(), 1);
         assert!(outcome.accounts.contains_key("good@example.com"));
         doc.as_object_mut().unwrap().clear();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn save_records_pace_samples_in_apple_epoch_memory() {
+        let tmp = std::env::temp_dir().join(format!("tower-store-pace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let src = Store::new(SupportDir { root: demo_dir(), demo: true });
+        let outcome = src.load().unwrap();
+        let dst = Store::new(SupportDir { root: tmp.clone(), demo: true });
+        dst.save(&outcome.accounts).unwrap();
+        let samples = dst.pace_samples();
+        assert!(!samples.is_empty(), "claude captures record samples");
+        let work = samples.get("work@example.com").expect("work samples");
+        let sample = work.last().unwrap();
+        // In memory the timestamps are Apple epoch; the fixture captures predate
+        // now by construction, and a unix-epoch value would be ~31 years larger.
+        assert!(sample.at < 1_000_000_000.0, "apple epoch in memory: {}", sample.at);
+        // A repeated save of the same captures never duplicates a sample.
+        let count = work.len();
+        dst.save(&outcome.accounts).unwrap();
+        assert_eq!(dst.pace_samples()["work@example.com"].len(), count);
+        // On disk the encoding is unix seconds, matching the Swift writer.
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(tmp.join("pace.json")).unwrap()).unwrap();
+        let disk_at = raw["work@example.com"][0]["at"].as_f64().unwrap();
+        assert!(disk_at > 1_000_000_000.0, "unix epoch on disk: {disk_at}");
         let _ = fs::remove_dir_all(&tmp);
     }
 
