@@ -8,6 +8,13 @@ the same numbers over MCP, and Tower runs only on your Mac.
 
 *The screenshot uses invented accounts (`scripts/demo-store.py`).*
 
+> **Rust rewrite in progress.** Tower is being rebuilt in Rust with a redesigned
+> panel (native AppKit, linear week heatmap, a USE/SWITCH/WAIT verdict instead
+> of the radial dial) on the
+> [Rust rewrite milestone](https://github.com/yonatangross/tower/milestone/1).
+> The workspace lives in [`rust/`](rust/README.md); the Swift app on this
+> branch remains the shipping version until cutover.
+
 ## Quick start
 
 macOS 14 or later, Apple silicon:

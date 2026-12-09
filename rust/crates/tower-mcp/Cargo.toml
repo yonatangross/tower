@@ -1,0 +1,12 @@
+[package]
+name = "tower-mcp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Tower's stdio MCP server: newline-delimited JSON-RPC, dual era."
+
+[dependencies]
+tower-core = { path = "../tower-core" }
+tower-store = { path = "../tower-store" }
+serde.workspace = true
+serde_json.workspace = true

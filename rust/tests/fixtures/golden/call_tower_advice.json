@@ -1,0 +1,26 @@
+{
+  "id": "call:tower_advice",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "stay on seat3, next seat5; pace unknown",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "chromeProfile": null,
+      "command": null,
+      "earliestReset": null,
+      "generatedAt": "2026-12-09T11:03:45.046Z",
+      "kind": "stay",
+      "lastsFor": null,
+      "next": "seat5",
+      "nickname": "seat3",
+      "pace": "pace unknown",
+      "percentUsed": 24,
+      "roomPct": null
+    }
+  }
+}

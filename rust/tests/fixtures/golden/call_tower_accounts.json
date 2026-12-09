@@ -1,0 +1,825 @@
+{
+  "id": "call:tower_accounts",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "15 account(s)",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "accounts": [
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 24,
+            "resetsAt": "2026-12-14T05:48:15.000Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 130.4883350133896,
+          "capturedAt": "2026-12-09T11:01:34.558Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "agy@local",
+          "exhaustedScoped": [],
+          "headroomPct": 24,
+          "id": "agy:agy@local",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "agy",
+          "notified": {},
+          "overCap": false,
+          "plan": "lane",
+          "provider": "agy",
+          "recommendable": true,
+          "resting": null,
+          "roomPct": 76,
+          "tier": null,
+          "trustedHeadroomPct": 24,
+          "trustedUsedPct": 24,
+          "usedPct": 24,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": 0,
+              "resetsAt": "2026-12-09T16:01:33.000Z",
+              "trust": "live"
+            },
+            {
+              "didReset": false,
+              "name": "Weekly",
+              "percentUsed": 24,
+              "resetsAt": "2026-12-14T05:48:15.000Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 24,
+            "resetsAt": "2026-12-15T23:00:00.174Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 126.3354879617691,
+          "capturedAt": "2026-12-09T11:01:38.711Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat5@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 24,
+          "id": "seat5@example.com",
+          "isActive": true,
+          "lastError": null,
+          "model": "fable",
+          "needsLogin": false,
+          "nickname": "seat3",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": true,
+          "resting": null,
+          "roomPct": 76,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": 24,
+          "trustedUsedPct": 24,
+          "usedPct": 24,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": null,
+              "resetsAt": null,
+              "trust": "notReported"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 24,
+              "resetsAt": "2026-12-15T23:00:00.174Z",
+              "trust": "live"
+            },
+            {
+              "didReset": false,
+              "name": "Fable",
+              "percentUsed": 12,
+              "resetsAt": "2026-12-15T23:00:00.174Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 91,
+            "resetsAt": "2026-12-15T07:00:00.194Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 126.3354879617691,
+          "capturedAt": "2026-12-09T11:01:38.711Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat1@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 91,
+          "id": "seat1@example.com",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "seat5",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": true,
+          "resting": null,
+          "roomPct": 9,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": 91,
+          "trustedUsedPct": 91,
+          "usedPct": 91,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": null,
+              "resetsAt": null,
+              "trust": "notReported"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 91,
+              "resetsAt": "2026-12-15T07:00:00.194Z",
+              "trust": "live"
+            },
+            {
+              "didReset": false,
+              "name": "Fable",
+              "percentUsed": 69,
+              "resetsAt": "2026-12-15T07:00:00.194Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 93,
+            "resetsAt": "2026-12-13T22:00:00.201Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 126.3354879617691,
+          "capturedAt": "2026-12-09T11:01:38.711Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat4@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 93,
+          "id": "seat4@example.com",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "seat2",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": true,
+          "resting": null,
+          "roomPct": 7,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": 93,
+          "trustedUsedPct": 93,
+          "usedPct": 93,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": null,
+              "resetsAt": null,
+              "trust": "notReported"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 93,
+              "resetsAt": "2026-12-13T22:00:00.201Z",
+              "trust": "live"
+            },
+            {
+              "didReset": false,
+              "name": "Fable",
+              "percentUsed": 24,
+              "resetsAt": "2026-12-13T22:00:00.201Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 94,
+            "resetsAt": "2026-12-10T03:59:59.680Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 126.3354879617691,
+          "capturedAt": "2026-12-09T11:01:38.711Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat6@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 94,
+          "id": "seat6@example.com",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "seat1",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": true,
+          "resting": null,
+          "roomPct": 6,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": 94,
+          "trustedUsedPct": 94,
+          "usedPct": 94,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": null,
+              "resetsAt": null,
+              "trust": "notReported"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 94,
+              "resetsAt": "2026-12-10T03:59:59.680Z",
+              "trust": "live"
+            },
+            {
+              "didReset": false,
+              "name": "Fable",
+              "percentUsed": 22,
+              "resetsAt": "2026-12-10T03:59:59.680Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 99,
+            "resetsAt": "2026-12-13T02:59:59.710Z",
+            "usableFor": "none"
+          },
+          "captureAgeSeconds": 126.3354879617691,
+          "capturedAt": "2026-12-09T11:01:38.711Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat3@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 99,
+          "id": "seat3@example.com",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "seat4",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": true,
+          "resting": {
+            "kind": "capped",
+            "reason": "capped 99%",
+            "reopensAt": "2026-12-13T02:59:59.710Z",
+            "timeGated": true
+          },
+          "roomPct": 1,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": 99,
+          "trustedUsedPct": 99,
+          "usedPct": 99,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": null,
+              "resetsAt": null,
+              "trust": "notReported"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 99,
+              "resetsAt": "2026-12-13T02:59:59.710Z",
+              "trust": "live"
+            },
+            {
+              "didReset": false,
+              "name": "Fable",
+              "percentUsed": 68,
+              "resetsAt": "2026-12-13T02:59:59.710Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 100,
+            "resetsAt": "2026-12-09T17:59:59.714Z",
+            "usableFor": "none"
+          },
+          "captureAgeSeconds": 126.3354879617691,
+          "capturedAt": "2026-12-09T11:01:38.711Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat2@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 100,
+          "id": "seat2@example.com",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "seat6",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": true,
+          "resting": {
+            "kind": "capped",
+            "reason": "capped 100%",
+            "reopensAt": "2026-12-09T17:59:59.714Z",
+            "timeGated": true
+          },
+          "roomPct": 0,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": 100,
+          "trustedUsedPct": 100,
+          "usedPct": 100,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": null,
+              "resetsAt": null,
+              "trust": "notReported"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 100,
+              "resetsAt": "2026-12-09T17:59:59.714Z",
+              "trust": "live"
+            },
+            {
+              "didReset": false,
+              "name": "Fable",
+              "percentUsed": 40,
+              "resetsAt": "2026-12-09T17:59:59.714Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 100,
+            "resetsAt": "2026-12-12T09:02:34.000Z",
+            "usableFor": "none"
+          },
+          "captureAgeSeconds": 136.73956096172333,
+          "capturedAt": "2026-12-09T11:01:28.307Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat3@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 100,
+          "id": "codex:seat3@example.com",
+          "isActive": false,
+          "lastError": "Codex rate limit reached",
+          "model": "gpt-6.2-astra",
+          "needsLogin": false,
+          "nickname": "seat4",
+          "notified": {},
+          "overCap": false,
+          "plan": "pro",
+          "provider": "codex",
+          "recommendable": true,
+          "resting": {
+            "kind": "capped",
+            "reason": "capped 100%",
+            "reopensAt": "2026-12-12T09:02:34.000Z",
+            "timeGated": true
+          },
+          "roomPct": 0,
+          "tier": null,
+          "trustedHeadroomPct": 100,
+          "trustedUsedPct": 100,
+          "usedPct": 100,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 100,
+              "resetsAt": "2026-12-12T09:02:34.000Z",
+              "trust": "live"
+            }
+          ],
+          "worstTrust": "live"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "day",
+            "percent": 71,
+            "resetsAt": "2026-12-13T08:00:00.000Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 943.0468089580536,
+          "capturedAt": "2026-12-09T10:48:02.000Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "devin@local",
+          "exhaustedScoped": [],
+          "headroomPct": 71,
+          "id": "devin:devin@local",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "devin",
+          "notified": {},
+          "overCap": false,
+          "plan": "Max",
+          "provider": "devin",
+          "recommendable": false,
+          "resting": null,
+          "roomPct": 29,
+          "tier": null,
+          "trustedHeadroomPct": null,
+          "trustedUsedPct": null,
+          "usedPct": 71,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "Daily",
+              "percentUsed": 0,
+              "resetsAt": "2026-12-10T08:00:00.000Z",
+              "trust": "stale"
+            },
+            {
+              "didReset": false,
+              "name": "Weekly",
+              "percentUsed": 71,
+              "resetsAt": "2026-12-13T08:00:00.000Z",
+              "trust": "stale"
+            }
+          ],
+          "worstTrust": "stale"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 88,
+            "resetsAt": "2026-12-10T15:39:34.919Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 5170.127585887909,
+          "capturedAt": "2026-12-09T09:37:34.919Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "lab@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 88,
+          "id": "lab@example.com",
+          "isActive": false,
+          "lastError": "not polled",
+          "model": null,
+          "needsLogin": false,
+          "nickname": "lab",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": false,
+          "resting": {
+            "kind": "stale",
+            "reason": "stale 1h",
+            "reopensAt": null,
+            "timeGated": false
+          },
+          "roomPct": 12,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": null,
+          "trustedUsedPct": null,
+          "usedPct": 88,
+          "windows": [
+            {
+              "didReset": true,
+              "name": "5h",
+              "percentUsed": 0,
+              "resetsAt": "2026-12-09T10:51:34.919Z",
+              "trust": "stale"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 88,
+              "resetsAt": "2026-12-10T15:39:34.919Z",
+              "trust": "stale"
+            }
+          ],
+          "worstTrust": "stale"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 12,
+            "resetsAt": "2026-12-13T23:39:34.919Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 5170.127586841583,
+          "capturedAt": "2026-12-09T09:37:34.919Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "side@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 12,
+          "id": "side@example.com",
+          "isActive": false,
+          "lastError": "not polled",
+          "model": null,
+          "needsLogin": false,
+          "nickname": "side",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": false,
+          "resting": {
+            "kind": "stale",
+            "reason": "stale 1h",
+            "reopensAt": null,
+            "timeGated": false
+          },
+          "roomPct": 88,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": null,
+          "trustedUsedPct": null,
+          "usedPct": 12,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": 0,
+              "resetsAt": "2026-12-09T14:39:34.919Z",
+              "trust": "stale"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 12,
+              "resetsAt": "2026-12-13T23:39:34.919Z",
+              "trust": "stale"
+            }
+          ],
+          "worstTrust": "stale"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 35,
+            "resetsAt": "2026-12-11T13:39:34.919Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 5350.127584934235,
+          "capturedAt": "2026-12-09T09:34:34.919Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "work@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 35,
+          "id": "codex:work@example.com",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "work",
+          "notified": {},
+          "overCap": false,
+          "plan": "pro",
+          "provider": "codex",
+          "recommendable": false,
+          "resting": {
+            "kind": "stale",
+            "reason": "stale 1h",
+            "reopensAt": null,
+            "timeGated": false
+          },
+          "roomPct": 65,
+          "tier": null,
+          "trustedHeadroomPct": null,
+          "trustedUsedPct": null,
+          "usedPct": 35,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 35,
+              "resetsAt": "2026-12-11T13:39:34.919Z",
+              "trust": "stale"
+            }
+          ],
+          "worstTrust": "stale"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": {
+            "didReset": false,
+            "limit": "7d",
+            "percent": 41,
+            "resetsAt": "2026-12-12T07:39:34.919Z",
+            "usableFor": null
+          },
+          "captureAgeSeconds": 5170.1275889873505,
+          "capturedAt": "2026-12-09T09:37:34.919Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "work@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": 41,
+          "id": "work@example.com",
+          "isActive": false,
+          "lastError": "not polled",
+          "model": null,
+          "needsLogin": false,
+          "nickname": "work",
+          "notified": {},
+          "overCap": false,
+          "plan": "max",
+          "provider": "claude",
+          "recommendable": false,
+          "resting": {
+            "kind": "stale",
+            "reason": "stale 1h",
+            "reopensAt": null,
+            "timeGated": false
+          },
+          "roomPct": 59,
+          "tier": "default_claude_max_20x",
+          "trustedHeadroomPct": null,
+          "trustedUsedPct": null,
+          "usedPct": 41,
+          "windows": [
+            {
+              "didReset": false,
+              "name": "5h",
+              "percentUsed": 22,
+              "resetsAt": "2026-12-09T13:09:34.919Z",
+              "trust": "stale"
+            },
+            {
+              "didReset": false,
+              "name": "7d",
+              "percentUsed": 41,
+              "resetsAt": "2026-12-12T07:39:34.919Z",
+              "trust": "stale"
+            }
+          ],
+          "worstTrust": "stale"
+        },
+        {
+          "availablePct": 7.829759971153852,
+          "balanceUSD": 20.357375925000014,
+          "binding": null,
+          "captureAgeSeconds": 126.71964800357819,
+          "capturedAt": "2026-12-09T11:01:38.327Z",
+          "creditBalance": null,
+          "crossing": null,
+          "email": "openrouter@local",
+          "exhaustedScoped": [],
+          "headroomPct": null,
+          "id": "openrouter:openrouter@local",
+          "isActive": false,
+          "lastError": null,
+          "model": null,
+          "needsLogin": false,
+          "nickname": "openrouter",
+          "notified": {},
+          "overCap": false,
+          "plan": "balance",
+          "provider": "openrouter",
+          "recommendable": false,
+          "resting": null,
+          "roomPct": null,
+          "tier": null,
+          "trustedHeadroomPct": null,
+          "trustedUsedPct": null,
+          "usedPct": null,
+          "windows": [],
+          "worstTrust": "unknown"
+        },
+        {
+          "availablePct": null,
+          "balanceUSD": null,
+          "binding": null,
+          "captureAgeSeconds": null,
+          "capturedAt": null,
+          "creditBalance": null,
+          "crossing": null,
+          "email": "seat5@example.com",
+          "exhaustedScoped": [],
+          "headroomPct": null,
+          "id": "cursor:seat5@example.com",
+          "isActive": false,
+          "lastError": "Cursor seals its session token at rest (Electron safeStorage, envelope cursor-safe-storage); the stored bytes are ciphertext, so Tower cannot read Cursor usage or check this login from them. CURSOR_API_KEY is not used: it needs a token exchange Tower does not do yet.",
+          "model": null,
+          "needsLogin": false,
+          "nickname": "seat3",
+          "notified": {},
+          "overCap": false,
+          "plan": "unified_ultra",
+          "provider": "cursor",
+          "recommendable": false,
+          "resting": {
+            "kind": "neverCaptured",
+            "reason": "never captured",
+            "reopensAt": null,
+            "timeGated": false
+          },
+          "roomPct": null,
+          "tier": null,
+          "trustedHeadroomPct": null,
+          "trustedUsedPct": null,
+          "usedPct": null,
+          "windows": [],
+          "worstTrust": "unknown"
+        }
+      ],
+      "activeEmail": "seat5@example.com",
+      "generatedAt": "2026-12-09T11:03:45.047Z"
+    }
+  }
+}

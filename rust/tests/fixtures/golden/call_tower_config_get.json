@@ -1,0 +1,98 @@
+{
+  "id": "call:tower_config_get",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "configuration",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "constants": {
+        "cappedPct": 95,
+        "devinLogScanWindowSeconds": 604800,
+        "failureBackoffSeconds": 60,
+        "freshnessTTLSeconds": 900,
+        "openDebounceSeconds": 20,
+        "openRouterHistoryRetentionDays": 30,
+        "pollIntervalSeconds": 300,
+        "railAmberMark": 80,
+        "railRedMark": 90,
+        "renewalLeadSeconds": 1800,
+        "restingStaleTTLSeconds": 86400,
+        "seatReadRetryBackoffSeconds": 60,
+        "thresholdLevels": [
+          80,
+          95,
+          100
+        ]
+      },
+      "generatedAt": "2026-12-09T11:03:45.047Z",
+      "identity": {
+        "buildVersion": "55521e9-dirty",
+        "bundleIdentifier": "ai.yonatan-hq.claude-limits",
+        "displayName": "Tower",
+        "processName": "Tower",
+        "settingsDomain": "ai.yonatan-hq.claude-limits",
+        "supportDirectoryName": "Tower"
+      },
+      "openrouter": {
+        "keyConfigured": true,
+        "keyFingerprint": "3d49",
+        "keyReader": "~/.claude/hooks/op-read.sh",
+        "keyReference": "op://Platform-Prod/OpenRouter-API-Key-Prod/credential",
+        "keychainService": null,
+        "lastSuccessAt": "2026-12-09T11:01:26.673Z",
+        "monthlyBudgetUSD": null
+      },
+      "paths": {
+        "accounts": "/tmp/tower-fixtures/store/accounts.json",
+        "claudeConfigDir": null,
+        "executable": "/Users/yonatangross/Applications/Tower.app/Contents/MacOS/Tower",
+        "knownAccounts": "/tmp/tower-fixtures/store/known-accounts.json",
+        "mirror": "/Users/yonatangross/.claude/quota-cache.json",
+        "retiredAccounts": "/tmp/tower-fixtures/store/retired-accounts.json",
+        "supportDirectory": "/tmp/tower-fixtures/store"
+      },
+      "settings": {
+        "alerts.switchThresholdPct": 80,
+        "expandedSections": [
+          "lanes.open",
+          "rest.claude",
+          "rest.codex",
+          "seat.biz2@yonyon.ai",
+          "seat.seat2@example.com",
+          "seats.stale",
+          "sessions.list"
+        ],
+        "knownAccounts": [
+          "lab@example.com",
+          "side@example.com",
+          "work@example.com",
+          "seat1@example.com",
+          "seat6@example.com",
+          "seat3@example.com",
+          "seat2@example.com",
+          "seat4@example.com"
+        ],
+        "launchAtLogin": true,
+        "panelSeatCards": false,
+        "panelSurface": "dashboard",
+        "retainClaudeSeats": true,
+        "retiredAccounts": []
+      },
+      "typesafe": {
+        "ageDays": 82,
+        "asOf": "2026-09-18",
+        "balanceUSD": 24.92,
+        "level": "green",
+        "live": false,
+        "reenter": "read TypeSafe console Billing, then tower_config_set typesafe.balanceUSD <usd>",
+        "stale": true,
+        "text": "balance $24.92 (entered 09-18 \u00b7 82d ago), stale, not live"
+      }
+    }
+  }
+}

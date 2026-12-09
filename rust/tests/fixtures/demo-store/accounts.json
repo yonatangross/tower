@@ -1,0 +1,63 @@
+{
+  "work@example.com": {
+    "email": "work@example.com",
+    "nickname": "work",
+    "plan": "max",
+    "tier": "default_claude_max_20x",
+    "fiveHourPct": 22,
+    "weeklyPct": 41,
+    "fiveHourResetsAt": 818520014.494221,
+    "weeklyResetsAt": 818759414.4942222,
+    "capturedAt": 818507294.4942231,
+    "notified": {},
+    "scoped": []
+  },
+  "side@example.com": {
+    "email": "side@example.com",
+    "nickname": "side",
+    "plan": "max",
+    "tier": "default_claude_max_20x",
+    "fiveHourPct": 0,
+    "weeklyPct": 12,
+    "fiveHourResetsAt": 818525414.4942238,
+    "weeklyResetsAt": 818903414.4942238,
+    "capturedAt": 818507294.4942238,
+    "notified": {},
+    "scoped": []
+  },
+  "lab@example.com": {
+    "email": "lab@example.com",
+    "nickname": "lab",
+    "plan": "max",
+    "tier": "default_claude_max_20x",
+    "fiveHourPct": 81,
+    "weeklyPct": 88,
+    "fiveHourResetsAt": 818511734.4942248,
+    "weeklyResetsAt": 818615414.4942248,
+    "capturedAt": 818507294.4942248,
+    "notified": {},
+    "scoped": []
+  },
+  "codex:work@example.com": {
+    "email": "work@example.com",
+    "nickname": "work",
+    "plan": "pro",
+    "provider": "codex",
+    "weeklyPct": 35,
+    "weeklyResetsAt": 818694614.4942269,
+    "capturedAt": 818507114.4942269,
+    "notified": {},
+    "scoped": []
+  },
+  "openrouter:openrouter@local": {
+    "email": "openrouter@local",
+    "nickname": "openrouter",
+    "plan": "balance",
+    "provider": "openrouter",
+    "balanceUSD": 31.6,
+    "availablePct": 63.2,
+    "capturedAt": 818507354.4942269,
+    "notified": {},
+    "scoped": []
+  }
+}

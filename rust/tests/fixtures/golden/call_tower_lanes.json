@@ -1,0 +1,184 @@
+{
+  "id": "call:tower_lanes",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "4 of 4 lane(s) installed",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "generatedAt": "2026-12-09T11:03:45.047Z",
+      "lanes": [
+        {
+          "configModel": "muse-spark-1.3",
+          "error": null,
+          "freeModels": [],
+          "headerDetail": "usage not readable",
+          "identities": [],
+          "identity": null,
+          "label": "Muse",
+          "lastDispatch": {
+            "at": "2026-11-23T07:08:25.000Z",
+            "model": "muse-spark-1.3",
+            "source": "herdr-ledger"
+          },
+          "lastLimitHit": null,
+          "modelNow": "muse-spark-1.3",
+          "modelNowSource": "config",
+          "modelPin": "muse-spark-1.3",
+          "opusFlag": null,
+          "paidQuotaApplies": null,
+          "provider": "muse",
+          "recommendable": false,
+          "refusal": "RoomUnknownRefused",
+          "roomPct": null,
+          "state": "ok",
+          "usage": {
+            "kind": "notReadable",
+            "reason": "`muse usage` said: server_sent_no_usage"
+          }
+        },
+        {
+          "configModel": "swe-2-1-high",
+          "error": null,
+          "freeModels": [
+            "swe-2"
+          ],
+          "headerDetail": "53f3bbf0 \u00b7 Max \u00b7 ? room unknown, status read 15m ago",
+          "identities": [
+            {
+              "dailyRemainingPct": 100,
+              "fetchedAt": "2026-12-09T10:48:02.000Z",
+              "id": "53f3bbf046c3a5e2",
+              "plan": "Max",
+              "weeklyRemainingPct": 29
+            },
+            {
+              "dailyRemainingPct": 100,
+              "fetchedAt": "2026-12-09T07:37:57.000Z",
+              "id": "06a77dfd864d6039",
+              "plan": "Max",
+              "weeklyRemainingPct": 35
+            },
+            {
+              "dailyRemainingPct": 100,
+              "fetchedAt": "2026-12-08T12:42:45.000Z",
+              "id": "2868bd48b42c5c34",
+              "plan": "Max",
+              "weeklyRemainingPct": 54
+            },
+            {
+              "dailyRemainingPct": 100,
+              "fetchedAt": "2026-12-08T00:14:08.000Z",
+              "id": "080578f402b0ed7b",
+              "plan": "Max",
+              "weeklyRemainingPct": 93
+            },
+            {
+              "dailyRemainingPct": 100,
+              "fetchedAt": "2026-12-07T16:22:28.000Z",
+              "id": "56fa70023caa8448",
+              "plan": "Max",
+              "weeklyRemainingPct": 96
+            }
+          ],
+          "identity": "53f3bbf046c3a5e2",
+          "label": "Devin",
+          "lastDispatch": {
+            "at": "2026-11-23T07:08:10.000Z",
+            "model": null,
+            "source": "herdr-ledger"
+          },
+          "lastLimitHit": null,
+          "modelNow": "swe-2-1-high",
+          "modelNowSource": "config",
+          "modelPin": "swe-2-1-high",
+          "opusFlag": null,
+          "paidQuotaApplies": false,
+          "provider": "devin",
+          "recommendable": false,
+          "refusal": "StaleStatusRefused",
+          "roomPct": null,
+          "state": "ok",
+          "usage": {
+            "bindingRemainingPct": 29,
+            "dailyRemainingPct": 100,
+            "dailyResetsAt": "2026-12-10T08:00:00.000Z",
+            "fetchedAt": "2026-12-09T10:48:02.000Z",
+            "kind": "quota",
+            "plan": "Max",
+            "weeklyRemainingPct": 29,
+            "weeklyResetsAt": "2026-12-13T08:00:00.000Z"
+          }
+        },
+        {
+          "configModel": "claude-opus-5",
+          "error": null,
+          "freeModels": [],
+          "headerDetail": "seat seat3: ? pools unknown, read never",
+          "identities": [],
+          "identity": null,
+          "label": "Cursor",
+          "lastDispatch": {
+            "at": "2026-11-29T07:45:55.000Z",
+            "model": null,
+            "source": "herdr-ledger"
+          },
+          "lastLimitHit": null,
+          "modelNow": "gpt-5.6-terra",
+          "modelNowSource": "selection",
+          "modelPin": "claude-opus-5",
+          "opusFlag": null,
+          "paidQuotaApplies": null,
+          "provider": "cursor",
+          "recommendable": false,
+          "refusal": "RoomUnknownRefused",
+          "roomPct": null,
+          "state": "ok",
+          "usage": {
+            "kind": "notReadable",
+            "reason": "agent quota lives in-session; the Cursor row reports the same seat"
+          }
+        },
+        {
+          "configModel": null,
+          "error": null,
+          "freeModels": [],
+          "headerDetail": "76% left",
+          "identities": [],
+          "identity": null,
+          "label": "Antigravity",
+          "lastDispatch": {
+            "at": "2026-10-31T08:17:46.000Z",
+            "model": null,
+            "source": "herdr-ledger"
+          },
+          "lastLimitHit": null,
+          "modelNow": null,
+          "modelNowSource": null,
+          "modelPin": null,
+          "opusFlag": null,
+          "paidQuotaApplies": null,
+          "provider": "agy",
+          "recommendable": true,
+          "refusal": null,
+          "roomPct": 76,
+          "state": "ok",
+          "usage": {
+            "bindingRemainingPct": 76,
+            "dailyRemainingPct": 100,
+            "dailyResetsAt": "2026-12-09T16:03:55.000Z",
+            "fetchedAt": "2026-12-09T11:03:55.825Z",
+            "kind": "quota",
+            "plan": null,
+            "weeklyRemainingPct": 76,
+            "weeklyResetsAt": "2026-12-14T05:48:15.000Z"
+          }
+        }
+      ]
+    }
+  }
+}

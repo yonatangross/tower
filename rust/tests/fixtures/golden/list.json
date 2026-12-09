@@ -1,0 +1,3857 @@
+{
+  "id": "list",
+  "jsonrpc": "2.0",
+  "result": {
+    "tools": [
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Tower status"
+        },
+        "description": "The tower status picture from the persisted store. By default a short table, one line per seat (size, week and 5h used, next reset, read age, state) under the advice line; format full returns accounts by provider, active seat, ranked room, resting rows, the exhausted, stale and uncaptured lists, the TypeSafe entered balance and the menubar title. No network; call tower_refresh first for live numbers.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "default": "table",
+              "description": "table: one line per seat (size, week and 5h used, next reset, read age, state) under 2 KB; full: every field, for scripts",
+              "enum": [
+                "table",
+                "full"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "tower_status",
+        "outputSchema": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "format": {
+                  "enum": [
+                    "table"
+                  ],
+                  "type": "string"
+                },
+                "generatedAt": {
+                  "type": "string"
+                },
+                "head": {
+                  "description": "the advice or the cycle outcome in one line",
+                  "type": "string"
+                },
+                "lines": {
+                  "description": "a header line, then one fixed width line per seat",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "format",
+                "head",
+                "lines"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "activeEmail": {
+                  "description": "the Tower-verified active login, or null when unverified; never the raw ~/.claude.json identity",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "activeEmailVerifiedAt": {
+                  "description": "when the reported active email was last proven by a profile fetch",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "activeNickname": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cursorStale": {
+                  "items": {
+                    "properties": {
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "nickname": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nickname",
+                      "error"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "exhausted": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "generatedAt": {
+                  "type": "string"
+                },
+                "menubarTitle": {
+                  "type": "string"
+                },
+                "modelLimitReached": {
+                  "items": {
+                    "properties": {
+                      "nickname": {
+                        "type": "string"
+                      },
+                      "scopes": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "nickname",
+                      "scopes"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "mostHeadroom": {
+                  "properties": {
+                    "nickname": {
+                      "type": "string"
+                    },
+                    "percentUsed": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "nickname",
+                    "percentUsed"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "notYetCaptured": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "refreshError": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "resting": {
+                  "items": {
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "nickname": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "resting": {
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "capped",
+                              "meteredCapped",
+                              "stale",
+                              "cappedAndStale",
+                              "neverCaptured"
+                            ],
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "reopensAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "timeGated": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "reason",
+                          "kind",
+                          "timeGated",
+                          "reopensAt"
+                        ],
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "nickname",
+                      "provider",
+                      "resting"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "sections": {
+                  "items": {
+                    "properties": {
+                      "accounts": {
+                        "items": {
+                          "properties": {
+                            "availablePct": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "balanceUSD": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "binding": {
+                              "properties": {
+                                "didReset": {
+                                  "type": "boolean"
+                                },
+                                "limit": {
+                                  "type": "string"
+                                },
+                                "percent": {
+                                  "type": "number"
+                                },
+                                "resetsAt": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "usableFor": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "limit",
+                                "percent",
+                                "resetsAt",
+                                "didReset",
+                                "usableFor"
+                              ],
+                              "type": [
+                                "object",
+                                "null"
+                              ]
+                            },
+                            "captureAgeSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "capturedAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "creditBalance": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "crossing": {
+                              "enum": [
+                                "amber",
+                                "red",
+                                null
+                              ],
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "email": {
+                              "type": "string"
+                            },
+                            "exhaustedScoped": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "headroomPct": {
+                              "deprecated": true,
+                              "description": "deprecated alias of usedPct; the name is wrong, the value is percent used",
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "isActive": {
+                              "type": "boolean"
+                            },
+                            "lastError": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "model": {
+                              "description": "the model this seat runs, when its own files say",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "needsLogin": {
+                              "type": "boolean"
+                            },
+                            "nickname": {
+                              "type": "string"
+                            },
+                            "notified": {
+                              "type": "object"
+                            },
+                            "overCap": {
+                              "type": "boolean"
+                            },
+                            "plan": {
+                              "type": "string"
+                            },
+                            "provider": {
+                              "type": "string"
+                            },
+                            "recommendable": {
+                              "type": "boolean"
+                            },
+                            "resting": {
+                              "properties": {
+                                "kind": {
+                                  "enum": [
+                                    "capped",
+                                    "meteredCapped",
+                                    "stale",
+                                    "cappedAndStale",
+                                    "neverCaptured"
+                                  ],
+                                  "type": "string"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                },
+                                "reopensAt": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "timeGated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "reason",
+                                "kind",
+                                "timeGated",
+                                "reopensAt"
+                              ],
+                              "type": [
+                                "object",
+                                "null"
+                              ]
+                            },
+                            "roomPct": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "tier": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "trustedHeadroomPct": {
+                              "deprecated": true,
+                              "description": "deprecated alias of trustedUsedPct; the name is wrong, the value is percent used",
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "trustedUsedPct": {
+                              "description": "worst window percent used over live windows only",
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "usedPct": {
+                              "description": "worst window percent used, stale readings included",
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "windows": {
+                              "items": {
+                                "properties": {
+                                  "didReset": {
+                                    "type": "boolean"
+                                  },
+                                  "name": {
+                                    "description": "5h, 7d, month, or the scoped label",
+                                    "type": "string"
+                                  },
+                                  "percentUsed": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "resetsAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "trust": {
+                                    "description": "notReported: the provider's reply carried no such window (the 5h window of a Claude capture that has a weekly one); it does not lower the seat",
+                                    "enum": [
+                                      "live",
+                                      "stale",
+                                      "unknown",
+                                      "notReported"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "percentUsed",
+                                  "resetsAt",
+                                  "didReset",
+                                  "trust"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "worstTrust": {
+                              "enum": [
+                                "live",
+                                "stale",
+                                "unknown"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "provider",
+                            "email",
+                            "nickname",
+                            "plan",
+                            "tier",
+                            "isActive",
+                            "windows",
+                            "capturedAt",
+                            "captureAgeSeconds",
+                            "lastError",
+                            "needsLogin",
+                            "worstTrust",
+                            "recommendable",
+                            "usedPct",
+                            "trustedUsedPct",
+                            "headroomPct",
+                            "trustedHeadroomPct",
+                            "roomPct",
+                            "overCap",
+                            "binding",
+                            "exhaustedScoped",
+                            "resting",
+                            "crossing",
+                            "notified",
+                            "creditBalance",
+                            "balanceUSD",
+                            "availablePct",
+                            "model"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "label",
+                      "accounts"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "tooStale": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "typesafe": {
+                  "properties": {
+                    "ageDays": {
+                      "description": "days since the entered figure was read",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "asOf": {
+                      "type": "string"
+                    },
+                    "balanceUSD": {
+                      "type": "number"
+                    },
+                    "level": {
+                      "enum": [
+                        "green",
+                        "amber",
+                        "red"
+                      ],
+                      "type": "string"
+                    },
+                    "live": {
+                      "type": "boolean"
+                    },
+                    "reenter": {
+                      "description": "how to re-enter a stale figure (tower_config_set typesafe.balanceUSD); null while fresh",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "stale": {
+                      "description": "true once the entered figure is over 3 days old or cannot be dated",
+                      "type": "boolean"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "balanceUSD",
+                    "asOf",
+                    "level",
+                    "text",
+                    "live",
+                    "ageDays",
+                    "stale"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "activeEmail",
+                "activeEmailVerifiedAt",
+                "activeNickname",
+                "menubarTitle",
+                "refreshError",
+                "sections",
+                "resting",
+                "mostHeadroom",
+                "exhausted",
+                "modelLimitReached",
+                "tooStale",
+                "cursorStale",
+                "notYetCaptured",
+                "typesafe"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "generatedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "generatedAt"
+          ],
+          "type": "object"
+        },
+        "title": "Tower status"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "All accounts"
+        },
+        "description": "Every account row with its persisted fields and Tower's derived fields (trust per window, room, binding quota, resting reason, reopening). Optional provider filter. Full by default (the floor board parses it); format table gives the short seat table.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "default": "full",
+              "description": "table: one line per seat (size, week and 5h used, next reset, read age, state) under 2 KB; full: every field, for scripts",
+              "enum": [
+                "table",
+                "full"
+              ],
+              "type": "string"
+            },
+            "provider": {
+              "enum": [
+                "claude",
+                "codex",
+                "cursor",
+                "openrouter",
+                "typesafe",
+                "muse",
+                "devin",
+                "agy"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "tower_accounts",
+        "outputSchema": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "format": {
+                  "enum": [
+                    "table"
+                  ],
+                  "type": "string"
+                },
+                "generatedAt": {
+                  "type": "string"
+                },
+                "head": {
+                  "description": "the advice or the cycle outcome in one line",
+                  "type": "string"
+                },
+                "lines": {
+                  "description": "a header line, then one fixed width line per seat",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "format",
+                "head",
+                "lines"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "accounts": {
+                  "items": {
+                    "properties": {
+                      "availablePct": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "balanceUSD": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "binding": {
+                        "properties": {
+                          "didReset": {
+                            "type": "boolean"
+                          },
+                          "limit": {
+                            "type": "string"
+                          },
+                          "percent": {
+                            "type": "number"
+                          },
+                          "resetsAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "usableFor": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "limit",
+                          "percent",
+                          "resetsAt",
+                          "didReset",
+                          "usableFor"
+                        ],
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "captureAgeSeconds": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "capturedAt": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "creditBalance": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "crossing": {
+                        "enum": [
+                          "amber",
+                          "red",
+                          null
+                        ],
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "email": {
+                        "type": "string"
+                      },
+                      "exhaustedScoped": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "headroomPct": {
+                        "deprecated": true,
+                        "description": "deprecated alias of usedPct; the name is wrong, the value is percent used",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "isActive": {
+                        "type": "boolean"
+                      },
+                      "lastError": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "model": {
+                        "description": "the model this seat runs, when its own files say",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "needsLogin": {
+                        "type": "boolean"
+                      },
+                      "nickname": {
+                        "type": "string"
+                      },
+                      "notified": {
+                        "type": "object"
+                      },
+                      "overCap": {
+                        "type": "boolean"
+                      },
+                      "plan": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "recommendable": {
+                        "type": "boolean"
+                      },
+                      "resting": {
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "capped",
+                              "meteredCapped",
+                              "stale",
+                              "cappedAndStale",
+                              "neverCaptured"
+                            ],
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "reopensAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "timeGated": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "reason",
+                          "kind",
+                          "timeGated",
+                          "reopensAt"
+                        ],
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "roomPct": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "tier": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "trustedHeadroomPct": {
+                        "deprecated": true,
+                        "description": "deprecated alias of trustedUsedPct; the name is wrong, the value is percent used",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "trustedUsedPct": {
+                        "description": "worst window percent used over live windows only",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "usedPct": {
+                        "description": "worst window percent used, stale readings included",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "windows": {
+                        "items": {
+                          "properties": {
+                            "didReset": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "description": "5h, 7d, month, or the scoped label",
+                              "type": "string"
+                            },
+                            "percentUsed": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "resetsAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "trust": {
+                              "description": "notReported: the provider's reply carried no such window (the 5h window of a Claude capture that has a weekly one); it does not lower the seat",
+                              "enum": [
+                                "live",
+                                "stale",
+                                "unknown",
+                                "notReported"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "percentUsed",
+                            "resetsAt",
+                            "didReset",
+                            "trust"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "worstTrust": {
+                        "enum": [
+                          "live",
+                          "stale",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "provider",
+                      "email",
+                      "nickname",
+                      "plan",
+                      "tier",
+                      "isActive",
+                      "windows",
+                      "capturedAt",
+                      "captureAgeSeconds",
+                      "lastError",
+                      "needsLogin",
+                      "worstTrust",
+                      "recommendable",
+                      "usedPct",
+                      "trustedUsedPct",
+                      "headroomPct",
+                      "trustedHeadroomPct",
+                      "roomPct",
+                      "overCap",
+                      "binding",
+                      "exhaustedScoped",
+                      "resting",
+                      "crossing",
+                      "notified",
+                      "creditBalance",
+                      "balanceUSD",
+                      "availablePct",
+                      "model"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "activeEmail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "generatedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "activeEmail",
+                "accounts"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "generatedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "generatedAt"
+          ],
+          "type": "object"
+        },
+        "title": "All accounts"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "One account"
+        },
+        "description": "One account by nickname, email, store key or provider:nickname, with the same derived fields as tower_accounts.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "description": "nickname (seat3), email, store key (codex:a@b) or provider:nickname",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account"
+          ],
+          "type": "object"
+        },
+        "name": "tower_account",
+        "outputSchema": {
+          "properties": {
+            "availablePct": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "balanceUSD": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "binding": {
+              "properties": {
+                "didReset": {
+                  "type": "boolean"
+                },
+                "limit": {
+                  "type": "string"
+                },
+                "percent": {
+                  "type": "number"
+                },
+                "resetsAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "usableFor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "limit",
+                "percent",
+                "resetsAt",
+                "didReset",
+                "usableFor"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "captureAgeSeconds": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "capturedAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "creditBalance": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "crossing": {
+              "enum": [
+                "amber",
+                "red",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "email": {
+              "type": "string"
+            },
+            "exhaustedScoped": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "headroomPct": {
+              "deprecated": true,
+              "description": "deprecated alias of usedPct; the name is wrong, the value is percent used",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "isActive": {
+              "type": "boolean"
+            },
+            "lastError": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
+              "description": "the model this seat runs, when its own files say",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "needsLogin": {
+              "type": "boolean"
+            },
+            "nickname": {
+              "type": "string"
+            },
+            "notified": {
+              "type": "object"
+            },
+            "overCap": {
+              "type": "boolean"
+            },
+            "plan": {
+              "type": "string"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "recommendable": {
+              "type": "boolean"
+            },
+            "resting": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "capped",
+                    "meteredCapped",
+                    "stale",
+                    "cappedAndStale",
+                    "neverCaptured"
+                  ],
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "reopensAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timeGated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "reason",
+                "kind",
+                "timeGated",
+                "reopensAt"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "roomPct": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tier": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "trustedHeadroomPct": {
+              "deprecated": true,
+              "description": "deprecated alias of trustedUsedPct; the name is wrong, the value is percent used",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "trustedUsedPct": {
+              "description": "worst window percent used over live windows only",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "usedPct": {
+              "description": "worst window percent used, stale readings included",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "windows": {
+              "items": {
+                "properties": {
+                  "didReset": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "5h, 7d, month, or the scoped label",
+                    "type": "string"
+                  },
+                  "percentUsed": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "resetsAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "trust": {
+                    "description": "notReported: the provider's reply carried no such window (the 5h window of a Claude capture that has a weekly one); it does not lower the seat",
+                    "enum": [
+                      "live",
+                      "stale",
+                      "unknown",
+                      "notReported"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "percentUsed",
+                  "resetsAt",
+                  "didReset",
+                  "trust"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "worstTrust": {
+              "enum": [
+                "live",
+                "stale",
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "provider",
+            "email",
+            "nickname",
+            "plan",
+            "tier",
+            "isActive",
+            "windows",
+            "capturedAt",
+            "captureAgeSeconds",
+            "lastError",
+            "needsLogin",
+            "worstTrust",
+            "recommendable",
+            "usedPct",
+            "trustedUsedPct",
+            "headroomPct",
+            "trustedHeadroomPct",
+            "roomPct",
+            "overCap",
+            "binding",
+            "exhaustedScoped",
+            "resting",
+            "crossing",
+            "notified",
+            "creditBalance",
+            "balanceUSD",
+            "availablePct",
+            "model"
+          ],
+          "type": "object"
+        },
+        "title": "One account"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Ranked room"
+        },
+        "description": "Which seat has room: active accounts in Tower's ranking (live first, most headroom first), then resting rows with reason and reopening, plus machine room (load1, compressor, swap against the dispatch gate's own marks). Optional provider filter and minimum room percent. By default a short table, one line per seat; format full for every field.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "default": "table",
+              "description": "table: one line per seat (size, week and 5h used, next reset, read age, state) under 2 KB; full: every field, for scripts",
+              "enum": [
+                "table",
+                "full"
+              ],
+              "type": "string"
+            },
+            "minimumRoom": {
+              "description": "drop active rows with less room than this",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            "provider": {
+              "enum": [
+                "claude",
+                "codex",
+                "cursor",
+                "openrouter",
+                "typesafe",
+                "muse",
+                "devin",
+                "agy"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "tower_room",
+        "outputSchema": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "format": {
+                  "enum": [
+                    "table"
+                  ],
+                  "type": "string"
+                },
+                "generatedAt": {
+                  "type": "string"
+                },
+                "head": {
+                  "description": "the advice or the cycle outcome in one line",
+                  "type": "string"
+                },
+                "lines": {
+                  "description": "a header line, then one fixed width line per seat",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "format",
+                "head",
+                "lines"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "active": {
+                  "items": {
+                    "properties": {
+                      "binding": {
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "capturedAt": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "isActive": {
+                        "type": "boolean"
+                      },
+                      "nickname": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "roomPct": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "trustedHeadroomPct": {
+                        "deprecated": true,
+                        "description": "deprecated alias of trustedUsedPct; the value is percent used",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "trustedUsedPct": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "nickname",
+                      "provider",
+                      "roomPct",
+                      "trustedUsedPct",
+                      "trustedHeadroomPct",
+                      "capturedAt",
+                      "binding",
+                      "isActive"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "activeEmail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "generatedAt": {
+                  "type": "string"
+                },
+                "machine": {
+                  "properties": {
+                    "compressorGiB": {
+                      "type": "number"
+                    },
+                    "gate": {
+                      "properties": {
+                        "compressorGiB": {
+                          "type": "number"
+                        },
+                        "load1": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "load1",
+                        "compressorGiB"
+                      ],
+                      "type": "object"
+                    },
+                    "hasRoom": {
+                      "type": "boolean"
+                    },
+                    "level": {
+                      "enum": [
+                        "green",
+                        "amber",
+                        "red"
+                      ],
+                      "type": "string"
+                    },
+                    "line": {
+                      "type": "string"
+                    },
+                    "load1": {
+                      "type": "number"
+                    },
+                    "memTotalGiB": {
+                      "description": "Physical memory",
+                      "type": "number"
+                    },
+                    "memUsedGiB": {
+                      "description": "App memory plus wired plus compressed, never above memTotalGiB",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "refusal": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "swapTotalGiB": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "swapUsedGiB": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "load1",
+                    "compressorGiB",
+                    "swapUsedGiB",
+                    "swapTotalGiB",
+                    "level",
+                    "hasRoom",
+                    "refusal",
+                    "line",
+                    "gate"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "machineRoom": {
+                  "description": "false when the dispatch gate would refuse a new lane on this machine; null when load could not be read",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "notRanked": {
+                  "description": "present when the provider filter names a provider that never ranks: its tower_coverage rows, so an empty room carries its reason",
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "readySummary": {
+                  "type": "string"
+                },
+                "recommended": {
+                  "description": "nickname of the roomiest live Claude seat, or null",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "resting": {
+                  "items": {
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "nickname": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "resting": {
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "capped",
+                              "meteredCapped",
+                              "stale",
+                              "cappedAndStale",
+                              "neverCaptured"
+                            ],
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "reopensAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "timeGated": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "reason",
+                          "kind",
+                          "timeGated",
+                          "reopensAt"
+                        ],
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "nickname",
+                      "provider",
+                      "resting"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "activeEmail",
+                "recommended",
+                "active",
+                "resting",
+                "readySummary",
+                "machine",
+                "machineRoom"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "generatedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "generatedAt"
+          ],
+          "type": "object"
+        },
+        "title": "Ranked room"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Advice"
+        },
+        "description": "The panel's top line: stay on the active seat, switch to a named seat via /login and a Chrome profile, all resting with the earliest reset, or activeUnknown when Tower cannot verify which seat the CLI holds (the roomiest seat is still named, with roomPct, but nothing is claimed about staying). Seats are ranked by how long each lasts at the floor's measured pace, scaled to seat size (20x holds four times 5x); lastsFor and pace say how long the named seat lasts.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_advice",
+        "outputSchema": {
+          "properties": {
+            "chromeProfile": {
+              "properties": {
+                "chooserEmail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "displayName",
+                "chooserEmail",
+                "label"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "earliestReset": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "stay",
+                "switch",
+                "activeUnknown",
+                "allResting"
+              ],
+              "type": "string"
+            },
+            "lastsFor": {
+              "description": "seconds the named seat lasts at the floor's measured pace; null when the pace is unknown or the seat outlasts its resets (pace says which)",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "next": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "nickname": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pace": {
+              "description": "the same in words: \"lasts about 40m at this pace\", \"lasts past its resets at this pace\" or \"pace unknown\"",
+              "type": "string"
+            },
+            "percentUsed": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "roomPct": {
+              "description": "room on the named seat; set for activeUnknown, null elsewhere",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "generatedAt",
+            "kind",
+            "nickname",
+            "percentUsed",
+            "roomPct",
+            "next",
+            "command",
+            "chromeProfile",
+            "earliestReset",
+            "lastsFor",
+            "pace"
+          ],
+          "type": "object"
+        },
+        "title": "Advice"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Rotate plan"
+        },
+        "description": "The tower rotate advisory login plan: usable Claude seats with room, age and Chrome profile, unknown seats, and the two line manual plan. Changes nothing.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_rotate",
+        "outputSchema": {
+          "properties": {
+            "exitCode": {
+              "type": "integer"
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "lines": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "usable": {
+              "items": {
+                "properties": {
+                  "capturedAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "chromeProfile": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "nickname": {
+                    "type": "string"
+                  },
+                  "roomPct": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "nickname",
+                  "email",
+                  "roomPct",
+                  "capturedAt",
+                  "chromeProfile"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "exitCode",
+            "usable",
+            "lines"
+          ],
+          "type": "object"
+        },
+        "title": "Rotate plan"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Resets"
+        },
+        "description": "Every window's reset instant per account, whether it has passed, the reopening time of capped rows, and the next instant any stored percentage expires.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_resets",
+        "outputSchema": {
+          "properties": {
+            "accounts": {
+              "items": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "nickname": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "reopensAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "windows": {
+                    "items": {
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "passed": {
+                          "type": "boolean"
+                        },
+                        "percentUsed": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "resetsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "secondsUntilReset": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "resetsAt",
+                        "passed",
+                        "percentUsed",
+                        "secondsUntilReset"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "id",
+                  "nickname",
+                  "provider",
+                  "reopensAt",
+                  "windows"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "nextWindowExpiry": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "generatedAt",
+            "nextWindowExpiry",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        "title": "Resets"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Alerts"
+        },
+        "description": "Threshold and rail state per account: announced levels per window, the alerts that would fire on the next evaluation, the standing rail crossing and the marks on each meter.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_alerts",
+        "outputSchema": {
+          "properties": {
+            "accounts": {
+              "items": {
+                "properties": {
+                  "announced": {
+                    "items": {
+                      "properties": {
+                        "expiresAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "key": {
+                          "type": "string"
+                        },
+                        "level": {
+                          "type": "number"
+                        },
+                        "window": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "window",
+                        "level",
+                        "expiresAt"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "crossing": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "nickname": {
+                    "type": "string"
+                  },
+                  "pending": {
+                    "items": {
+                      "properties": {
+                        "level": {
+                          "type": "number"
+                        },
+                        "percentUsed": {
+                          "type": "number"
+                        },
+                        "resetsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "window": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "window",
+                        "percentUsed",
+                        "level",
+                        "resetsAt"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "railMarks": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "id",
+                  "nickname",
+                  "provider",
+                  "crossing",
+                  "railMarks",
+                  "announced",
+                  "pending"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "levels": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "rail": {
+              "properties": {
+                "amberMark": {
+                  "type": "number"
+                },
+                "redMark": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "amberMark",
+                "redMark"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "levels",
+            "rail",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        "title": "Alerts"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Provider coverage"
+        },
+        "description": "One row per seat of every provider Tower names: state, whether it is signed in, last successful read, why it is not live, and the operator step that fixes it. A row is live only when its capture is inside the freshness window and its last read did not fail. Runs the same bounded lane probes as tower_lanes.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_coverage",
+        "outputSchema": {
+          "properties": {
+            "cursorCredentialKind": {
+              "description": "jwt, opaque, sealed or environment: the kind of credential Cursor holds now, never its value; null when no Cursor login is readable",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "rows": {
+              "items": {
+                "properties": {
+                  "authenticated": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "lastLiveRead": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "live": {
+                    "type": "boolean"
+                  },
+                  "operatorStep": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "seat": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "seat",
+                  "supported",
+                  "state",
+                  "live",
+                  "authenticated",
+                  "lastLiveRead",
+                  "reason",
+                  "operatorStep"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "cursorCredentialKind",
+            "rows"
+          ],
+          "type": "object"
+        },
+        "title": "Provider coverage"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Freshness"
+        },
+        "description": "Per window trust and capture age for every account, plus the freshness rules: TTLs, poll interval, debounce, and why inactive seats drift.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_freshness",
+        "outputSchema": {
+          "properties": {
+            "accounts": {
+              "items": {
+                "properties": {
+                  "captureAgeSeconds": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "capturedAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "hasRoom": {
+                    "description": "fresh AND not capped; recommendable alone means only that every ranked window is live",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "nickname": {
+                    "type": "string"
+                  },
+                  "overCap": {
+                    "type": "boolean"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "recommendable": {
+                    "type": "boolean"
+                  },
+                  "windows": {
+                    "items": {
+                      "properties": {
+                        "didReset": {
+                          "type": "boolean"
+                        },
+                        "name": {
+                          "description": "5h, 7d, month, or the scoped label",
+                          "type": "string"
+                        },
+                        "percentUsed": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "resetsAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "trust": {
+                          "description": "notReported: the provider's reply carried no such window (the 5h window of a Claude capture that has a weekly one); it does not lower the seat",
+                          "enum": [
+                            "live",
+                            "stale",
+                            "unknown",
+                            "notReported"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "percentUsed",
+                        "resetsAt",
+                        "didReset",
+                        "trust"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "worstTrust": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "nickname",
+                  "provider",
+                  "capturedAt",
+                  "captureAgeSeconds",
+                  "worstTrust",
+                  "recommendable",
+                  "hasRoom",
+                  "overCap",
+                  "windows"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "rules": {
+              "properties": {
+                "cappedPct": {
+                  "type": "number"
+                },
+                "constraint": {
+                  "type": "string"
+                },
+                "failureBackoffSeconds": {
+                  "type": "number"
+                },
+                "freshnessTTLSeconds": {
+                  "type": "number"
+                },
+                "openDebounceSeconds": {
+                  "type": "number"
+                },
+                "pollIntervalSeconds": {
+                  "type": "number"
+                },
+                "restingStaleTTLSeconds": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "freshnessTTLSeconds",
+                "restingStaleTTLSeconds",
+                "pollIntervalSeconds",
+                "openDebounceSeconds",
+                "failureBackoffSeconds",
+                "cappedPct",
+                "constraint"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "rules",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        "title": "Freshness"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Seat retention"
+        },
+        "description": "Seat retention state: whether retention is on, the active login, every Tower owned seat this build can read (expiry, refresh token presence, renewal decision), and owned items it cannot read. Reads the Keychain the way tower status does; tokens never leave the process.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_seats",
+        "outputSchema": {
+          "properties": {
+            "active": {
+              "properties": {
+                "email": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "expiresAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "email",
+                "plan",
+                "tier",
+                "expiresAt",
+                "expired"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "renewal": {
+              "properties": {
+                "clientID": {
+                  "type": "string"
+                },
+                "leadSeconds": {
+                  "type": "number"
+                },
+                "tokenURL": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "leadSeconds",
+                "clientID",
+                "tokenURL"
+              ],
+              "type": "object"
+            },
+            "retained": {
+              "items": {
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "notRetained",
+                      "activeSeat",
+                      "possiblyActive",
+                      "noRefreshToken",
+                      "fresh",
+                      "due"
+                    ],
+                    "type": "string"
+                  },
+                  "dueAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "expired": {
+                    "type": "boolean"
+                  },
+                  "expiresAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "hasRefreshToken": {
+                    "type": "boolean"
+                  },
+                  "plan": {
+                    "type": "string"
+                  },
+                  "service": {
+                    "type": "string"
+                  },
+                  "tier": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "email",
+                  "service",
+                  "plan",
+                  "tier",
+                  "expiresAt",
+                  "expired",
+                  "hasRefreshToken",
+                  "decision",
+                  "dueAt"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "retentionEnabled": {
+              "type": "boolean"
+            },
+            "unreadable": {
+              "items": {
+                "properties": {
+                  "account": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "service": {
+                    "type": "string"
+                  },
+                  "signerRefusal": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "service",
+                  "account",
+                  "status",
+                  "signerRefusal",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "retentionEnabled",
+            "active",
+            "retained",
+            "unreadable",
+            "renewal"
+          ],
+          "type": "object"
+        },
+        "title": "Seat retention"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Agent lanes"
+        },
+        "description": "Muse, Devin, the Cursor CLI and Antigravity: installed or not, config model, last herdr dispatch, last limit refusal, and what the lane's own files say about its usage. File reads only.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_lanes",
+        "outputSchema": {
+          "properties": {
+            "generatedAt": {
+              "type": "string"
+            },
+            "lanes": {
+              "items": {
+                "properties": {
+                  "configModel": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "freeModels": {
+                    "description": "Devin only: model families that ride free capacity and never draw the paid quota",
+                    "type": "array"
+                  },
+                  "headerDetail": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "identities": {
+                    "description": "Devin only: every decodable user_status identity the CLI has cached, freshest fetch first; the row's quota belongs to identities[0]",
+                    "type": "array"
+                  },
+                  "identity": {
+                    "description": "Devin only: the user_status identity hash whose quota the row reports, the freshest fetch on disk",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "lastDispatch": {
+                    "description": "latest herdr ledger record; a desk lane may be live with no ledger record at all",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "lastLimitHit": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "modelNow": {
+                    "description": "newest live evidence of the running model; null when the engine exposes no readable model record (agy: ~/.gemini is operator-auth territory)",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "modelNowSource": {
+                    "description": "where modelNow came from: selection (engine's own pick record), config (global default reread live; a mid-session switch the tool does not write back is invisible)",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "modelPin": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "opusFlag": {
+                    "description": "Cursor only: set when the metered pool refuses Opus; Auto still runs",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "paidQuotaApplies": {
+                    "description": "Devin only: false when modelPin is a free model, meaning the lane stays open while the paid quota is capped",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "recommendable": {
+                    "description": "false whenever room is unknown; a stale reading is never a recommendation, including a lane on a free model",
+                    "type": "boolean"
+                  },
+                  "refusal": {
+                    "description": "null when recommendable; otherwise the named reason: StaleStatusRefused (status older than the freshness TTL or no fetch time), RoomUnknownRefused (no readable quota or no known room), RoomCappedRefused (room at or under the cap line), LaneUnavailableRefused (lane not configured or unreadable)",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "roomPct": {
+                    "description": "percent of room left, null (unknown) when the reading is older than the freshness TTL or the lane exposes no usage",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "state": {
+                    "enum": [
+                      "notConfigured",
+                      "unavailable",
+                      "ok"
+                    ],
+                    "type": "string"
+                  },
+                  "usage": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "provider",
+                  "label",
+                  "state",
+                  "error",
+                  "headerDetail",
+                  "modelPin",
+                  "configModel",
+                  "modelNow",
+                  "modelNowSource",
+                  "lastDispatch",
+                  "lastLimitHit",
+                  "usage",
+                  "opusFlag",
+                  "roomPct",
+                  "recommendable",
+                  "refusal",
+                  "identity",
+                  "identities",
+                  "freeModels",
+                  "paidQuotaApplies"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "lanes"
+          ],
+          "type": "object"
+        },
+        "title": "Agent lanes"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Running sessions"
+        },
+        "description": "Running Claude Code sessions from claude agents --json: interactive sessions busy first with repo and resolved account, grouped rows, the background count, and the blast radius (riders: sessions measured on the active login; unknown: sessions with no owner record, background rows included; the level follows the live usage when either count is above zero, warn at 85 percent, stopped at 100 percent; level unknown means no live usage reading, never unknown ownership). available=false when the probe cannot run.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_sessions",
+        "outputSchema": {
+          "properties": {
+            "available": {
+              "type": "boolean"
+            },
+            "backgroundCount": {
+              "type": "integer"
+            },
+            "blastRadius": {
+              "properties": {
+                "interactive": {
+                  "type": "integer"
+                },
+                "level": {
+                  "enum": [
+                    "clear",
+                    "warn",
+                    "stopped",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "line": {
+                  "type": "string"
+                },
+                "moveFirst": {
+                  "items": {
+                    "properties": {
+                      "accountKnown": {
+                        "type": "boolean"
+                      },
+                      "busy": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "busy",
+                      "accountKnown"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "moveFirstLine": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "nickname": {
+                  "type": "string"
+                },
+                "percentUsed": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "riders": {
+                  "type": "integer"
+                },
+                "unknown": {
+                  "type": "integer"
+                },
+                "warnAt": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "nickname",
+                "riders",
+                "unknown",
+                "interactive",
+                "percentUsed",
+                "level",
+                "warnAt",
+                "line",
+                "moveFirst",
+                "moveFirstLine"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "groups": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "interactive": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "available",
+            "interactive",
+            "groups",
+            "backgroundCount",
+            "blastRadius"
+          ],
+          "type": "object"
+        },
+        "title": "Running sessions"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "OpenRouter history"
+        },
+        "description": "Locally observed OpenRouter balance samples (30 day retention) and the trend Tower derives. Recorded by the app process; empty when it has not run.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_openrouter_history",
+        "outputSchema": {
+          "properties": {
+            "generatedAt": {
+              "type": "string"
+            },
+            "samples": {
+              "items": {
+                "properties": {
+                  "available": {
+                    "type": "number"
+                  },
+                  "capturedAt": {
+                    "type": "string"
+                  },
+                  "spent": {
+                    "type": "number"
+                  },
+                  "totalCredits": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "capturedAt",
+                  "available",
+                  "spent",
+                  "totalCredits"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "trend": {
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "generatedAt",
+            "samples",
+            "trend"
+          ],
+          "type": "object"
+        },
+        "title": "OpenRouter history"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Configuration"
+        },
+        "description": "Every configuration key Tower honours, the file paths, the constants (TTLs, thresholds, rail marks, renewal lead), the TypeSafe entered balance and product identity.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_config_get",
+        "outputSchema": {
+          "properties": {
+            "constants": {
+              "type": "object"
+            },
+            "generatedAt": {
+              "type": "string"
+            },
+            "identity": {
+              "properties": {
+                "buildVersion": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bundleIdentifier": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "processName": {
+                  "type": "string"
+                },
+                "settingsDomain": {
+                  "type": "string"
+                },
+                "supportDirectoryName": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "displayName",
+                "bundleIdentifier",
+                "supportDirectoryName",
+                "processName",
+                "buildVersion",
+                "settingsDomain"
+              ],
+              "type": "object"
+            },
+            "openrouter": {
+              "properties": {
+                "keyConfigured": {
+                  "type": "boolean"
+                },
+                "keyFingerprint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "lastSuccessAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "monthlyBudgetUSD": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "keyConfigured",
+                "keyFingerprint",
+                "monthlyBudgetUSD",
+                "lastSuccessAt"
+              ],
+              "type": "object"
+            },
+            "paths": {
+              "type": "object"
+            },
+            "settings": {
+              "properties": {
+                "alerts.switchThresholdPct": {
+                  "maximum": 99,
+                  "minimum": 50,
+                  "type": "number"
+                },
+                "expandedSections": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "knownAccounts": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "launchAtLogin": {
+                  "type": "boolean"
+                },
+                "panelSurface": {
+                  "enum": [
+                    "dashboard",
+                    "classic"
+                  ],
+                  "type": "string"
+                },
+                "retainClaudeSeats": {
+                  "type": "boolean"
+                },
+                "retiredAccounts": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "retainClaudeSeats",
+                "launchAtLogin",
+                "panelSurface",
+                "expandedSections",
+                "knownAccounts",
+                "retiredAccounts",
+                "alerts.switchThresholdPct"
+              ],
+              "type": "object"
+            },
+            "typesafe": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "generatedAt",
+            "settings",
+            "paths",
+            "constants",
+            "identity",
+            "typesafe",
+            "openrouter"
+          ],
+          "type": "object"
+        },
+        "title": "Configuration"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Selftest"
+        },
+        "description": "Runs tower selftest (pure logic checks, no network) in a child process and returns the pass and fail counts with the failing lines.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_selftest",
+        "outputSchema": {
+          "properties": {
+            "exitCode": {
+              "type": "integer"
+            },
+            "failed": {
+              "type": "integer"
+            },
+            "failures": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "passed": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "exitCode",
+            "passed",
+            "failed",
+            "failures"
+          ],
+          "type": "object"
+        },
+        "title": "Selftest"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Panel shot"
+        },
+        "description": "Renders a view offscreen from persisted data (no credential read, no refresh) and returns the PNG as image content. surface picks the view: dial (the Week dial, the view the menu bar opens first, and the default), dashboard (the Dashboard tab) or classic (the native classic panel). light and expand apply to classic only: light selects the light appearance, expand opens the first ready seat row.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "expand": {
+              "default": false,
+              "type": "boolean"
+            },
+            "light": {
+              "default": false,
+              "type": "boolean"
+            },
+            "surface": {
+              "default": "dial",
+              "enum": [
+                "dial",
+                "dashboard",
+                "classic"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "tower_panelshot",
+        "outputSchema": {
+          "properties": {
+            "bytes": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            },
+            "mimeType": {
+              "type": "string"
+            },
+            "width": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "width",
+            "height",
+            "bytes",
+            "mimeType"
+          ],
+          "type": "object"
+        },
+        "title": "Panel shot"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Refresh"
+        },
+        "description": "One refresh cycle, the same one tower status runs: Cursor and OpenRouter probes, the Claude roster (active login plus retained seats, due seats renewed), one locked store mutation and mirror rewrite. Threshold and rail bookkeeping is left to the app so no notification is consumed here. With account, refuses a seat Tower cannot poll (NotPollable) and a seat this cycle did not read (NotCaptured). By default answers with the cycle outcome over a short table, one line per seat; format full for every field.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "description": "nickname (seat3), email, store key (codex:a@b) or provider:nickname",
+              "type": "string"
+            },
+            "format": {
+              "default": "table",
+              "description": "table: one line per seat (size, week and 5h used, next reset, read age, state) under 2 KB; full: every field, for scripts",
+              "enum": [
+                "table",
+                "full"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "tower_refresh",
+        "outputSchema": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "format": {
+                  "enum": [
+                    "table"
+                  ],
+                  "type": "string"
+                },
+                "generatedAt": {
+                  "type": "string"
+                },
+                "head": {
+                  "description": "the advice or the cycle outcome in one line",
+                  "type": "string"
+                },
+                "lines": {
+                  "description": "a header line, then one fixed width line per seat",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "format",
+                "head",
+                "lines"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "accounts": {
+                  "items": {
+                    "properties": {
+                      "availablePct": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "balanceUSD": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "binding": {
+                        "properties": {
+                          "didReset": {
+                            "type": "boolean"
+                          },
+                          "limit": {
+                            "type": "string"
+                          },
+                          "percent": {
+                            "type": "number"
+                          },
+                          "resetsAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "usableFor": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "limit",
+                          "percent",
+                          "resetsAt",
+                          "didReset",
+                          "usableFor"
+                        ],
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "captureAgeSeconds": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "capturedAt": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "creditBalance": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "crossing": {
+                        "enum": [
+                          "amber",
+                          "red",
+                          null
+                        ],
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "email": {
+                        "type": "string"
+                      },
+                      "exhaustedScoped": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "headroomPct": {
+                        "deprecated": true,
+                        "description": "deprecated alias of usedPct; the name is wrong, the value is percent used",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "isActive": {
+                        "type": "boolean"
+                      },
+                      "lastError": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "model": {
+                        "description": "the model this seat runs, when its own files say",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "needsLogin": {
+                        "type": "boolean"
+                      },
+                      "nickname": {
+                        "type": "string"
+                      },
+                      "notified": {
+                        "type": "object"
+                      },
+                      "overCap": {
+                        "type": "boolean"
+                      },
+                      "plan": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "recommendable": {
+                        "type": "boolean"
+                      },
+                      "resting": {
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "capped",
+                              "meteredCapped",
+                              "stale",
+                              "cappedAndStale",
+                              "neverCaptured"
+                            ],
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "reopensAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "timeGated": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "reason",
+                          "kind",
+                          "timeGated",
+                          "reopensAt"
+                        ],
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "roomPct": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "tier": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "trustedHeadroomPct": {
+                        "deprecated": true,
+                        "description": "deprecated alias of trustedUsedPct; the name is wrong, the value is percent used",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "trustedUsedPct": {
+                        "description": "worst window percent used over live windows only",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "usedPct": {
+                        "description": "worst window percent used, stale readings included",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "windows": {
+                        "items": {
+                          "properties": {
+                            "didReset": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "description": "5h, 7d, month, or the scoped label",
+                              "type": "string"
+                            },
+                            "percentUsed": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "resetsAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "trust": {
+                              "description": "notReported: the provider's reply carried no such window (the 5h window of a Claude capture that has a weekly one); it does not lower the seat",
+                              "enum": [
+                                "live",
+                                "stale",
+                                "unknown",
+                                "notReported"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "percentUsed",
+                            "resetsAt",
+                            "didReset",
+                            "trust"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "worstTrust": {
+                        "enum": [
+                          "live",
+                          "stale",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "provider",
+                      "email",
+                      "nickname",
+                      "plan",
+                      "tier",
+                      "isActive",
+                      "windows",
+                      "capturedAt",
+                      "captureAgeSeconds",
+                      "lastError",
+                      "needsLogin",
+                      "worstTrust",
+                      "recommendable",
+                      "usedPct",
+                      "trustedUsedPct",
+                      "headroomPct",
+                      "trustedHeadroomPct",
+                      "roomPct",
+                      "overCap",
+                      "binding",
+                      "exhaustedScoped",
+                      "resting",
+                      "crossing",
+                      "notified",
+                      "creditBalance",
+                      "balanceUSD",
+                      "availablePct",
+                      "model"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "activeEmail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cursorKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "generatedAt": {
+                  "type": "string"
+                },
+                "keychainCalls": {
+                  "type": "integer"
+                },
+                "openRouter": {
+                  "enum": [
+                    "notConfigured",
+                    "rejected",
+                    "unavailable",
+                    "ok"
+                  ],
+                  "type": "string"
+                },
+                "outcome": {
+                  "enum": [
+                    "ok",
+                    "failed",
+                    "noCredential"
+                  ],
+                  "type": "string"
+                },
+                "pendingAlerts": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "generatedAt",
+                "outcome",
+                "error",
+                "activeEmail",
+                "keychainCalls",
+                "openRouter",
+                "cursorKey",
+                "pendingAlerts",
+                "accounts"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "generatedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "generatedAt"
+          ],
+          "type": "object"
+        },
+        "title": "Refresh"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Renew a seat"
+        },
+        "description": "Renews one retained Claude seat from its refresh token and stores the new pair, exactly as the poll does. Refused with ActiveSeat for the login the CLI holds, NotRetained, NoRefreshToken, NotDue outside the 30 minute lead, RetentionOff, RenewalRefused or RenewalUnavailable.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "description": "nickname (seat3), email, store key (codex:a@b) or provider:nickname",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account"
+          ],
+          "type": "object"
+        },
+        "name": "tower_renew",
+        "outputSchema": {
+          "properties": {
+            "email": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "renewed": {
+              "type": "boolean"
+            },
+            "service": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "email",
+            "service",
+            "renewed",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        "title": "Renew a seat"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Forget retained seats"
+        },
+        "description": "Deletes every Tower owned seat item and advances the observation fence so an in flight login cannot recreate one. Retention stays on. The panel's Forget button.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "tower_forget_seats",
+        "outputSchema": {
+          "properties": {
+            "forgotten": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "forgotten"
+          ],
+          "type": "object"
+        },
+        "title": "Forget retained seats"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Set configuration"
+        },
+        "description": "Sets one configuration key: retainClaudeSeats (false deletes every owned seat first), launchAtLogin, panel.surface (dashboard or classic: what a menu bar click opens, read at the next open), panel.seatCards (true or false, default false: the classic panel's seat area as the v2 seat cards, read at the next open), openrouter.monthlyBudgetUSD (null clears), typesafe.balanceUSD (the Jev credit balance read off the TypeSafe console, dated today; null restores the shipped figure), knownAccounts, retiredAccounts, alerts.switchThresholdPct (50 to 99, default 80: when the active seat's binding window reaches it, tower_advice says switch and the app raises one notification per window). Refused with UnknownKey, BadValue, KeychainRefused or the underlying error.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "enum": [
+                "retainClaudeSeats",
+                "launchAtLogin",
+                "panel.surface",
+                "panel.seatCards",
+                "openrouter.monthlyBudgetUSD",
+                "typesafe.balanceUSD",
+                "knownAccounts",
+                "retiredAccounts",
+                "alerts.switchThresholdPct"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "description": "boolean, number or null, or an array of emails, depending on the key"
+            }
+          },
+          "required": [
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        "name": "tower_config_set",
+        "outputSchema": {
+          "properties": {
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "value",
+            "previous"
+          ],
+          "type": "object"
+        },
+        "title": "Set configuration"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Acknowledge a threshold"
+        },
+        "description": "Records a threshold level (80, 95 or 100) as already announced for one account window, the same bookkeeping write Thresholds.evaluate performs after posting, so the app stays silent for it until the window resets. Refused with NoResetTime, BadLevel, UnknownWindow, UnknownAccount or SaveFailed.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "description": "nickname (seat3), email, store key (codex:a@b) or provider:nickname",
+              "type": "string"
+            },
+            "level": {
+              "enum": [
+                80,
+                95,
+                100
+              ],
+              "type": "number"
+            },
+            "window": {
+              "description": "5h, 7d or month",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account",
+            "window",
+            "level"
+          ],
+          "type": "object"
+        },
+        "name": "tower_alert_ack",
+        "outputSchema": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "level": {
+              "type": "number"
+            },
+            "previous": {
+              "type": "number"
+            },
+            "window": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "window",
+            "key",
+            "level",
+            "previous"
+          ],
+          "type": "object"
+        },
+        "title": "Acknowledge a threshold"
+      }
+    ]
+  }
+}

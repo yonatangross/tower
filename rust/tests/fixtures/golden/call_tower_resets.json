@@ -1,0 +1,347 @@
+{
+  "id": "call:tower_resets",
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "next expiry 2026-12-09T13:09:34.919Z",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "accounts": [
+        {
+          "id": "agy:agy@local",
+          "nickname": "agy",
+          "provider": "agy",
+          "reopensAt": "2026-12-09T16:01:33.000Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": 0,
+              "resetsAt": "2026-12-09T16:01:33.000Z",
+              "secondsUntilReset": 17867.95335805416
+            },
+            {
+              "name": "Weekly",
+              "passed": false,
+              "percentUsed": 24,
+              "resetsAt": "2026-12-14T05:48:15.000Z",
+              "secondsUntilReset": 413069.95335805416
+            }
+          ]
+        },
+        {
+          "id": "seat5@example.com",
+          "nickname": "seat3",
+          "provider": "claude",
+          "reopensAt": "2026-12-15T23:00:00.174Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": null,
+              "resetsAt": null,
+              "secondsUntilReset": null
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 24,
+              "resetsAt": "2026-12-15T23:00:00.174Z",
+              "secondsUntilReset": 561375.127358079
+            },
+            {
+              "name": "Fable",
+              "passed": false,
+              "percentUsed": 12,
+              "resetsAt": "2026-12-15T23:00:00.174Z",
+              "secondsUntilReset": 561375.127358079
+            }
+          ]
+        },
+        {
+          "id": "seat1@example.com",
+          "nickname": "seat5",
+          "provider": "claude",
+          "reopensAt": "2026-12-15T07:00:00.194Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": null,
+              "resetsAt": null,
+              "secondsUntilReset": null
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 91,
+              "resetsAt": "2026-12-15T07:00:00.194Z",
+              "secondsUntilReset": 503775.1473580599
+            },
+            {
+              "name": "Fable",
+              "passed": false,
+              "percentUsed": 69,
+              "resetsAt": "2026-12-15T07:00:00.194Z",
+              "secondsUntilReset": 503775.1473580599
+            }
+          ]
+        },
+        {
+          "id": "seat4@example.com",
+          "nickname": "seat2",
+          "provider": "claude",
+          "reopensAt": "2026-12-13T22:00:00.201Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": null,
+              "resetsAt": null,
+              "secondsUntilReset": null
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 93,
+              "resetsAt": "2026-12-13T22:00:00.201Z",
+              "secondsUntilReset": 384975.15435802937
+            },
+            {
+              "name": "Fable",
+              "passed": false,
+              "percentUsed": 24,
+              "resetsAt": "2026-12-13T22:00:00.201Z",
+              "secondsUntilReset": 384975.15435802937
+            }
+          ]
+        },
+        {
+          "id": "seat6@example.com",
+          "nickname": "seat1",
+          "provider": "claude",
+          "reopensAt": "2026-12-10T03:59:59.680Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": null,
+              "resetsAt": null,
+              "secondsUntilReset": null
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 94,
+              "resetsAt": "2026-12-10T03:59:59.680Z",
+              "secondsUntilReset": 60974.63335812092
+            },
+            {
+              "name": "Fable",
+              "passed": false,
+              "percentUsed": 22,
+              "resetsAt": "2026-12-10T03:59:59.680Z",
+              "secondsUntilReset": 60974.63335812092
+            }
+          ]
+        },
+        {
+          "id": "seat3@example.com",
+          "nickname": "seat4",
+          "provider": "claude",
+          "reopensAt": "2026-12-13T02:59:59.710Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": null,
+              "resetsAt": null,
+              "secondsUntilReset": null
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 99,
+              "resetsAt": "2026-12-13T02:59:59.710Z",
+              "secondsUntilReset": 316574.6633580923
+            },
+            {
+              "name": "Fable",
+              "passed": false,
+              "percentUsed": 68,
+              "resetsAt": "2026-12-13T02:59:59.710Z",
+              "secondsUntilReset": 316574.6633580923
+            }
+          ]
+        },
+        {
+          "id": "seat2@example.com",
+          "nickname": "seat6",
+          "provider": "claude",
+          "reopensAt": "2026-12-09T17:59:59.714Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": null,
+              "resetsAt": null,
+              "secondsUntilReset": null
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 100,
+              "resetsAt": "2026-12-09T17:59:59.714Z",
+              "secondsUntilReset": 24974.66735804081
+            },
+            {
+              "name": "Fable",
+              "passed": false,
+              "percentUsed": 40,
+              "resetsAt": "2026-12-09T17:59:59.714Z",
+              "secondsUntilReset": 24974.66735804081
+            }
+          ]
+        },
+        {
+          "id": "codex:seat3@example.com",
+          "nickname": "seat4",
+          "provider": "codex",
+          "reopensAt": "2026-12-12T09:02:34.000Z",
+          "windows": [
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 100,
+              "resetsAt": "2026-12-12T09:02:34.000Z",
+              "secondsUntilReset": 251928.95335805416
+            }
+          ]
+        },
+        {
+          "id": "devin:devin@local",
+          "nickname": "devin",
+          "provider": "devin",
+          "reopensAt": "2026-12-10T08:00:00.000Z",
+          "windows": [
+            {
+              "name": "Daily",
+              "passed": false,
+              "percentUsed": 0,
+              "resetsAt": "2026-12-10T08:00:00.000Z",
+              "secondsUntilReset": 75374.95335805416
+            },
+            {
+              "name": "Weekly",
+              "passed": false,
+              "percentUsed": 71,
+              "resetsAt": "2026-12-13T08:00:00.000Z",
+              "secondsUntilReset": 334574.95335805416
+            }
+          ]
+        },
+        {
+          "id": "lab@example.com",
+          "nickname": "lab",
+          "provider": "claude",
+          "reopensAt": "2026-12-10T15:39:34.919Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": true,
+              "percentUsed": 0,
+              "resetsAt": "2026-12-09T10:51:34.919Z",
+              "secondsUntilReset": 0
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 88,
+              "resetsAt": "2026-12-10T15:39:34.919Z",
+              "secondsUntilReset": 102949.8725811243
+            }
+          ]
+        },
+        {
+          "id": "side@example.com",
+          "nickname": "side",
+          "provider": "claude",
+          "reopensAt": "2026-12-09T14:39:34.919Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": 0,
+              "resetsAt": "2026-12-09T14:39:34.919Z",
+              "secondsUntilReset": 12949.872580170631
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 12,
+              "resetsAt": "2026-12-13T23:39:34.919Z",
+              "secondsUntilReset": 390949.87258017063
+            }
+          ]
+        },
+        {
+          "id": "codex:work@example.com",
+          "nickname": "work",
+          "provider": "codex",
+          "reopensAt": "2026-12-11T13:39:34.919Z",
+          "windows": [
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 35,
+              "resetsAt": "2026-12-11T13:39:34.919Z",
+              "secondsUntilReset": 182149.87258207798
+            }
+          ]
+        },
+        {
+          "id": "work@example.com",
+          "nickname": "work",
+          "provider": "claude",
+          "reopensAt": "2026-12-09T13:09:34.919Z",
+          "windows": [
+            {
+              "name": "5h",
+              "passed": false,
+              "percentUsed": 22,
+              "resetsAt": "2026-12-09T13:09:34.919Z",
+              "secondsUntilReset": 7549.872575879097
+            },
+            {
+              "name": "7d",
+              "passed": false,
+              "percentUsed": 41,
+              "resetsAt": "2026-12-12T07:39:34.919Z",
+              "secondsUntilReset": 246949.8725770712
+            }
+          ]
+        },
+        {
+          "id": "openrouter:openrouter@local",
+          "nickname": "openrouter",
+          "provider": "openrouter",
+          "reopensAt": null,
+          "windows": []
+        },
+        {
+          "id": "cursor:seat5@example.com",
+          "nickname": "seat3",
+          "provider": "cursor",
+          "reopensAt": null,
+          "windows": []
+        }
+      ],
+      "generatedAt": "2026-12-09T11:03:45.047Z",
+      "nextWindowExpiry": "2026-12-09T13:09:34.919Z"
+    }
+  }
+}

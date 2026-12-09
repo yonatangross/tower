@@ -55,3 +55,19 @@ jobs:
         run: |
           TOWER_BRAND_MARKS=off scripts/build-app.sh
           /bin/bash scripts/test-bundle-icon.sh
+
+  rust:
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Test
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
