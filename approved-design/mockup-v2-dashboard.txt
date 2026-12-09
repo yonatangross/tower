@@ -1,0 +1,77 @@
+TOWER DASHBOARD · approved design v2                       #78
+======================================================================
+Supersedes mockup.txt for the main surface. mockup.txt's two-line seat
+rows live on as the "Classic panel" view (a tab, bottom-left toggle).
+Source of truth: the operator's two panel captures of the Swift app,
+2026-12-09 (switch-needed state and switched/YES state). The captures
+themselves stay uncommitted per the repo rule; this text is the spec.
+
+STRUCTURE, top to bottom
+----------------------------------------------------------------------
+window     floating panel, dark, ~1100x760 in the captures
+tabs       [Week dial] [Dashboard] segmented control, top-left.
+           The capture set shows the SAME layout under both labels;
+           treat the segmented pair as view pickers with the dial
+           present in both. (Exact tab semantics resolved at build
+           against the live Swift app.)
+header     "Tower" wordmark left, "read 1m ago" freshness right
+
+HEADLINE   verdict word in display type + one line of state:
+             YES    green,  stay: "<seat>, 100% left of the week,
+                    pace unknown, run-out unknown"
+             SWITCH orange, act: "<seat>, 33% left of the week,
+                    burning 5.7x the even rate, runs out in ~10h"
+           parts: verdict · active seat · room left in the weekly
+           window · burn multiple of even pace (or pace unknown) ·
+           run-out estimate (or run-out unknown)
+action     right-aligned on the headline row, dot + imperative:
+           "Next: Switch to yai2g with /login, then refresh"
+           "Next: Stay on yai2g, 7d resets Wed 20:00"
+           the switch variant carries a button: [/login to yai2g]
+
+SEAT TABLE left column, providers stacked:
+ Claude Code · N seats          chips: 1 in use · 4 ready · 1 full
+   rows: <seat> [model] read <age>, no 5h | <reset weekday HH:MM> |
+         <room %> colored (green ok, orange low, red "N% left, capped")
+ Codex · 1 seat    "1 full"     yaig gpt-6.2-astra · Sat 11:02 · 0% left, capped
+ Cursor · 1 seat   "1 cached"   y2g claude-opus-5 read 47d · no reset due · ?
+                                 (unknown never zero, the repo rule in the ui)
+ Antigravity · 1 seat "1 ready" agy · Mon 07:48 · 76%
+                                 (+ "cached, at most this much room" qualifier)
+footnotes  "Next resets, soonest first" ordering list, then manual-
+           entry notes: "Free resets and credits: manual entry,
+           his screens, 18.11.2026 ..." small type, grey
+
+WEEK DIAL  right column, the signature visual:
+   rings   one ring per seat, outer rings = Claude seats, inner rings
+           = other providers; ring color encodes room left along the
+           week timeline: green room, orange low, red capped
+   sweep   a white "now" hand from center to the current weekday
+   center  countdown to the next full seat: "3d / next full seat
+           back / yaig, Sat 11:02"
+   labels  weekdays around the rim (Wed Thu Fri Sat Sun Mon Tue)
+   legend  bottom-right, colored squares per provider:
+           Claude Code · Codex · Cursor · Antigravity
+
+FOOTER     "· Classic panel" bottom-left (switches to the v1 grid),
+           "Quit" bottom-right
+
+STATES
+----------------------------------------------------------------------
+yes        everything green, no action button, "Stay on" next-step
+switch     verdict orange, action button present, seat chips show
+           which seats are ready targets
+unknown    pace/run-out read as "pace unknown, run-out unknown",
+           never zeroed; cursor rows may show "?" with no reset due
+capped     a window past its ceiling renders red with "N% left,
+           capped" rather than a bare percentage
+
+DATA ALREADY IN THE MACHINE (do not re-derive)
+----------------------------------------------------------------------
+verdict+action   rotation advice fold (tower-core advice.rs)
+burn multiple    pace.rs burn vs even rate
+run-out          pace.rs lasts_for
+rings            per-seat weekly window progress + room, store rows
+countdown        soonest reset_at among full seats
+chips            seat state counts from the roster readout
+======================================================================
