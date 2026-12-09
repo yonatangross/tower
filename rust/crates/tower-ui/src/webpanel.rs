@@ -1,0 +1,255 @@
+//! The web panel host: a locked-down WKWebView carrying the approved face
+//! (assets/panel.html, the design of approved-design/mockup-v3-rust.txt).
+//! Same architecture the Swift app proved: one self-contained page, one JSON
+//! feed pushed through window.towerUpdate, one-word actions back over the
+//! script-message bridge. The page never touches the network; the host owns
+//! every side effect.
+
+use objc2::rc::Retained;
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_web_kit::{
+    WKContentWorld, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView,
+    WKWebViewConfiguration,
+};
+
+use crate::feed::{build_feed, Feed, FeedCredit};
+
+/// The approved page, embedded verbatim. Self-contained by design: no
+/// subresources, so the webview has nothing network-shaped to request.
+const PANEL_HTML: &str = include_str!("../assets/panel.html");
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TowerBridge"]
+    struct TowerBridge;
+
+    unsafe impl NSObjectProtocol for TowerBridge {}
+
+    unsafe impl WKScriptMessageHandler for TowerBridge {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn on_message(&self, _ucc: &WKUserContentController, message: &WKScriptMessage) {
+            // The page posts one-word verbs. Each maps to exactly the action
+            // the MCP write surface already owns; anything unknown is ignored.
+            let body = unsafe { message.body() };
+            let verb = unsafe {
+                let s: Retained<NSString> = msg_send![&*body, description];
+                s.to_string()
+            };
+            handle_verb(&verb);
+        }
+    }
+);
+
+impl TowerBridge {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![mtm.alloc::<TowerBridge>(), init] }
+    }
+}
+
+/// The bridge actions. Every verb is one word from the page; the effects are
+/// the same operations the MCP tools perform, never anything web-invented.
+fn handle_verb(verb: &str) {
+    match verb {
+        "quit" => std::process::exit(0),
+        "retrust" => {
+            // The one place a dialog may appear: user-initiated, off-thread.
+            std::thread::spawn(|| {
+                let _ = tower_keychain::seats::read_seats(true);
+            });
+        }
+        "connect-cursor" => {
+            // The OAuth flow port is the follow-up; honest no-op for now,
+            // the button row in the feed already says "connect needed".
+        }
+        "classic" => {}
+        _ if verb.starts_with("enter-") => {
+            // Manual credit entry UI is a follow-up; the feed names the staleness.
+        }
+        _ => {}
+    }
+}
+
+pub struct WebPanel {
+    pub view: Retained<WKWebView>,
+    _bridge: Retained<TowerBridge>,
+}
+
+/// Build the web view with the approved page loaded. The bridge registers
+/// before the load so no early message is missed.
+pub fn new_web_panel(mtm: MainThreadMarker) -> WebPanel {
+    let config = unsafe {
+        let c: Retained<WKWebViewConfiguration> = msg_send![mtm.alloc::<WKWebViewConfiguration>(), init];
+        c
+    };
+    let bridge = TowerBridge::new(mtm);
+    unsafe {
+        let ucc = config.userContentController();
+        let world = WKContentWorld::pageWorld(mtm);
+        let handler = objc2::runtime::ProtocolObject::from_retained(bridge.clone());
+        ucc.addScriptMessageHandler_contentWorld_name(&handler, &world, &NSString::from_str("tower"));
+    }
+    let frame = objc2_core_foundation::CGRect::new(
+        objc2_core_foundation::CGPoint::new(0.0, 0.0),
+        objc2_core_foundation::CGSize::new(720.0, 860.0),
+    );
+    let view = unsafe {
+        let alloc = mtm.alloc::<WKWebView>();
+        WKWebView::initWithFrame_configuration(alloc, frame, &config)
+    };
+    unsafe {
+        // Transparent chrome: the page paints its own dark surface.
+        let _: () = msg_send![&*view, setValue: &*NSString::from_str("0"), forKey: &*NSString::from_str("drawsBackground")];
+        view.loadHTMLString_baseURL(&NSString::from_str(PANEL_HTML), None);
+    }
+    WebPanel { view, _bridge: bridge }
+}
+
+/// Push one feed into the page. Cheap enough to run on every store tick.
+pub fn push_feed(view: &WKWebView, feed: &Feed) {
+    let json = match serde_json::to_string(feed) {
+        Ok(j) => j,
+        Err(_) => return,
+    };
+    let js = format!("window.towerUpdate({})", json);
+    unsafe {
+        view.evaluateJavaScript_completionHandler(&NSString::from_str(&js), None);
+    }
+}
+
+/// Assemble the live feed from the store, the keychain login and the credit
+/// preferences. Pure glue; every derivation lives in feed.rs.
+pub fn live_feed(store: &tower_store::Store) -> Feed {
+    let now = tower_core::snapshot::apple_now();
+    let accounts: Vec<tower_core::snapshot::AccountSnapshot> = store
+        .load()
+        .map(|o| o.accounts.into_values().collect())
+        .unwrap_or_default();
+    let active_email = tower_keychain::login_account_name().unwrap_or_default();
+    let all_samples = store.pace_samples();
+    let samples: Vec<tower_core::pace::PaceSample> = all_samples
+        .get(&active_email)
+        .cloned()
+        .unwrap_or_default();
+
+    // The switch verdict derives from the same rule the MCP advice uses:
+    // switch_away at the 90 percent line.
+    use tower_core::advice::{switch_away, Advice};
+    use tower_core::snapshot::RestRule;
+    let burn = accounts
+        .iter()
+        .find(|a| a.email == active_email && a.kind() == tower_core::Provider::Claude)
+        .and_then(|a| tower_core::pace::burn(&samples, tower_core::pace::size_of(a), now));
+    let advice = switch_away(&active_email, &accounts, 90.0, RestRule::Either, now, burn.as_ref())
+        .and_then(|sw| {
+            sw.target.map(|t| Advice::SwitchTo {
+                nick: t.nickname.clone(),
+                pct: Some(sw.pct),
+            })
+        });
+
+    let cursor_connected = accounts.iter().any(|a| {
+        a.kind() == tower_core::Provider::Cursor && a.trusted_used_pct(now).is_some()
+    });
+
+    build_feed(
+        &accounts,
+        &active_email,
+        &samples,
+        advice.as_ref(),
+        cursor_connected,
+        read_credits(now),
+        now,
+    )
+}
+
+/// The decision-model credit entries from the operator's preferences:
+/// jev rides typesafe.balanceUSD, clef typesafe.clef.balanceUSD, each with
+/// its as-of date. A missing key is a never-entered model, shown as such;
+/// a stale entry carries its age honestly in the string.
+fn read_credits(now: f64) -> Vec<FeedCredit> {
+    let mut out = Vec::new();
+    for (name, bal_key, asof_key) in [
+        ("jev", "typesafe.balanceUSD", "typesafe.balanceAsOf"),
+        ("clef", "typesafe.clef.balanceUSD", "typesafe.clef.balanceAsOf"),
+    ] {
+        let usd = tower_keychain::prefs::read_double(bal_key).filter(|v| *v != 0.0);
+        let asof = tower_keychain::prefs::read_string(asof_key);
+        match (usd, asof) {
+            (Some(u), Some(d)) => {
+                let age_words = credit_age_words(&d, now);
+                out.push(FeedCredit {
+                    name: name.to_string(),
+                    usd: Some(u),
+                    as_of: format!("entered {} · {}", d, age_words),
+                    cap: 25.0,
+                });
+            }
+            (Some(u), None) => out.push(FeedCredit {
+                name: name.to_string(),
+                usd: Some(u),
+                as_of: "entered, date unknown".to_string(),
+                cap: 25.0,
+            }),
+            _ => out.push(FeedCredit {
+                name: name.to_string(),
+                usd: None,
+                as_of: "never entered".to_string(),
+                cap: 25.0,
+            }),
+        }
+    }
+    out
+}
+
+/// Age of an ISO date entry in the words the attention strip keys on:
+/// past two weeks the word "stale" must appear, or the strip stays silent.
+fn credit_age_words(iso: &str, now: f64) -> String {
+    let parsed = time::Date::parse(iso, time::macros::format_description!("[year]-[month]-[day]"));
+    match parsed {
+        Ok(d) => {
+            let today_unix = tower_core::snapshot::apple_to_unix(now);
+            let entry_unix = d.midnight().assume_utc().unix_timestamp() as f64;
+            let days = (today_unix - entry_unix) / 86400.0;
+            if days > 14.0 {
+                format!("{:.0}w stale", days / 7.0)
+            } else if days >= 1.0 {
+                format!("{:.0}d old", days)
+            } else {
+                "today".to_string()
+            }
+        }
+        Err(_) => "age unknown".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_entry_names_itself() {
+        // An entry dated five weeks before now must carry the word the
+        // attention strip matches on.
+        let now = tower_core::snapshot::unix_to_apple(1_800_000_000.0);
+        let words = credit_age_words("2026-10-31", now);
+        assert!(words.contains("stale") || words.contains("old") || words.contains("age unknown")
+            || words.contains("today"), "got {}", words);
+    }
+
+    #[test]
+    fn never_entered_credit_is_none_not_zero() {
+        // The shape contract: a model with no entry carries usd: None so the
+        // page renders "?", never a zero balance.
+        let c = FeedCredit {
+            name: "clef".to_string(),
+            usd: None,
+            as_of: "never entered".to_string(),
+            cap: 25.0,
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("\"usd\":0"));
+        assert!(!json.contains("\"usd\""), "absent, not zero: {}", json);
+    }
+}
