@@ -32,6 +32,7 @@ pub const READ_TOOLS: &[&str] = &[
     "tower_room",
     "tower_advice",
     "tower_resets",
+    "tower_alerts",
     "tower_freshness",
 ];
 
@@ -276,6 +277,47 @@ impl Service {
                     &format!("{} account(s)", accounts.len()),
                 ))
             }
+            "tower_alerts" => {
+                let accounts = self.load_accounts();
+                let rows: Vec<Value> = accounts
+                    .iter()
+                    .map(|r| {
+                        let fh = AccountSnapshot::effective(
+                            r.five_hour_pct,
+                            r.five_hour_resets_at,
+                            now,
+                        )
+                        .0;
+                        let wk = AccountSnapshot::effective(
+                            r.weekly_pct,
+                            r.weekly_resets_at,
+                            now,
+                        )
+                        .0;
+                        let level = tower_core::rail_level(fh, wk);
+                        json!({
+                            "nickname": r.nickname,
+                            "provider": r.kind().as_str(),
+                            "crossing": r.crossing,
+                            "computedLevel": level.label(),
+                            "notified": r.notified,
+                            "thresholds": tower_core::THRESHOLD_LEVELS,
+                            "railMarks": {
+                                "amber": tower_core::RAIL_AMBER_MARK,
+                                "red": tower_core::RAIL_RED_MARK,
+                            },
+                        })
+                    })
+                    .collect();
+                Ok(tool_result(
+                    json!({
+                        "generatedAt": now,
+                        "levels": tower_core::THRESHOLD_LEVELS,
+                        "accounts": rows,
+                    }),
+                    &format!("{} account(s)", accounts.len()),
+                ))
+            }
             "tower_freshness" => Ok(tool_result(
                 json!({
                     "generatedAt": now,
@@ -360,6 +402,7 @@ fn tool_description(name: &str) -> &'static str {
         "tower_room" => "Ranked room over the rankable providers; money never competes for a seat.",
         "tower_advice" => "The panel's top line: stay, switch, active unknown or all resting.",
         "tower_resets" => "Every window's reset instant per account.",
+        "tower_alerts" => "Threshold state per account and window: the levels, the notified bookkeeping, and the standing rail crossing.",
         "tower_freshness" => "Per-window trust model: the freshness TTL and why inactive seats drift.",
         _ => "Tower tool",
     }

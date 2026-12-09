@@ -11,12 +11,17 @@
 //! - Money and agent lanes never rank against resetting quota.
 
 pub mod advice;
+pub mod alerts;
 pub mod provider;
 pub mod snapshot;
 
 pub use advice::{
     advise, next_window_expiry, no_better, partition, reopening, switch_away, Advice,
     BindingLimit, BindingQuota, SwitchAway, SWITCH_THRESHOLD_DEFAULT_PCT,
+};
+pub use alerts::{
+    evaluate_rail, evaluate_thresholds, menubar_glyph, rail_level, Alert, RailCrossing, RailLevel,
+    RAIL_AMBER_MARK, RAIL_RED_MARK, THRESHOLD_LEVELS,
 };
 pub use provider::Provider;
 pub use snapshot::{

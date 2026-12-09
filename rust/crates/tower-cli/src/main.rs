@@ -146,6 +146,56 @@ fn run_mcp(service: &tower_mcp::surface::Service) -> ! {
                 id.unwrap_or(Value::Null),
                 tower_mcp::surface::tools_list(),
             )),
+            "resources/list" => Some(result_response(
+                id.unwrap_or(Value::Null),
+                serde_json::json!({
+                    "resources": [
+                        {
+                            "uri": "tower://quota-cache",
+                            "name": "quota-cache.json",
+                            "description": "The mirror file the hooks read, byte-identical to accounts.json",
+                            "mimeType": "application/json",
+                        }
+                    ]
+                }),
+            )),
+            "resources/read" => {
+                let uri = message
+                    .pointer("/params/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let response_id = id.unwrap_or(Value::Null);
+                if uri != "tower://quota-cache" {
+                    Some(error_response(
+                        response_id,
+                        METHOD_NOT_FOUND,
+                        &format!("unknown resource {uri}"),
+                    ))
+                } else {
+                    // The mirror is byte-identical to accounts.json; in demo mode the
+                    // support directory's own copy stands in for the live mirror path.
+                    let path = service.store.dir.accounts_path();
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => Some(result_response(
+                            response_id,
+                            serde_json::json!({
+                                "contents": [{
+                                    "uri": uri,
+                                    "mimeType": "application/json",
+                                    "text": text,
+                                }]
+                            }),
+                        )),
+                        Err(e) => Some(result_response(
+                            response_id,
+                            serde_json::json!({
+                                "content": [{ "type": "text", "text": format!("mirror unreadable: {e}") }],
+                                "isError": true,
+                            }),
+                        )),
+                    }
+                }
+            }
             "tools/call" => {
                 let name = message
                     .pointer("/params/name")
