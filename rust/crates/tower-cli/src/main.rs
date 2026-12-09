@@ -62,6 +62,12 @@ fn main() {
             for line in &report.lines {
                 println!("{line}");
             }
+            // The Cursor cycle rides the same verb: it is silent when
+            // unconfigured and loud only on the cursor row itself.
+            let cursor = tower_refresh::refresh_cursor(&store);
+            for line in &cursor.lines {
+                println!("{line}");
+            }
             exit(report.code);
         }
         "retrust" => {
