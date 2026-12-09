@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod dash;
+pub mod feed;
 pub mod render;
 
 pub use app::run;

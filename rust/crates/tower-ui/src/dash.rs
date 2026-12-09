@@ -115,10 +115,6 @@ fn is_full(a: &AccountSnapshot, now: AppleTime) -> bool {
     a.trusted_used_pct(now).map(|u| u >= CAPPED_PCT).unwrap_or(false)
 }
 
-fn is_ready(a: &AccountSnapshot, now: AppleTime) -> bool {
-    a.is_recommendable(now) && !is_full(a, now)
-}
-
 fn read_age(a: &AccountSnapshot, now: AppleTime) -> Option<f64> {
     a.read_at.or(a.captured_at).map(|t| (now - t).max(0.0))
 }

@@ -1,0 +1,513 @@
+//! The feed builder: machine state in, the exact JSON panel.html consumes
+//! out. Pure and testable; the shape is pinned by the approved design and
+//! the page's rendering code, not by invention. Every money/percent unknown
+//! is null, never zero.
+
+use serde::Serialize;
+use tower_core::advice::Advice;
+use tower_core::pace::{self, Burn, PaceSample};
+use tower_core::snapshot::{AccountSnapshot, AppleTime, CAPPED_PCT};
+use tower_core::Provider;
+
+use crate::dash::{burn_multiple, short_duration};
+
+pub const WEEK_SECONDS: f64 = 7.0 * 86400.0;
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FeedActive {
+    pub nick: String,
+    pub plan: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(rename = "roomPct", skip_serializing_if = "Option::is_none")]
+    pub room_pct: Option<f64>,
+    #[serde(rename = "resetLine")]
+    pub reset_line: String,
+    #[serde(rename = "fiveFrac", skip_serializing_if = "Option::is_none")]
+    pub five_frac: Option<f64>,
+    #[serde(rename = "fiveEven")]
+    pub five_even: f64,
+    #[serde(rename = "fiveNote")]
+    pub five_note: String,
+    #[serde(rename = "weekFrac", skip_serializing_if = "Option::is_none")]
+    pub week_frac: Option<f64>,
+    #[serde(rename = "weekEven")]
+    pub week_even: f64,
+    #[serde(rename = "weekNote")]
+    pub week_note: String,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FeedLane {
+    pub nick: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(rename = "resetFrac", skip_serializing_if = "Option::is_none")]
+    pub reset_frac: Option<f64>,
+    pub label: String,
+    #[serde(default)]
+    pub capped: bool,
+    #[serde(rename = "inUse", default)]
+    pub in_use: bool,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FeedAction {
+    pub verb: String,
+    pub label: String,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FeedAttention {
+    pub kind: String,
+    pub text: String,
+    pub dim: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<FeedAction>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FeedCredit {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usd: Option<f64>,
+    #[serde(rename = "asOf")]
+    pub as_of: String,
+    pub cap: f64,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FeedProvider {
+    pub key: String,
+    pub name: String,
+    pub line: String,
+    pub how: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<FeedAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spark: Option<Vec<f64>>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct Feed {
+    pub verdict: String,
+    pub sentence: String,
+    #[serde(rename = "switchTarget", skip_serializing_if = "Option::is_none")]
+    pub switch_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<FeedActive>,
+    pub lanes: Vec<FeedLane>,
+    pub attention: Vec<FeedAttention>,
+    pub credits: Vec<FeedCredit>,
+    pub providers: Vec<FeedProvider>,
+    pub freshness: String,
+}
+
+fn room_of(a: &AccountSnapshot, now: AppleTime) -> Option<f64> {
+    a.trusted_used_pct(now).map(|u| (100.0 - u).max(0.0))
+}
+
+/// Window progress: how far through its reset cycle the window is, 0..1.
+/// The week lane position and the even-pace tick both derive from this.
+fn window_progress(resets_at: Option<AppleTime>, window_len: f64, now: AppleTime) -> Option<f64> {
+    let r = resets_at?;
+    let remaining = r - now;
+    if remaining < 0.0 || remaining > window_len {
+        return None;
+    }
+    Some(1.0 - remaining / window_len)
+}
+
+fn weekday_clock(t: AppleTime) -> String {
+    // apple time -> unix -> civil weekday without a tz database: the store
+    // carries unix-compatible epochs, and for the lane labels local time is
+    // what the operator reads. time crate handles the local offset.
+    let unix = tower_core::snapshot::apple_to_unix(t);
+    match time::OffsetDateTime::from_unix_timestamp(unix as i64) {
+        Ok(dt) => {
+            let local = dt.to_offset(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC));
+            let wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][local.weekday().number_days_from_sunday() as usize];
+            format!("{} {:02}:{:02}", wd, local.hour(), local.minute())
+        }
+        Err(_) => "?".to_string(),
+    }
+}
+
+fn day_words(seconds: f64) -> String {
+    if seconds >= 86400.0 {
+        let d = seconds / 86400.0;
+        if d < 1.5 { "1 day".to_string() } else { format!("{:.0} days", d) }
+    } else {
+        format!("{:.0}h", seconds / 3600.0)
+    }
+}
+
+/// The hero sentence in time-words: how long the fine state lasts and what
+/// happens next. The unit the operator thinks in, never a percentage.
+pub fn hero_sentence(
+    verdict: &str,
+    active: Option<&AccountSnapshot>,
+    runout: Option<f64>,
+    now: AppleTime,
+) -> String {
+    match (verdict, active) {
+        ("yes", Some(a)) => {
+            let refill = a.weekly_resets_at.filter(|t| *t > now).map(|t| {
+                format!("then {} refills {}", a.nickname, weekday_clock(t).split(' ').next().unwrap_or("?"))
+            });
+            match runout {
+                Some(s) if s < 3.0 * 86400.0 => {
+                    format!("fine for {} · {}", day_words(s), refill.unwrap_or_default())
+                }
+                _ => {
+                    let left = a.weekly_resets_at.map(|t| (t - now).max(0.0)).unwrap_or(0.0);
+                    format!(
+                        "fine for {} · {}",
+                        day_words(left.max(86400.0)),
+                        refill.unwrap_or_else(|| format!("{} has the week ahead of it", a.nickname))
+                    )
+                }
+            }
+        }
+        ("switch", Some(a)) => match runout {
+            Some(s) => format!("{} runs out in ~{}", a.nickname, short_duration(s)),
+            None => format!("{} is past the switch line", a.nickname),
+        },
+        _ => "no live reading - the panel cannot tell".to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_feed(
+    accounts: &[AccountSnapshot],
+    active_email: &str,
+    samples: &[PaceSample],
+    advice: Option<&Advice>,
+    cursor_connected: bool,
+    credits: Vec<FeedCredit>,
+    now: AppleTime,
+) -> Feed {
+    let claude: Vec<&AccountSnapshot> = accounts.iter().filter(|a| a.kind() == Provider::Claude).collect();
+    let active = accounts
+        .iter()
+        .find(|a| a.email == active_email && a.kind() == Provider::Claude)
+        .or_else(|| claude.first().copied());
+
+    let burn: Option<Burn> = active.and_then(|a| pace::burn(samples, pace::size_of(a), now));
+    let runout = active.and_then(|a| burn.as_ref().and_then(|b| pace::lasts_for(a, b, now)));
+
+    let verdict = match advice {
+        Some(Advice::SwitchTo { .. }) => "switch",
+        Some(Advice::Stay { .. }) => "yes",
+        _ => {
+            if active.and_then(|a| a.trusted_used_pct(now)).is_some() { "yes" } else { "canttell" }
+        }
+    };
+
+    let switch_target = match advice {
+        Some(Advice::SwitchTo { nick, .. }) => Some(nick.clone()),
+        _ => None,
+    };
+
+    let active_card = active.map(|a| {
+        let week_progress = window_progress(a.weekly_resets_at, WEEK_SECONDS, now).unwrap_or(0.0);
+        let five_progress = window_progress(a.five_hour_resets_at, 5.0 * 3600.0, now).unwrap_or(0.0);
+        let multiple = burn_multiple(burn.as_ref());
+        let five_note = match multiple {
+            Some(m) if m >= 1.15 => format!("burning {:.1}x even", m),
+            Some(_) => "even pace, calm".to_string(),
+            None => "pace unknown".to_string(),
+        };
+        let week_note = match runout {
+            Some(s) if s < WEEK_SECONDS => format!("runs out in ~{}", short_duration(s)),
+            _ => {
+                let left = a.weekly_resets_at.map(|t| t - now).unwrap_or(0.0);
+                if left > 0.0 { format!("{} of headroom", day_words(left * 0.5)) } else { "week unknown".to_string() }
+            }
+        };
+        let reset_line = match (room_of(a, now), a.weekly_resets_at) {
+            (_, Some(t)) => format!(
+                "left of the week · resets {} · in {}",
+                weekday_clock(t),
+                day_words((t - now).max(0.0))
+            ),
+            (Some(_), None) => "left of the week · reset unknown".to_string(),
+            _ => "week unknown".to_string(),
+        };
+        FeedActive {
+            nick: a.nickname.clone(),
+            plan: a.plan.clone(),
+            model: a.model.clone(),
+            room_pct: room_of(a, now),
+            reset_line,
+            five_frac: a.effective_five_hour(now).0.map(|u| u / 100.0),
+            five_even: five_progress,
+            five_note,
+            week_frac: a.effective_weekly(now).0.map(|u| u / 100.0),
+            week_even: week_progress,
+            week_note,
+        }
+    });
+
+    let mut lanes: Vec<FeedLane> = claude
+        .iter()
+        .map(|a| {
+            let frac = a.weekly_resets_at.and_then(|t| {
+                if t > now { Some(((t - now) / WEEK_SECONDS).min(1.0)) } else { None }
+            });
+            let room = room_of(a, now);
+            let capped = a.trusted_used_pct(now).map(|u| u >= CAPPED_PCT).unwrap_or(false);
+            let label = match (a.weekly_resets_at, room) {
+                (Some(t), Some(r)) => format!("refill {} · {:.0}% left", weekday_clock(t), r),
+                (Some(t), None) => format!("refill {}", weekday_clock(t)),
+                _ => "reset unknown".to_string(),
+            };
+            FeedLane {
+                nick: a.nickname.clone(),
+                model: a.model.clone(),
+                reset_frac: frac,
+                label,
+                capped,
+                in_use: a.email == active_email,
+            }
+        })
+        .collect();
+    lanes.sort_by(|x, y| x.reset_frac.partial_cmp(&y.reset_frac).unwrap_or(std::cmp::Ordering::Equal));
+
+    // The attention strip: what needs the operator, actionable first.
+    let mut attention: Vec<FeedAttention> = Vec::new();
+    if !cursor_connected {
+        attention.push(FeedAttention {
+            kind: "act".to_string(),
+            text: "<b>cursor</b> never connected".to_string(),
+            dim: "no live read until you do".to_string(),
+            action: Some(FeedAction { verb: "connect-cursor".to_string(), label: "connect".to_string() }),
+        });
+    }
+    for c in &credits {
+        if c.as_of.contains("stale") {
+            attention.push(FeedAttention {
+                kind: "act".to_string(),
+                text: format!("<b>{}</b> balance entry is stale", c.name),
+                dim: c.as_of.clone(),
+                action: Some(FeedAction { verb: format!("enter-{}", c.name), label: "update entry".to_string() }),
+            });
+        }
+    }
+    for a in accounts.iter().filter(|a| {
+        a.kind() != Provider::Claude && a.trusted_used_pct(now).map(|u| u >= CAPPED_PCT).unwrap_or(false)
+    }) {
+        let back = a.weekly_resets_at.filter(|t| *t > now).map(|t| {
+            format!("back {}, {}", weekday_clock(t), day_words(t - now))
+        });
+        attention.push(FeedAttention {
+            kind: "bad".to_string(),
+            text: format!("<b>{}</b> full{}", provider_key(a), back.map(|b| format!(" · {}", b)).unwrap_or_default()),
+            dim: "nothing to do".to_string(),
+            action: None,
+        });
+    }
+
+    let providers = build_providers(accounts, cursor_connected, now);
+    let freshness = active
+        .and_then(|a| a.read_at.or(a.captured_at))
+        .map(|t| format!("read {} ago", short_duration((now - t).max(0.0))))
+        .unwrap_or_else(|| "never read".to_string());
+
+    Feed {
+        verdict: verdict.to_string(),
+        sentence: hero_sentence(verdict, active, runout, now),
+        switch_target,
+        active: active_card,
+        lanes,
+        attention,
+        credits,
+        providers,
+        freshness,
+    }
+}
+
+fn provider_key(a: &AccountSnapshot) -> String {
+    match a.kind() {
+        Provider::Codex => "codex",
+        Provider::Cursor => "cursor",
+        Provider::Openrouter => "openrouter",
+        Provider::Typesafe => "typesafe",
+        Provider::Muse => "muse",
+        Provider::Devin => "devin",
+        Provider::Agy => "antigravity",
+        _ => "other",
+    }
+    .to_string()
+}
+
+fn provider_display(key: &str) -> &'static str {
+    match key {
+        "codex" => "codex",
+        "cursor" => "cursor",
+        "openrouter" => "openrouter",
+        "typesafe" => "typesafe",
+        "muse" => "muse",
+        "devin" => "devin",
+        "antigravity" => "antigravity",
+        _ => "other",
+    }
+}
+
+fn build_providers(accounts: &[AccountSnapshot], cursor_connected: bool, now: AppleTime) -> Vec<FeedProvider> {
+    let mut out: Vec<FeedProvider> = Vec::new();
+    let mut grouped: std::collections::BTreeMap<String, Vec<&AccountSnapshot>> = std::collections::BTreeMap::new();
+    for a in accounts.iter().filter(|a| a.kind() != Provider::Claude) {
+        grouped.entry(provider_key(a)).or_default().push(a);
+    }
+    for (key, rows) in grouped {
+        let count = rows.len();
+        let full = rows.iter().filter(|a| a.trusted_used_pct(now).map(|u| u >= CAPPED_PCT).unwrap_or(false)).count();
+        let best_room = rows.iter().filter_map(|a| room_of(a, now)).fold(None, |acc: Option<f64>, r| {
+            Some(acc.map(|x| x.max(r)).unwrap_or(r))
+        });
+        let model = rows.iter().find_map(|a| a.model.clone());
+        let line = if full == count && count > 0 {
+            let back = rows.iter().filter_map(|a| a.weekly_resets_at).filter(|t| *t > now).min_by(|x, y| {
+                x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            format!(
+                "{} seat{} · {} · <span class=\"hot\">full{}</span>",
+                count,
+                if count == 1 { "" } else { "s" },
+                model.clone().unwrap_or_default(),
+                back.map(|t| format!(", back {}", weekday_clock(t))).unwrap_or_default()
+            )
+        } else {
+            match best_room {
+                Some(r) => format!(
+                    "{} seat{} · {} · {:.0}% left",
+                    count,
+                    if count == 1 { "" } else { "s" },
+                    model.clone().unwrap_or_default(),
+                    r
+                ),
+                None => format!("{} seat{} · no live reading", count, if count == 1 { "" } else { "s" }),
+            }
+        };
+        let how = match key.as_str() {
+            "codex" => "live read of the app-server",
+            "cursor" => "cache only, no live read until connected",
+            "antigravity" => "manual entry · at most this much room",
+            "openrouter" => "money, not percent - self-imposed cap",
+            "typesafe" => "vendor for the decision-model credits",
+            _ => "",
+        };
+        let action = if key == "cursor" && !cursor_connected {
+            Some(FeedAction { verb: "connect-cursor".to_string(), label: "connect".to_string() })
+        } else {
+            None
+        };
+        out.push(FeedProvider {
+            name: provider_display(&key).to_string(),
+            key,
+            line,
+            how: how.to_string(),
+            action,
+            spark: None,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seat(email: &str, nick: &str, weekly_pct: Option<f64>, resets_in: f64, now: AppleTime) -> AccountSnapshot {
+        let mut a = AccountSnapshot {
+            email: email.to_string(),
+            nickname: nick.to_string(),
+            plan: "max".to_string(),
+            tier: None,
+            five_hour_pct: weekly_pct,
+            five_hour_resets_at: Some(now + 3600.0),
+            weekly_pct,
+            weekly_resets_at: Some(now + resets_in),
+            five_hour_reset: None,
+            weekly_reset: None,
+            scoped: vec![],
+            captured_at: Some(now - 60.0),
+            last_error: None,
+            notified: Default::default(),
+            provider: Some(Provider::Claude),
+            credit_balance: None,
+            balance_usd: None,
+            available_pct: None,
+            crossing: None,
+            model: None,
+            source: None,
+            read_at: Some(now - 60.0),
+        };
+        a.weekly_pct = weekly_pct;
+        a
+    }
+
+    #[test]
+    fn switch_verdict_carries_target() {
+        let now = 1_000_000.0;
+        let accounts = vec![
+            seat("a@x", "y2g", Some(90.0), 86400.0, now),
+            seat("b@x", "yai2g", Some(5.0), 400000.0, now),
+        ];
+        let advice = Advice::SwitchTo { nick: "yai2g".to_string(), pct: Some(95.0) };
+        let feed = build_feed(&accounts, "a@x", &[], Some(&advice), true, vec![], now);
+        assert_eq!(feed.verdict, "switch");
+        assert_eq!(feed.switch_target.as_deref(), Some("yai2g"));
+        let json = serde_json::to_string(&feed).unwrap();
+        assert!(json.contains("\"switchTarget\":\"yai2g\""));
+    }
+
+    #[test]
+    fn lanes_sorted_by_reset_and_capped_marked() {
+        let now = 1_000_000.0;
+        let accounts = vec![
+            seat("a@x", "yaig", Some(97.0), 3.0 * 86400.0, now),
+            seat("b@x", "y2g", Some(30.0), 86400.0, now),
+        ];
+        let feed = build_feed(&accounts, "", &[], None, true, vec![], now);
+        assert_eq!(feed.lanes.len(), 2);
+        assert_eq!(feed.lanes[0].nick, "y2g", "sooner reset first");
+        assert!(feed.lanes[1].capped);
+        assert!(!feed.lanes[0].capped);
+        assert!(feed.lanes[0].label.contains("32% left") || feed.lanes[0].label.contains("70% left")
+            || feed.lanes[0].label.contains("% left"), "label was {}", feed.lanes[0].label);
+    }
+
+    #[test]
+    fn unknown_never_zero_in_json() {
+        let now = 1_000_000.0;
+        let mut blind = seat("a@x", "y2g", None, 86400.0, now);
+        blind.captured_at = None;
+        blind.read_at = None;
+        let feed = build_feed(&[blind], "a@x", &[], None, true, vec![], now);
+        let json = serde_json::to_string(&feed).unwrap();
+        assert!(!json.contains("\"roomPct\":0"), "zero room must not appear: {}", json);
+        assert!(feed.active.as_ref().unwrap().room_pct.is_none());
+    }
+
+    #[test]
+    fn cursor_attention_when_unconnected() {
+        let now = 1_000_000.0;
+        let accounts = vec![seat("a@x", "y2g", Some(30.0), 86400.0, now)];
+        let feed = build_feed(&accounts, "a@x", &[], None, false, vec![], now);
+        let cur = feed.attention.iter().find(|t| t.text.contains("cursor")).expect("cursor attention");
+        assert_eq!(cur.action.as_ref().unwrap().verb, "connect-cursor");
+        let feed2 = build_feed(&accounts, "a@x", &[], None, true, vec![], now);
+        assert!(feed2.attention.iter().all(|t| !t.text.contains("cursor")));
+    }
+
+    #[test]
+    fn hero_sentence_is_time_words() {
+        let now = 1_000_000.0;
+        let a = seat("b@x", "yai2g", Some(5.0), 4.0 * 86400.0, now);
+        let s = hero_sentence("yes", Some(&a), None, now);
+        assert!(s.contains("days") || s.contains("day"), "got {}", s);
+        assert!(!s.contains('%'), "hero never speaks percents: {}", s);
+    }
+}
