@@ -255,6 +255,109 @@ impl AnswerCollector {
     }
 }
 
+/// Spawns `codex app-server`, asks once, and stops it. None on any failure
+/// (no binary, timeout, not signed in, unparseable): the caller falls back to
+/// the disk reader, so a broken CLI costs freshness, never a wrong number.
+/// Eight seconds: the probe runs beside the Cursor fetch, so a hung CLI must
+/// never become the slowest part of a refresh. A CLI that cannot name its
+/// account also answers None, so its numbers are never attributed by guesswork.
+pub fn fetch(timeout_secs: u64, now: impl Fn() -> AppleTime) -> Option<Answer> {
+    let bin = binary()?;
+    fetch_with(bin, timeout_secs, now)
+}
+
+/// A login-item app has no shell PATH, so the installers' locations are checked.
+pub fn binary() -> Option<std::path::PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    [
+        std::path::PathBuf::from(&home).join(".local/bin/codex"),
+        std::path::PathBuf::from("/opt/homebrew/bin/codex"),
+        std::path::PathBuf::from("/usr/local/bin/codex"),
+    ]
+    .into_iter()
+    .find(|p| {
+        std::fs::metadata(p)
+            .map(|m| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    m.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    m.is_file()
+                }
+            })
+            .unwrap_or(false)
+    })
+}
+
+fn fetch_with(bin: std::path::PathBuf, timeout_secs: u64, now: impl Fn() -> AppleTime) -> Option<Answer> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let child = Command::new(bin)
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut guard = ChildGuard(child);
+    let child = &mut guard.0;
+
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+
+    let payload = OPENING_REQUESTS.join("\n") + "\n";
+    stdin.write_all(payload.as_bytes()).ok()?;
+    stdin.flush().ok()?;
+
+    // Replies are read on a helper thread so the timeout is a wall clock the
+    // probe controls, not a blocked read it cannot leave.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            match line {
+                Ok(l) => {
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let mut collector = AnswerCollector::new();
+    loop {
+        if collector.is_done() {
+            break;
+        }
+        let remaining = deadline.checked_duration_since(std::time::Instant::now());
+        let Some(remaining) = remaining else { break };
+        let Ok(line) = rx.recv_timeout(remaining) else { break };
+        if let Some(next) = collector.add(line.as_bytes(), now()) {
+            if writeln!(stdin, "{next}").and_then(|_| stdin.flush()).is_err() {
+                break;
+            }
+        }
+    }
+    // The guard drops here: the child is terminated whether the walk finished,
+    // timed out, or the pipe broke.
+    collector.answer()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
