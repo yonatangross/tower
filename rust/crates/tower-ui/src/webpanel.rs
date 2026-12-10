@@ -80,12 +80,7 @@ fn handle_verb(verb: &str) {
                 crate::app::fit_panel_height(height);
             }
         }
-        "retrust" => {
-            // The one place a dialog may appear: user-initiated, off-thread.
-            std::thread::spawn(|| {
-                let _ = tower_keychain::seats::read_seats(true);
-            });
-        }
+        "retrust" => crate::app::retrust_and_refresh(),
         "connect-cursor" => {
             // The PKCE browser flow, off-thread: it polls for up to five
             // minutes while the person signs in. The keychain write lands

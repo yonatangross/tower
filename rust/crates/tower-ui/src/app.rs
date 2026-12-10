@@ -46,6 +46,20 @@ fn with_state<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
     })
 }
 
+/// User-initiated Keychain re-trust, followed by one immediate refresh when
+/// the read is permitted. The store clone is taken on the main thread because
+/// UiState is thread-local; Keychain and network work then stay off it.
+pub fn retrust_and_refresh() {
+    let store = with_state(|state| state.store.clone());
+    std::thread::spawn(move || {
+        if tower_keychain::seats::read_seats(true).is_ok() {
+            if let Some(store) = store {
+                let _ = tower_refresh::refresh_active(&store);
+            }
+        }
+    });
+}
+
 // The click target for the status item and panel buttons. All state lives
 // in the thread-local above; these methods are pure message forwarders.
 define_class!(
@@ -66,11 +80,7 @@ define_class!(
 
         #[unsafe(method(retrust:))]
         fn retrust(&self, _sender: &NSObject) {
-            // The one place a dialog may appear, matching the panel's own
-            // re-trust button semantics: interaction allowed, user-initiated.
-            std::thread::spawn(|| {
-                let _ = tower_keychain::seats::read_seats(true);
-            });
+            retrust_and_refresh();
         }
 
         #[unsafe(method(forget:))]
