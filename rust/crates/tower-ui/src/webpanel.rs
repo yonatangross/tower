@@ -60,8 +60,16 @@ fn handle_verb(verb: &str) {
             });
         }
         "connect-cursor" => {
-            // The OAuth flow port is the follow-up; honest no-op for now,
-            // the button row in the feed already says "connect needed".
+            // The PKCE browser flow, off-thread: it polls for up to five
+            // minutes while the person signs in. The keychain write lands
+            // where the Swift app keeps the pair, and the next refresh
+            // picks the seat up.
+            std::thread::spawn(|| {
+                match tower_providers::cursor_signin::connect() {
+                    Ok(msg) => eprintln!("tower: {msg}"),
+                    Err(why) => eprintln!("tower: cursor connect failed: {why}"),
+                }
+            });
         }
         "classic" => {}
         _ if verb.starts_with("set-credit:") => {
