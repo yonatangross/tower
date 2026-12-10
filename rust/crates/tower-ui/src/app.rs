@@ -161,7 +161,7 @@ pub(crate) fn fit_panel_height(content_height: CGFloat) {
         let screen_height = state
             .panel
             .screen()
-            .or_else(|| MainThreadMarker::new().and_then(|mtm| objc2_app_kit::NSScreen::mainScreen(mtm)))
+            .or_else(|| MainThreadMarker::new().and_then(objc2_app_kit::NSScreen::mainScreen))
             .map(|screen| screen.visibleFrame().size.height - SCREEN_PANEL_MARGIN)
             .unwrap_or(PANEL_HEIGHT);
         let max_height = screen_height.max(MIN_PANEL_HEIGHT);
