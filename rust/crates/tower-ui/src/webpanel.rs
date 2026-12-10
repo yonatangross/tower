@@ -64,8 +64,31 @@ fn handle_verb(verb: &str) {
             // the button row in the feed already says "connect needed".
         }
         "classic" => {}
-        _ if verb.starts_with("enter-") => {
-            // Manual credit entry UI is a follow-up; the feed names the staleness.
+        _ if verb.starts_with("set-credit:") => {
+            // "set-credit:NAME:USD" - the page ran the editor, the host owns
+            // the write. Same keys the swift app writes, so the two reads
+            // never diverge; the 5s visible tick repaints the row.
+            let parts: Vec<&str> = verb.splitn(3, ':').collect();
+            if parts.len() == 3 {
+                if let Ok(usd) = parts[2].parse::<f64>() {
+                    let (bal, asof) = match parts[1] {
+                        "jev" => ("typesafe.balanceUSD", "typesafe.balanceAsOf"),
+                        "clef" => ("typesafe.clef.balanceUSD", "typesafe.clef.balanceAsOf"),
+                        _ => ("", ""),
+                    };
+                    if !bal.is_empty() && usd >= 0.0 {
+                        let now = tower_core::snapshot::apple_now() as i64;
+                        let today = time::OffsetDateTime::from_unix_timestamp(now)
+                            .map(|dt| {
+                                let d = dt.date();
+                                format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+                            })
+                            .unwrap_or_default();
+                        tower_keychain::prefs::write_double(bal, usd);
+                        tower_keychain::prefs::write_string(asof, &today);
+                    }
+                }
+            }
         }
         _ => {}
     }
