@@ -189,7 +189,11 @@ function pace(el,fracUsed,evenFrac,note){
   $(el+"dot").style.display=fracUsed==null?"none":"";
 }
 
+let lastFeedJson="";
 window.towerUpdate=function(feed){
+  const feedJson=JSON.stringify(feed);
+  if(feedJson===lastFeedJson)return;
+  lastFeedJson=feedJson;
   const v=feed.verdict||"canttell";
   const V=$("verdict");
   V.className=v;

@@ -29,6 +29,7 @@ struct UiState {
     web: crate::webpanel::WebPanel,
     store: Store,
     visible: bool,
+    last_feed_json: String,
 }
 
 thread_local! {
@@ -106,7 +107,6 @@ fn toggle_panel_impl() {
             state.panel.orderOut(None);
             state.visible = false;
         } else {
-            render_into(state);
             // Anchor to the status item button itself: the panel's top edge
             // sits just under the menubar, horizontally centered on the
             // button, exactly like the Swift app. Falls back to the screen
@@ -137,6 +137,10 @@ fn toggle_panel_impl() {
             }
             state.panel.makeKeyAndOrderFront(None);
             state.visible = true;
+            // The page is already warm from the background ticks, so the first
+            // paint is the last feed. This push refreshes it without blocking
+            // the open: evaluateJavaScript is asynchronous by design.
+            render_into(state);
         }
     });
 }
@@ -145,7 +149,24 @@ fn toggle_panel_impl() {
 /// no keychain; the refresh thread owns those.
 fn render_into(state: &mut UiState) {
     let feed = crate::webpanel::live_feed(&state.store);
-    crate::webpanel::push_feed(&state.web.view, &feed);
+    let json = match serde_json::to_string(&feed) {
+        Ok(j) => j,
+        Err(_) => return,
+    };
+    if json == state.last_feed_json {
+        return;
+    }
+    crate::webpanel::push_feed_json(&state.web.view, &json);
+    state.last_feed_json = json;
+}
+
+/// Warm the hidden page as soon as its initial load finishes. The first click
+/// then reveals an already populated panel instead of a blank webview.
+pub(crate) fn render_warm_panel() {
+    let _ = with_state(|state| {
+        state.last_feed_json.clear();
+        render_into(state);
+    });
 }
 
 fn retitle(state: &UiState, mtm: MainThreadMarker) {
@@ -224,6 +245,7 @@ pub fn run(store: Store) -> Result<(), String> {
             web,
             store: store.clone(),
             visible: false,
+            last_feed_json: String::new(),
         });
     });
 
@@ -232,13 +254,13 @@ pub fn run(store: Store) -> Result<(), String> {
         retitle(state, mtm);
     });
 
-    // The store watch: cheap re-render ticks. Reads files only.
+    // The store watch: cheap re-render ticks. Reads files only. Hidden ticks
+    // are intentional: the page stays warm, so opening is a reveal rather than
+    // a first render. The page itself skips a feed whose JSON did not change.
     let tick = block2::RcBlock::new(move |_timer: core::ptr::NonNull<NSTimer>| {
         let _ = with_state(|state| {
             retitle(state, mtm);
-            if state.visible {
-                render_into(state);
-            }
+            render_into(state);
         });
     });
     let timer = unsafe {
