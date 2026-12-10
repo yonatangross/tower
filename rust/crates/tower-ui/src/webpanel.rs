@@ -53,6 +53,11 @@ impl TowerBridge {
 fn handle_verb(verb: &str) {
     match verb {
         "quit" => std::process::exit(0),
+        _ if verb.starts_with("panel-height:") => {
+            if let Ok(height) = verb.trim_start_matches("panel-height:").parse::<f64>() {
+                crate::app::fit_panel_height(height);
+            }
+        }
         "retrust" => {
             // The one place a dialog may appear: user-initiated, off-thread.
             std::thread::spawn(|| {
