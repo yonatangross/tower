@@ -239,7 +239,9 @@ window.towerUpdate=function(feed){
     const cls=c.usd==null?"":c.usd<=5?"low":c.usd<=10?"warn":"";
     const t10=Math.min(100,10/cap*100), t5=Math.min(100,5/cap*100);
     const usd=c.usd==null?'<span style="color:var(--unk)">?</span>':"$"+c.usd.toFixed(2);
-    return `<div class="crow"><span class="cname">${c.name}</span><div class="ctrack"><div class="cfill ${cls}" style="width:${frac*100}%"></div><div class="ctick t10" style="left:${t10}%"></div><div class="ctick t5" style="left:${t5}%"></div></div><span class="cusd">${usd}</span><span class="casof">${c.asOf||""}</span></div>`;
+    const needsEntry=c.usd==null||(c.asOf||"").includes("stale");
+    const ebtn=needsEntry?`<button data-act="enter-${c.name}" style="margin-left:8px">${c.usd==null?"enter":"update"}</button>`:"";
+    return `<div class="crow"><span class="cname">${c.name}</span><div class="ctrack"><div class="cfill ${cls}" style="width:${frac*100}%"></div><div class="ctick t10" style="left:${t10}%"></div><div class="ctick t5" style="left:${t5}%"></div></div><span class="cusd">${usd}</span><span class="casof">${c.asOf||""}</span>${ebtn}</div>`;
   }).join("");
 
   const MONOCOLOR={claude:"#d4825a",codex:"#3aa89e",cursor:"#8a8a92",openrouter:"#5a7dd4",agy:"#6a6ad4",typesafe:"#d46a9c",muse:"#9c6ad4",devin:"#4ab8a0",pi:"#a0785a"};
@@ -259,6 +261,23 @@ window.towerUpdate=function(feed){
 /* the bridge: buttons post one word to the host, exactly the swift pattern */
 document.addEventListener("click",e=>{
   const b=e.target.closest("[data-act]");
+  if(b&&b.dataset.act.startsWith("enter-")){
+    /* manual credit entry: the page is the ui layer, so the editor lives
+       here and only the finished value crosses the bridge */
+    const name=b.dataset.act.slice(6);
+    const inp=document.createElement("input");
+    inp.type="text";inp.placeholder="usd";inp.style.cssText="width:64px;margin-left:8px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:2px 6px;font:inherit";
+    b.replaceWith(inp);inp.focus();
+    inp.onkeydown=ev=>{
+      if(ev.key==="Enter"){
+        const v=parseFloat(inp.value);
+        if(isFinite(v)&&v>=0&&window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.tower){
+          window.webkit.messageHandlers.tower.postMessage("set-credit:"+name+":"+v);
+        }
+      }else if(ev.key==="Escape"){inp.remove();}
+    };
+    return;
+  }
   if(b&&window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.tower){
     window.webkit.messageHandlers.tower.postMessage(b.dataset.act);
   }
