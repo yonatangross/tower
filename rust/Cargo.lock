@@ -743,9 +743,12 @@ dependencies = [
 name = "tower-providers"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
+ "sha2",
  "tower-core",
+ "tower-keychain",
  "ureq",
 ]
 
@@ -755,7 +758,6 @@ version = "0.1.0"
 dependencies = [
  "plist",
  "serde_json",
- "time",
  "tower-core",
  "tower-keychain",
  "tower-providers",
@@ -786,6 +788,7 @@ dependencies = [
  "time",
  "tower-core",
  "tower-keychain",
+ "tower-providers",
  "tower-refresh",
  "tower-store",
 ]
