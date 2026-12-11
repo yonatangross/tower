@@ -11,7 +11,8 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::{define_class, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSPanel, NSStatusBar, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackingStoreType, NSPanel,
+    NSStatusBar, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSObject, NSRunLoop, NSString, NSTimer};
@@ -22,6 +23,8 @@ use crate::render;
 
 const PANEL_WIDTH: CGFloat = 720.0;
 const PANEL_HEIGHT: CGFloat = 860.0;
+const MIN_PANEL_HEIGHT: CGFloat = 420.0;
+const SCREEN_PANEL_MARGIN: CGFloat = 18.0;
 
 struct UiState {
     panel: Retained<NSPanel>,
@@ -169,6 +172,35 @@ pub(crate) fn render_warm_panel() {
     });
 }
 
+/// Resize the panel to the height the page measured for itself. The width is
+/// fixed by the approved design; height is content-sized because the fleet can
+/// legitimately carry more lanes than the original three-seat demo. The top
+/// edge stays pinned so a resize never detaches the panel from the menubar.
+pub(crate) fn fit_panel_height(content_height: CGFloat) {
+    let _ = with_state(|state| {
+        let frame = state.panel.frame();
+        let screen_height = state
+            .panel
+            .screen()
+            .or_else(|| MainThreadMarker::new().and_then(objc2_app_kit::NSScreen::mainScreen))
+            .map(|screen| screen.visibleFrame().size.height - SCREEN_PANEL_MARGIN)
+            .unwrap_or(PANEL_HEIGHT);
+        let max_height = screen_height.max(MIN_PANEL_HEIGHT);
+        let target = content_height.clamp(MIN_PANEL_HEIGHT, max_height).ceil();
+        if (frame.size.height - target).abs() < 2.0 {
+            return;
+        }
+        let top = frame.origin.y + frame.size.height;
+        state.panel.setFrame_display(
+            CGRect::new(
+                CGPoint::new(frame.origin.x, top - target),
+                CGSize::new(PANEL_WIDTH, target),
+            ),
+            true,
+        );
+    });
+}
+
 fn retitle(state: &UiState, mtm: MainThreadMarker) {
     let accounts: Vec<AccountSnapshot> = state
         .store
@@ -236,6 +268,9 @@ pub fn run(store: Store) -> Result<(), String> {
     panel.setTitlebarAppearsTransparent(true);
 
     let web = crate::webpanel::new_web_panel(mtm);
+    web.view.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
     panel.contentView().unwrap().addSubview(&web.view);
 
     STATE.with(|s| {
