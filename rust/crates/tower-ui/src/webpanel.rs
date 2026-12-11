@@ -9,8 +9,8 @@ use objc2::rc::Retained;
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use objc2_web_kit::{
-    WKContentWorld, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView,
-    WKWebViewConfiguration,
+    WKContentWorld, WKNavigation, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler,
+    WKUserContentController, WKWebView, WKWebViewConfiguration,
 };
 
 use crate::feed::{build_feed, Feed, FeedCredit};
@@ -45,6 +45,28 @@ define_class!(
 impl TowerBridge {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         unsafe { msg_send![mtm.alloc::<TowerBridge>(), init] }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TowerNavigation"]
+    struct TowerNavigation;
+
+    unsafe impl NSObjectProtocol for TowerNavigation {}
+
+    unsafe impl WKNavigationDelegate for TowerNavigation {
+        #[unsafe(method(webView:didFinishNavigation:))]
+        unsafe fn did_finish(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            crate::app::render_warm_panel();
+        }
+    }
+);
+
+impl TowerNavigation {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![mtm.alloc::<TowerNavigation>(), init] }
     }
 }
 
@@ -110,6 +132,7 @@ fn handle_verb(verb: &str) {
 pub struct WebPanel {
     pub view: Retained<WKWebView>,
     _bridge: Retained<TowerBridge>,
+    _navigation: Retained<TowerNavigation>,
 }
 
 /// Build the web view with the approved page loaded. The bridge registers
@@ -134,20 +157,24 @@ pub fn new_web_panel(mtm: MainThreadMarker) -> WebPanel {
         let alloc = mtm.alloc::<WKWebView>();
         WKWebView::initWithFrame_configuration(alloc, frame, &config)
     };
+    let navigation = TowerNavigation::new(mtm);
     unsafe {
+        let delegate = objc2::runtime::ProtocolObject::from_retained(navigation.clone());
+        view.setNavigationDelegate(Some(&delegate));
         // Transparent chrome: the page paints its own dark surface.
         let _: () = msg_send![&*view, setValue: &*NSString::from_str("0"), forKey: &*NSString::from_str("drawsBackground")];
         view.loadHTMLString_baseURL(&NSString::from_str(PANEL_HTML), None);
     }
-    WebPanel { view, _bridge: bridge }
+    WebPanel {
+        view,
+        _bridge: bridge,
+        _navigation: navigation,
+    }
 }
 
-/// Push one feed into the page. Cheap enough to run on every store tick.
-pub fn push_feed(view: &WKWebView, feed: &Feed) {
-    let json = match serde_json::to_string(feed) {
-        Ok(j) => j,
-        Err(_) => return,
-    };
+/// Push one serialized feed into the page. evaluateJavaScript is asynchronous,
+/// so this never blocks the click that opened the panel.
+pub fn push_feed_json(view: &WKWebView, json: &str) {
     let js = format!("window.towerUpdate({})", json);
     unsafe {
         view.evaluateJavaScript_completionHandler(&NSString::from_str(&js), None);

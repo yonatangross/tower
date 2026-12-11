@@ -189,6 +189,7 @@ function pace(el,fracUsed,evenFrac,note){
   $(el+"dot").style.display=fracUsed==null?"none":"";
 }
 
+let lastFeedJson="";
 let lastPanelHeight=0;
 function postPanelHeight(){
   const h=Math.ceil(document.body.getBoundingClientRect().height);
@@ -200,6 +201,11 @@ function postPanelHeight(){
 function measureAfterPaint(){requestAnimationFrame(()=>requestAnimationFrame(postPanelHeight));}
 
 window.towerUpdate=function(feed){
+  const feedJson=JSON.stringify(feed);
+  // An unchanged feed skips the repaint, not the measure: postPanelHeight
+  // posts only when the height actually moved.
+  if(feedJson===lastFeedJson){measureAfterPaint();return;}
+  lastFeedJson=feedJson;
   const v=feed.verdict||"canttell";
   const V=$("verdict");
   V.className=v;
