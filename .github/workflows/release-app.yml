@@ -63,7 +63,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # v0.1.x is the legacy Swift line. v0.2.0 and later are the Rust app,
+    # built by release-rust.yml and attached to its draft release by hand.
+    if: startsWith(github.ref, 'refs/tags/v0.1.')
     needs: build
     runs-on: macos-26
     permissions:
