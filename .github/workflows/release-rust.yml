@@ -1,0 +1,62 @@
+# Builds the Rust Tower app: Tower-rs.app.zip and its .sha256, as a workflow
+# artifact. This workflow never creates or edits a GitHub release and has no
+# secret: a person attaches the artifact to a DRAFT release by hand (commands in
+# docs/releases/v0.2.0.md), so nothing ships without a yes.
+#
+# Release lines: v0.1.x tags are the legacy Swift app (release-app.yml); v0.2.0
+# and later are the Rust app (this workflow's artifact).
+#
+# Ad hoc signed on purpose: no Developer ID identity exists and no signing
+# secret is referenced here, so the app is not notarized (README, "First launch").
+name: Release Tower-rs app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'scripts/demo-store.py'
+      - '.github/workflows/release-rust.yml'
+  # A PR that touches the packaging proves it still packages before it merges.
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'scripts/demo-store.py'
+      - '.github/workflows/release-rust.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version shown in Finder (CFBundleShortVersionString)'
+        required: false
+        default: '0.2.0'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Build and package
+        env:
+          TOWER_RS_VERSION: ${{ inputs.version || '0.2.0' }}
+        run: /bin/bash rust/scripts/package-release.sh
+      - name: Smoke test the packaged app
+        env:
+          TOWER_RS_VERSION: ${{ inputs.version || '0.2.0' }}
+        run: /bin/bash rust/scripts/test-package.sh
+      - name: Upload app archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tower-rs-app-${{ github.sha }}
+          retention-days: 14
+          path: |
+            dist/Tower-rs.app.zip
+            dist/Tower-rs.app.zip.sha256
+          if-no-files-found: error

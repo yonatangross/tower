@@ -1,22 +1,24 @@
 # Tower
 
-> Tower is a free, open-source macOS menu bar app (Apple silicon) that shows the usage limits of your Claude Code, Codex, Cursor and OpenRouter accounts: what is used, what is left and when it resets. The same binary is a CLI and a local stdio MCP server; it runs on your Mac and sends nothing to its authors.
+> Tower is a free, open-source macOS menu bar app (Apple silicon, written in Rust) that shows the usage limits of your Claude Code, Codex, Cursor and OpenRouter accounts: what is used, what is left and when it resets, with a stay or switch verdict. The same binary (`tower-rs`) is a CLI and a local stdio MCP server; it runs on your Mac and sends nothing to its authors. It is not at full parity with the original Swift app; the gaps are listed in the README.
 
 ## Install
 
-- [Install Tower for the user (agent steps)](https://github.com/yonatangross/tower/blob/main/AGENTS.md#install-tower-for-the-user): download the release with gh, verify the SHA-256, install to ~/Applications, link ~/.local/bin/tower, register the MCP server, run tower mcp --self-test.
+- [Install Tower for the user (agent steps)](https://github.com/yonatangross/tower/blob/main/AGENTS.md#install-tower-for-the-user): download the release with gh, verify the SHA-256, install Tower-rs.app to ~/Applications, link ~/.local/bin/tower-rs, register the MCP server, check it with tools/list.
 - [README install section](https://github.com/yonatangross/tower/blob/main/README.md#install): the same steps for people, and the one-time Gatekeeper "Open Anyway".
-- [Releases](https://github.com/yonatangross/tower/releases): Tower.app.zip and its .sha256.
+- [Releases](https://github.com/yonatangross/tower/releases): v0.2.0 and later ship Tower-rs.app.zip and its .sha256 (Rust); v0.1.x ship Tower.app.zip (legacy Swift).
+- [Status and gaps](https://github.com/yonatangross/tower/blob/main/README.md#status-rust-is-the-app-we-run-with-gaps): what the Rust app does not do yet.
 
 ## MCP
 
-- [MCP playbook](https://github.com/yonatangross/tower/blob/main/docs/playbooks/mcp.md): register for Claude Code, Codex and Cursor; prompts that land on each tool.
-- [MCP surface](https://github.com/yonatangross/tower/blob/main/docs/mcp-surface.md): every tool, resource and prompt, with its fields.
+- [MCP playbook](https://github.com/yonatangross/tower/blob/main/docs/playbooks/mcp.md): register for Claude Code, Codex and Cursor; prompts that land on each tool (written for the Swift app, read tower as tower-rs).
+- [MCP surface](https://github.com/yonatangross/tower/blob/main/docs/mcp-surface.md): every tool, resource and prompt of the Swift surface, with its fields; the Rust app serves 13 of the 23 tools.
 
 ## Docs
 
 - [README](https://github.com/yonatangross/tower/blob/main/README.md): what Tower does, configuration, keychain prompts.
-- [Reference manual](https://github.com/yonatangross/tower/blob/main/docs/reference.md): freshness, retention, signing, CLI verbs, storage.
+- [Rust workspace](https://github.com/yonatangross/tower/blob/main/rust/README.md): parity state, layout, verify and release steps.
+- [Reference manual](https://github.com/yonatangross/tower/blob/main/docs/reference.md): the legacy Swift app's freshness, retention, signing, CLI verbs, storage.
 - [Playbooks](https://github.com/yonatangross/tower/tree/main/docs/playbooks): setup, multi-account, troubleshooting, uninstall.
 - [AGENTS.md](https://github.com/yonatangross/tower/blob/main/AGENTS.md): how agents install Tower and work in the repo.
 

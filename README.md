@@ -1,35 +1,51 @@
 # Tower
 
 A macOS menu bar app with one panel for your coding tools: Claude Code, Codex and
-Cursor. It shows what you have used, what is left and when it resets. Your agent reads
-the same numbers over MCP, and Tower runs only on your Mac.
+Cursor. It shows what you have used, what is left and when it resets, and says in
+one line whether to stay on this account or switch. Your agent reads the same
+numbers over MCP, and Tower runs only on your Mac. Tower is written in Rust.
 
-![Tower panel with invented demo accounts](docs/images/panel-demo.png)
+![The Tower panel with invented demo accounts](docs/images/panel-rust.png)
 
-*The screenshot uses invented accounts (`scripts/demo-store.py`).*
+*Invented accounts (`rust/scripts/panel-shot.sh`). The panel shows a state tag, one
+sentence in time-words, what needs you, the active seat with its pace, and the
+week as one lane per seat.*
 
-> **Rust rewrite in progress.** Tower is being rebuilt in Rust with a redesigned
-> panel (native AppKit, linear week heatmap, a USE/SWITCH/WAIT verdict instead
-> of the radial dial) on the
-> [Rust rewrite milestone](https://github.com/yonatangross/tower/milestone/1).
-> The workspace lives in [`rust/`](rust/README.md); the Swift app on this
-> branch remains the shipping version until cutover.
+## Status: Rust is the app we run, with gaps
+
+The Rust app is the one we use every day. It is not at full parity with the
+original Swift app, so the Swift app stays available as the
+[legacy app](#legacy-swift-app). What Rust does not do yet:
+
+- **MCP:** 13 of the 23 tools in the Swift surface, 1 of 4 resources, no
+  prompts. Missing: `tower_config_get`, `tower_config_set`, `tower_coverage`,
+  `tower_lanes`, `tower_openrouter_history`, `tower_panelshot`, `tower_rotate`
+  (use `tower-rs rotate`), `tower_seats`, `tower_selftest`, `tower_sessions`.
+- **Lanes and sessions:** no readers yet for Muse, Devin, the Cursor CLI,
+  Antigravity and Pi, and no live Claude Code sessions list.
+- **App behavior:** no threshold notifications, hotkey, start at login or
+  self-updater, and no OpenRouter balance history.
+
+The full list, checked against `main`, is in [rust/README.md](rust/README.md).
+The invariants (unknown is never zero, a reading is live for 15 minutes, 95
+percent used is capped) are ported from Swift and pinned by tests.
 
 ## Quick start
 
 macOS 14 or later, Apple silicon:
 
 ```bash
-gh release download --repo yonatangross/tower --pattern 'Tower.app.zip*'
-shasum -a 256 -c Tower.app.zip.sha256 && ditto -x -k Tower.app.zip ~/Applications
-mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
-open ~/Applications/Tower.app
+gh release download v0.2.0 --repo yonatangross/tower --pattern 'Tower-rs.app.zip*'
+shasum -a 256 -c Tower-rs.app.zip.sha256 && ditto -x -k Tower-rs.app.zip ~/Applications
+mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
+open ~/Applications/Tower-rs.app
 ```
 
-Then sign into each Claude Code account once with `/login`. For Cursor, click
-**Connect Cursor** on its row once; Tower keeps its own Cursor sign-in and never
-touches the Cursor app's. Blocked on first
-launch? See [troubleshooting](docs/playbooks/troubleshooting.md#macos-blocks-the-first-launch).
+Then sign into each Claude Code account once with `/login`, and press **re-trust**
+in the panel once so macOS can ask for your remembered seats. For Cursor, press
+**connect** on its row; Tower keeps its own Cursor sign-in. Blocked on first
+launch? See [First launch](#first-launch-open-anyway). On an Intel Mac, or before
+the release is published, [build from source](#build-from-source).
 
 ## Install with your agent
 
@@ -39,27 +55,19 @@ stops if a check fails:
 
 ```text
 Install Tower from github.com/yonatangross/tower: follow AGENTS.md, section
-"Install Tower for the user". Verify the checksum, link ~/.local/bin/tower,
-register the MCP server for this agent, run `tower mcp --self-test`, and tell me
-what you did. Do not open System Settings for me; tell me if macOS blocks the
-first launch.
+"Install Tower for the user". Verify the checksum, link ~/.local/bin/tower-rs,
+register the MCP server for this agent, run the MCP check from that section, and
+tell me what you did. Do not open System Settings for me; tell me if macOS blocks
+the first launch.
 ```
-
-The agent downloads the release with `gh`, checks its SHA-256, installs to
-`~/Applications`, links `~/.local/bin/tower`, registers the MCP server and runs
-its self-test. If macOS blocks the first launch, it stops and asks you to press
-**Open Anyway** ([First launch](#first-launch-open-anyway)); it never changes
-Gatekeeper itself.
 
 Register the MCP server by hand, if you prefer:
 
 | Agent | How |
 | --- | --- |
-| Claude Code | `claude mcp add --scope user tower -- ~/.local/bin/tower mcp` |
-| Codex | `~/.codex/config.toml`: `[mcp_servers.tower]`, `command = "/Users/<you>/.local/bin/tower"`, `args = ["mcp"]` |
-| Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"tower": {"command": "/Users/<you>/.local/bin/tower", "args": ["mcp"]}}}` |
-
-Then `tower mcp --self-test` (a non zero exit means the server is broken).
+| Claude Code | `claude mcp add --scope user tower -- ~/.local/bin/tower-rs mcp` |
+| Codex | `~/.codex/config.toml`: `[mcp_servers.tower]`, `command = "/Users/<you>/.local/bin/tower-rs"`, `args = ["mcp"]` |
+| Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"tower": {"command": "/Users/<you>/.local/bin/tower-rs", "args": ["mcp"]}}}` |
 
 ## Playbooks
 
@@ -71,32 +79,35 @@ Then `tower mcp --self-test` (a non zero exit means the server is broken).
 | [Troubleshooting](docs/playbooks/troubleshooting.md) | Gatekeeper, Intel Macs, build errors, odd rows |
 | [Uninstall](docs/playbooks/uninstall.md) | remove the app and everything it stored |
 
+**Note.** The playbooks and [docs/reference.md](docs/reference.md) were written for the
+Swift app. Read `Tower.app` as `Tower-rs.app` and `tower` as `tower-rs`; a step
+that names a feature from the gap list above does not apply to the Rust app yet.
+
 ## What it does
 
+- **Verdict.** YES, SWITCH or CAN'T TELL, with one sentence: how long the active
+  seat is fine for and what refills next. SWITCH comes with a `/login to <seat>`
+  button.
 - **Seats.** Real Claude Code usage for each account you have signed into: usage
-  per window, what is left, and the next reset. Codex and Cursor
-  plans sit beside them.
-- **Comparison.** Which of your seats has the most left.
-- **MCP server.** `tower mcp` answers the same questions over the Model Context
-  Protocol, so any agent (Claude Code, Codex, Cursor and others) can read the
-  same numbers. See [docs/mcp-surface.md](docs/mcp-surface.md).
-- **Extras.** OpenRouter balance, agent lanes (Muse, Devin, the Cursor CLI,
-  Antigravity, and Pi with its spend this month and today as a share of the
-  OpenRouter budget) and live Claude Code sessions, when those tools are present.
-- **CLI.** `tower status`, `tower rotate`, `tower retrust`, `tower panelshot`, `tower selftest`.
+  per window, what is left, the next reset, and whether the seat is burning faster
+  than its window refills. Codex, Cursor and the OpenRouter balance sit beside them.
+- **The week.** Every seat as one lane by when it refills, so clustered refills are
+  visible at a glance.
+- **MCP server.** `tower-rs mcp` answers the same questions over the Model Context
+  Protocol, so any agent can read the same numbers.
+- **CLI.** `tower-rs status`, `refresh`, `rotate`, `retrust`, `mcp`, `ui`.
 
 It reads the same numbers Claude Code's `/usage` screen shows, through an
 **undocumented** endpoint that can change with any Claude Code release.
 
 ## Before you use it
 
-- Tower reads the Claude Code credential from your login Keychain. With
-  **Remember Claude seats** on (the default) it keeps each signed-in seat's
-  access token in its own Keychain item, so it can read that seat's usage after
-  you switch away, until the token expires. It never stores a refresh token and
-  never renews a token; a seat whose token expired reads "needs login" until you
-  sign into it again. Turn the option off, or press **Forget**, to delete those
-  items.
+- Tower reads the Claude Code credential from your login Keychain. It keeps each
+  signed-in seat's token in its own Keychain item, so it can read that seat after
+  you switch away, and it renews a retained seat from its refresh token. It never
+  renews the account you are signed into: that would rotate the token under your
+  live Claude Code session. A seat that cannot renew reads "needs login" until you
+  sign into it again. **Forget** deletes those items.
 - Check that using several subscriptions this way fits your provider's terms.
   Tower does not decide that for you.
 - Nothing leaves your Mac except requests to the providers' own APIs.
@@ -104,113 +115,83 @@ It reads the same numbers Claude Code's `/usage` screen shows, through an
 ## Install
 
 Requirements: macOS 14 or later on Apple silicon. The release zip is an arm64
-build; on an Intel Mac, build from source.
-
-From a release (no build tools needed):
-
-```bash
-gh release download --repo yonatangross/tower --pattern 'Tower.app.zip*'
-shasum -a 256 -c Tower.app.zip.sha256
-ditto -x -k Tower.app.zip ~/Applications
-```
+build; on an Intel Mac, build from source. The commands are in
+[Quick start](#quick-start). Remove Tower with the [uninstall playbook](docs/playbooks/uninstall.md).
 
 ### First launch: "Open Anyway"
 
-Tower is not notarized by Apple (release builds are ad hoc signed), so when the
-zip came through a browser, macOS blocks the first launch with "Apple could not
-verify Tower is free of malware". This happens once per install. Check the
-checksum first (the `shasum` line above prints `OK`), then:
+Tower is not notarized by Apple (release builds are ad hoc signed, and no Developer
+ID identity exists), so when the zip came through a browser, macOS blocks the first
+launch with "Apple could not verify Tower-rs is free of malware". This happens once
+per install. Check the checksum first (the `shasum` line prints `OK`), then:
 
-1. Open Tower once (double-click `~/Applications/Tower.app`) and press **Done**
+1. Open Tower once (double-click `~/Applications/Tower-rs.app`) and press **Done**
    on the warning.
 2. Open **System Settings**, then **Privacy & Security**.
-3. Scroll down to Security. Next to "Tower was blocked to protect your Mac",
+3. Scroll down to Security. Next to "Tower-rs was blocked to protect your Mac",
    press **Open Anyway**.
 4. Press **Open Anyway** again in the dialog and enter your login password if
    macOS asks.
 
-Tower then starts normally and macOS does not ask again for this copy. The
-Terminal alternative is in
+The Terminal alternative is in
 [troubleshooting](docs/playbooks/troubleshooting.md#macos-blocks-the-first-launch).
-To remove Tower, follow [uninstall](docs/playbooks/uninstall.md).
 
 ### Keychain prompts
 
-Tower shows the macOS Keychain dialog only when you press **Re-trust** (beside
-**Forget** in the panel), run `tower retrust`, or an agent calls `tower_retrust`.
-Launches, background refreshes, `tower status` and `tower mcp` never show it. The
-dialog Re-trust opens is macOS's own and may ask for your login keychain password;
-Tower never sees that password. Until you press Re-trust after an update,
-Tower reads only the seat you are signed into; the other remembered seats wait.
+Tower shows the macOS Keychain dialog only when you press **re-trust** in the
+panel, or run `tower-rs retrust`. Launches, background refreshes, `tower-rs status`
+and `tower-rs mcp` never show it. The dialog is macOS's own and may ask for your
+login keychain password; Tower never sees that password. Seat items are readable
+only by the build that wrote them, so a new build, and the Swift app next to the
+Rust one, each need one re-trust.
 
 | Situation | Keychain prompts |
 | --- | --- |
 | Fresh install | 0 |
-| A new release (each release is a new ad hoc signature) | 1, when you press Re-trust |
+| A new release (each release is a new ad hoc signature) | 1, when you press re-trust |
 | Background refresh, CLI, MCP | 0, always |
-
-Start at login, if you installed by unzipping: run `tower login-item on` once.
 
 ## Build from source
 
-Requirements: Xcode 16 or later, or the Command Line Tools with a macOS SDK
-whose SwiftUI macro plugin loads (see the note below).
+Requirements: a Rust toolchain (`rustup`) and the Xcode Command Line Tools.
 
 ```bash
 git clone https://github.com/yonatangross/tower.git
 cd tower
-scripts/build-app.sh          # builds dist/Tower.app
-scripts/install.sh            # copies it to ~/Applications and starts it
-ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
-tower selftest
+rust/scripts/package-release.sh      # builds dist/Tower-rs.app and dist/Tower-rs.app.zip
+cp -R dist/Tower-rs.app ~/Applications/
+mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
+tower-rs status
 ```
 
-For a quick check without the app bundle:
-
-```bash
-swift build && .build/debug/Tower selftest
-```
-
-**Command Line Tools note.** On some CLT releases the newest SDK fails with
-`plugin for module 'SwiftUIMacros' not found`. `build-app.sh` probes the
-installed SDKs and picks one that works. For a bare `swift build`, pin one
-yourself, for example
-`SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift build`.
-`swift test` needs XCTest, which ships with Xcode, not with the CLT.
-
-**Product icons.** The repo ships no third-party logos. To show them in a local
-build, run `scripts/extract-brand-marks.sh` first; it copies the icons from the
-apps installed on your Mac. Without them each row shows a two-letter tile.
+For a quick check without the app bundle: `cd rust && cargo test --workspace`.
+Your own build is a new ad hoc signature, so press **re-trust** once.
 
 ## MCP
 
-`tower mcp` is a stdio MCP server in the same binary. It runs locally on your
+`tower-rs mcp` is a stdio MCP server in the same binary. It runs locally on your
 Mac, started by your agent as a child process; it opens no network port and sends
-nothing to Tower's author or anyone else. Its only network requests are the ones
-the app makes, to the providers' own usage APIs, and only when a tool such as
-`tower_refresh` asks for one. Register it with your agent, for example in a
-project `.mcp.json`:
+nothing to Tower's author or anyone else. Register it with your agent, for example
+in a project `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "tower": { "command": "${HOME}/.local/bin/tower", "args": ["mcp"] }
+    "tower": { "command": "${HOME}/.local/bin/tower-rs", "args": ["mcp"] }
   }
 }
 ```
 
-Check it with `tower mcp --self-test`. Codex and Cursor configs and example
+Check it: `printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | tower-rs mcp`
+must print a list that contains `tower_status`. Codex and Cursor configs and example
 agent prompts are in the [MCP playbook](docs/playbooks/mcp.md).
 
 | Tools | What they answer |
 | --- | --- |
-| `tower_advice`, `tower_room`, `tower_rotate` | advice on the active seat, what is left per seat, a login plan |
+| `tower_advice`, `tower_room` | advice on the active seat, what is left per seat |
 | `tower_status`, `tower_accounts`, `tower_account` | every account, or one, with its usage windows |
 | `tower_resets`, `tower_freshness`, `tower_alerts` | reset times, how fresh each reading is, threshold state |
-| `tower_coverage` | one row per provider seat: live, stale, failed or signed out, and the step that fixes it |
-| `tower_seats`, `tower_lanes`, `tower_sessions` | remembered seats, agent lanes, running Claude Code sessions |
-| `tower_openrouter_history`, `tower_config_get`, `tower_selftest`, `tower_panelshot` | balance trend, settings, checks, a panel image |
-| `tower_refresh`, `tower_retrust`, `tower_forget_seats`, `tower_config_set`, `tower_alert_ack` | writes, each annotated and refused with a named code when a precondition fails |
+| `tower_refresh`, `tower_retrust`, `tower_renew`, `tower_forget_seats`, `tower_alert_ack` | writes, each refused with a named code when a precondition fails |
 
 Example call (`tools/call`, `tower_advice`, no arguments) and its structured
 result, from the invented demo store:
@@ -221,74 +202,84 @@ result, from the invented demo store:
 
 ```json
 {
-  "kind": "activeUnknown",
-  "nickname": "side",
-  "roomPct": 88,
-  "command": "/login",
-  "next": null,
-  "percentUsed": null,
-  "earliestReset": null,
-  "chromeProfile": null
+  "kind": "stay",
+  "command": null,
+  "detail": { "nick": "side", "next": "work", "pct": 12.0 },
+  "generatedAt": 819119071.424494
 }
 ```
 
-The full list, with every field, is [docs/mcp-surface.md](docs/mcp-surface.md).
+The Swift surface, with every field, is [docs/mcp-surface.md](docs/mcp-surface.md).
+The Rust tools are ported from it, but their output shapes are not yet checked
+against the Swift ones by a test, so read a Rust result rather than assuming a field.
 
 ## Tip: signing into another seat
 
 Using another seat means signing Claude Code into that account. Add a passkey to
 each account you use (in the account's security settings) and keep one browser
 profile per account. A login is then `/login`, pick the profile, confirm the
-passkey. `tower rotate` names the seat to sign into next and, when it knows it,
+passkey. `tower-rs rotate` names the seat to sign into next and, when it knows it,
 the browser profile.
 
 ## Configuration
 
 Everything is optional. Tower works with no configuration once you have signed
-into Claude Code at least once.
+into Claude Code at least once. The Rust app reads the same support directory as
+the Swift app, `~/Library/Application Support/Tower`.
 
 | What | How |
 | --- | --- |
-| Accounts to show before first sign-in | `~/Library/Application Support/Tower/known-accounts.json`, a JSON array of emails |
-| Short names | `nicknames.json` in the same directory: `{"work@example.com": "work"}`. Default: first 6 characters of the email |
+| Accounts to show before first sign-in | `known-accounts.json` in that directory, a JSON array of emails |
 | OpenRouter balance | `OPENROUTER_API_KEY` in the environment, or a key command (below) |
-| Decision-model credits (TypeSafe's Jev, Cloudflare's Clef) | entered by hand, neither publishes a balance API: the MCP tool `tower_config_set` with `typesafe.balanceUSD` (Jev) or `cloudflare.clef.balanceUSD` (Clef; the older `typesafe.clef.balanceUSD` still works), `null` to clear |
-| Text size | the panel's **Text size** picker, or `TOWER_TEXT_SIZE=s\|m\|l\|xl` |
-| Start at login | the panel checkbox, or `tower login-item on` |
+| Decision-model credits (TypeSafe's Jev, Cloudflare's Clef) | the **enter** button on the credits row; neither publishes a balance API |
 
-`ai.yonyon.tower` in the commands below is Tower's bundle identifier (the
-publisher is yonyon.ai). `defaults write` uses it to find Tower's settings on your
-Mac. It is not an account, an email or a web address, and nothing is sent to it.
+`ai.yonyon.tower` in the command below is Tower's preferences domain (the
+publisher is yonyon.ai). It is not an account, an email or a web address, and
+nothing is sent to it.
 
 OpenRouter key from a password manager: Tower runs the command you give it on
 every refresh, without a shell, and never stores the key. The command must print
-the key without asking anything: Tower waits for it, so a command that shows a
-dialog or waits for a fingerprint holds up each refresh. This pair keeps the key
-in your macOS Keychain without a dialog, because the item is created by the same
-`security` tool that later reads it:
+the key without asking anything. This pair keeps the key in your macOS Keychain
+without a dialog, because the item is created by the same `security` tool that
+later reads it:
 
 ```bash
 # Once: store the key. With -w last, security asks for the key instead of taking
-# it on the command line, so it never lands in your shell history; -U updates an
-# existing item. The security tool becomes the item's trusted reader.
+# it on the command line, so it never lands in your shell history.
 security add-generic-password -U -a "$USER" -s OpenRouter -w
 # Tell Tower how to read it; this runs on every refresh.
 defaults write ai.yonyon.tower openRouterKeyCommand -array \
   /usr/bin/security find-generic-password -a "$USER" -s OpenRouter -w
-# Optional: a cache file your command writes; Tower deletes it once on a 401.
-defaults write ai.yonyon.tower openRouterKeyCacheFile ~/path/to/cache
 ```
 
-The full manual, including how freshness, retention and signing work, is
-[docs/reference.md](docs/reference.md).
+## Legacy Swift app
+
+The Swift app (`Sources/`, `Package.swift`) is the first Tower. It still has what
+Rust lacks (agent lanes, sessions, notifications, hotkey, start at login, the full
+23 tool MCP surface and `tower panelshot`). Its last release is
+[v0.1.4](https://github.com/yonatangross/tower/releases/tag/v0.1.4).
+
+```bash
+gh release download v0.1.4 --repo yonatangross/tower --pattern 'Tower.app.zip*'
+shasum -a 256 -c Tower.app.zip.sha256 && ditto -x -k Tower.app.zip ~/Applications
+mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
+```
+
+Build it with `scripts/build-app.sh` (Xcode 16 or later, or the Command Line Tools)
+and check it with `swift build && .build/debug/Tower selftest`. Its manual is
+[docs/reference.md](docs/reference.md), and its MCP server is `tower mcp`. The two
+apps can run side by side (`Tower.app` is `ai.yonyon.tower`, `Tower-rs.app` is
+`ai.yonyon.tower.rs`); run only one at a time against the same store while you
+dogfood.
 
 ## Contributing and security
 
 - Start with an issue labelled
   [good first issue](https://github.com/yonatangross/tower/labels/good%20first%20issue).
-- Build and check: `swift build && .build/debug/Tower selftest`. Use the invented
-  demo store (`scripts/demo-store.py`, `TOWER_DEMO=1 TOWER_SUPPORT_DIR=<dir>`),
-  never your real accounts, for tests and screenshots.
+- Build and check the Rust app: `cd rust && cargo test --workspace && cargo clippy --workspace -- -D warnings`.
+  Use the invented demo store (`python3 scripts/demo-store.py <dir> --pi`,
+  `TOWER_DEMO=1 TOWER_SUPPORT_DIR=<dir>`), never your real accounts, for tests and
+  screenshots. `rust/scripts/panel-shot.sh` renders the panel from it.
 - Rules and review: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports:
   [SECURITY.md](SECURITY.md). Agents: [AGENTS.md](AGENTS.md).
 - Platforms beyond Apple silicon: [roadmap #34](https://github.com/yonatangross/tower/issues/34).

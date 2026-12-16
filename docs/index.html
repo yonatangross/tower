@@ -56,37 +56,36 @@
   <p class="note">Demo accounts are invented.</p>
 
   <figure>
-    <img src="images/panel-demo.png" alt="The Tower panel with four invented demo accounts">
+    <img src="images/panel-rust.png" alt="The Tower panel with invented demo accounts: a YES tag, one sentence, the active seat with pace, and the week as one lane per seat">
     <figcaption>The panel, with invented accounts.</figcaption>
   </figure>
 
   <h2>What it does</h2>
   <ul>
     <li><b>Seats.</b> Real Claude Code usage for each account you have signed into: usage per window, what is left, the next reset. Codex and Cursor plans sit beside them.</li>
-    <li><b>Comparison.</b> Which of your seats has the most left.</li>
-    <li><b>MCP server.</b> <code>tower mcp</code> lets Claude Code, Codex, Cursor and other agents read the same numbers.</li>
+    <li><b>Verdict.</b> Stay or switch, in one sentence, and which of your seats has the most left.</li>
+    <li><b>MCP server.</b> <code>tower-rs mcp</code> lets Claude Code, Codex, Cursor and other agents read the same numbers.</li>
   </ul>
 
-  <h2>Every coding agent</h2>
-  <p>Claude Code, Codex, Cursor, Cursor CLI, Devin, Muse, Antigravity and Pi, with the OpenRouter balance and the TypeSafe Jev and Cloudflare Clef balances you enter by hand. Other agents and OpenRouter appear when those tools are installed.</p>
+  <h2>Which tools</h2>
+  <p>Claude Code, Codex and Cursor, with the OpenRouter balance and the TypeSafe Jev and Cloudflare Clef balances you enter by hand. Tower is now written in Rust and is the app we run, but it is not at full parity with the original Swift app: agent lanes (Muse, Devin, Cursor CLI, Antigravity, Pi), notifications and start at login are still Swift only. The <a href="https://github.com/yonatangross/tower#status-rust-is-the-app-we-run-with-gaps">README lists the gaps</a>.</p>
 
   <h2>Ask your agent</h2>
-  <p><code>tower mcp</code> is a stdio MCP server that runs locally on your Mac. It opens no network port and sends nothing to us or anyone else. Reads never show a Keychain dialog. Plain prompts land on a tool:</p>
+  <p><code>tower-rs mcp</code> is a stdio MCP server that runs locally on your Mac. It opens no network port and sends nothing to us or anyone else. Reads never show a Keychain dialog. Plain prompts land on a tool:</p>
   <ul>
     <li>&ldquo;How much is left on each of my accounts?&rdquo; <code>tower_room</code></li>
     <li>&ldquo;What do you advise for my active account?&rdquo; <code>tower_advice</code></li>
     <li>&ldquo;When does my weekly window reset?&rdquo; <code>tower_resets</code></li>
     <li>&ldquo;Is any reading stale? How fresh is each one?&rdquo; <code>tower_freshness</code></li>
-    <li>&ldquo;Give me a rotation plan for the next login.&rdquo; <code>tower_rotate</code></li>
-    <li>&ldquo;Show me the Tower panel.&rdquo; <code>tower_panelshot</code> (an image)</li>
   </ul>
-<pre>claude mcp add --scope user tower -- ~/.local/bin/tower mcp</pre>
+<pre>claude mcp add --scope user tower -- ~/.local/bin/tower-rs mcp</pre>
 
   <h2>Install</h2>
   <p>macOS 14 or later, Apple silicon. Intel Macs build from source.</p>
-<pre>gh release download --repo yonatangross/tower --pattern 'Tower.app.zip*'
-shasum -a 256 -c Tower.app.zip.sha256 &amp;&amp; ditto -x -k Tower.app.zip ~/Applications
-open ~/Applications/Tower.app</pre>
+<pre>gh release download v0.2.0 --repo yonatangross/tower --pattern 'Tower-rs.app.zip*'
+shasum -a 256 -c Tower-rs.app.zip.sha256 &amp;&amp; ditto -x -k Tower-rs.app.zip ~/Applications
+mkdir -p ~/.local/bin &amp;&amp; ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
+open ~/Applications/Tower-rs.app</pre>
   <p><strong>First launch.</strong> Tower is not notarized by Apple, so macOS may block it once with "Apple could not verify Tower is free of malware". Press Done, open System Settings, Privacy &amp; Security, scroll to Security and press <strong>Open Anyway</strong> next to Tower, then Open Anyway again (enter your login password if asked). macOS does not ask again for this copy.</p>
   <p>Then run <code>/login</code> once per Claude Code account. More help: the troubleshooting playbook.</p>
 
@@ -101,7 +100,7 @@ open ~/Applications/Tower.app</pre>
   <footer>Open source, <a href="https://github.com/yonatangross/tower/blob/main/LICENSE">MIT</a>. Tower reads the same numbers Claude Code's <code>/usage</code> screen shows, through an undocumented endpoint that can change with any Claude Code release. Nothing leaves your Mac except requests to the providers' own APIs.</footer>
 </main>
 <script>
-  // Invented demo seats: used % per account, room = 100 - used; the lit cells equal the room printed under each tower. Same values as docs/images/panel-demo.png.
+  // Invented demo seats: used % per account, room = 100 - used; the lit cells equal the room printed under each tower. Decorative: not the values of the panel screenshot.
   var seats=[{n:'side',p:'claude code max',u:12,best:1},{n:'work',p:'claude code max',u:41},{n:'lab',p:'claude code max',u:88},{n:'codex',p:'codex pro',u:35}];
   function col(p){return p<50?'#3ddc68':p<75?'#f5c542':p<85?'#f59a2b':'#ef4b4b'}
   var host=document.getElementById('towers'),rows=14;

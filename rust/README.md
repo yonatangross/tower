@@ -1,16 +1,20 @@
 # Tower, in Rust
 
-The Rust rewrite of Tower. The Swift implementation in `Sources/` remains the shipping
-app until every parity gate here passes; this tree is built so the two can run side by
-side against the same store format.
+The Rust Tower: the app the operator runs every day, and the one the repository front
+page leads with. It is **not** at full parity with the Swift implementation in
+`Sources/`, which stays as the legacy app until the "Not yet" rows below are done. The
+two read the same store format and can be installed side by side (`Tower-rs.app` is
+`ai.yonyon.tower.rs`).
 
 ## Why
 
 The Swift app grew three UI generations (SwiftUI panel, AppKit shell, a WKWebView
 dashboard driven by 913 lines of inline HTML/JS) and the operator experience suffered
 for it. The rewrite is Rust end to end: one domain core, one CLI/MCP surface, and a
-native macOS shell through `objc2`/`objc2-app-kit`. No Swift, no WKWebView, no inline
-JavaScript in the end state.
+native macOS shell through `objc2`/`objc2-app-kit`. No Swift. The panel is the one
+web part: a single self-contained page (`crates/tower-ui/assets/panel.html`, the design
+in `approved-design/mockup-v3-rust.txt`) in a locked-down WKWebView with no
+subresources, fed one JSON feed by the Rust host and talking back in one-word actions.
 
 ## Invariants (the product, not the implementation)
 
@@ -41,38 +45,63 @@ Ported from `Sources/Tower/Core.swift` and pinned by tests:
 ```
 rust/
   crates/
-    tower-core/    domain model: providers, windows, trust, ranking, resting, advice. No IO.
-    tower-store/   support-directory IO: accounts.json, atomic writes, quota mirror.
-    tower-mcp/     stdio MCP server: newline-delimited JSON-RPC, read tools.
-    tower-cli/     the tower-rs binary: status, mcp, selftest.
+    tower-core/       domain model: providers, windows, trust, ranking, pace, advice. No IO.
+    tower-store/      support-directory IO: accounts.json, atomic writes, quota mirror.
+    tower-keychain/   Keychain seat items, login lookup, preferences domain (FFI).
+    tower-providers/  Claude, Codex, Cursor (with PKCE sign-in) and OpenRouter probes.
+    tower-refresh/    the refresh cycle: roster walk, seat renewal, provider folds.
+    tower-mcp/        stdio MCP server: newline-delimited JSON-RPC, tools.
+    tower-ui/         the menu bar app: status item, panel, feed builder.
+    tower-cli/        the tower-rs binary: status, mcp, ui, refresh, retrust, rotate, selftest.
+  scripts/            build-app-rs.sh, package-release.sh, test-package.sh, panel-shot.sh
   tests/
-    fixtures/      invented demo store + sanitized golden MCP outputs from the Swift build.
+    fixtures/         invented demo store + sanitized golden MCP outputs from the Swift build.
 ```
 
 ## State of the port
+
+Checked against `main` at bf40554 (2026-12-16). Re-check before quoting it.
 
 | Piece | State |
 |---|---|
 | Provider semantics (9 providers) | ported, tested |
 | Trust/freshness, effective reset arithmetic | ported, tested |
-| Ranking, partition, resting reasons, reopening | ported, tested |
+| Ranking, partition, resting reasons, reopening, pace-aware ranking | ported, tested |
 | Advice decision tree (stay/switch/unknown/all resting) | ported, tested |
 | Cursor dual pools (Auto unmetered vs Opus metered) | ported, tested |
 | Store load/save, atomic writes, row-by-row decode | ported, tested |
-| MCP read tools: status, accounts, account, room, advice, resets, freshness | working against fixtures |
-| MCP write tools (refresh, retrust, renew, forget, config) | not yet |
-| Provider network probes | not yet |
-| Keychain seat retention | not yet; design pinned (shell out to `/usr/bin/security`) |
-| Pace-aware ranking (`Pace.swift`) | not yet; `no_better` falls back to the percent rule |
-| Menubar app, panel, dashboard UI | not yet; mockup approval gate first |
+| Provider probes: Claude, Codex (live app-server), Cursor, OpenRouter | working |
+| Keychain seat retention and renewal from the refresh token | working |
+| Menu bar app, panel (approved design v3), Cursor connect, manual credit entry | working |
+| `Tower-rs.app` packaging, ad hoc signed, release artifact workflow | working |
+| MCP tools: status, accounts, account, room, advice, resets, freshness, alerts, refresh, retrust, renew, forget_seats, alert_ack (13) | working |
+| MCP tools: config_get, config_set, coverage, lanes, openrouter_history, panelshot, rotate, seats, selftest, sessions (10) | **not yet** (`rotate` is the CLI verb `tower-rs rotate`) |
+| MCP resources `accounts/{id}`, `config`, `surface`; MCP prompts | **not yet** (the server advertises `prompts` but answers "method not found") |
+| Agent lanes (Muse, Devin, Cursor CLI, Antigravity, Pi), live Claude Code sessions | **not yet** (the provider enum exists, no readers) |
+| Threshold notifications, panel hotkey, start at login, self-updater, OpenRouter history | **not yet** |
+| `tower-rs selftest` | stub; the checks run under `cargo test` |
+
+The parity gate is this table: the Swift app is retired when no row reads "not yet",
+or the operator drops a row by name. Until then the README says "Rust is the app we
+run, with gaps" and lists them; it never claims parity.
+
+Known small defects found while preparing the front page, not fixed here: the codex
+provider row can print an empty segment (`1 seat ·  · 65% left`), and a long credit
+age string wraps in the credits column.
 
 ## Verify
 
 ```bash
 cd rust
 cargo build
-cargo test          # 29 tests covering the invariants above
+cargo test --workspace            # 165 tests covering the invariants above
+cargo clippy --workspace -- -D warnings
 ```
+
+Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
+fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-16: 162 pass,
+those 3 fail, nothing else); run the suite unsandboxed.
 
 Run against the invented store:
 
@@ -92,3 +121,28 @@ binary's MCP server. Two caveats:
 - The capture was taken with the machine's real roster visible to the store seed;
   every real email and nickname was rewritten to invented `seatN@example.com` rows
   before committing. Never commit real account data.
+
+## Cutting a release
+
+Release lines: `v0.1.x` is the legacy Swift app (`release-app.yml`), `v0.2.0` and later
+are this app. `release-rust.yml` builds `Tower-rs.app.zip` and its `.sha256` as a
+workflow artifact on every `rust/**` change on `main`; it creates no release and holds
+no secret. A person attaches the artifact to a **draft** release, after the operator's
+yes. The notes live in `docs/releases/v0.2.0.md`.
+
+```bash
+cd rust && cargo test --workspace && cd ..          # green first (unsandboxed)
+RUN="$(gh run list --repo yonatangross/tower --workflow release-rust.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+SHA="$(gh run view "$RUN" --repo yonatangross/tower --json headSha --jq .headSha)"
+OUTDIR="$(mktemp -d)"
+gh run download "$RUN" --repo yonatangross/tower --name "tower-rs-app-$SHA" --dir "$OUTDIR"
+(cd "$OUTDIR" && shasum -a 256 -c Tower-rs.app.zip.sha256)
+gh release create v0.2.0 --repo yonatangross/tower --draft --target "$SHA" \
+  --title "Tower 0.2.0: the Rust app" --notes-file docs/releases/v0.2.0.md \
+  "$OUTDIR/Tower-rs.app.zip" "$OUTDIR/Tower-rs.app.zip.sha256"
+```
+
+Publishing the draft creates the tag. Signing is ad hoc: no Developer ID identity or
+signing secret exists, so the app is not notarized and macOS asks for "Open Anyway".
+Locally, `rust/scripts/package-release.sh` then `rust/scripts/test-package.sh` do the
+same build and check it.

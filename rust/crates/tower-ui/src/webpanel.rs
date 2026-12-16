@@ -185,11 +185,24 @@ pub fn push_feed_json(view: &WKWebView, json: &str) {
 /// preferences. Pure glue; every derivation lives in feed.rs.
 pub fn live_feed(store: &tower_store::Store) -> Feed {
     let now = tower_core::snapshot::apple_now();
+    let active_email = tower_keychain::login_account_name().unwrap_or_default();
+    feed_from_store(store, &active_email, read_credits(now), now)
+}
+
+/// The same feed with the login and the credit entries handed in, so a
+/// caller that must not touch the keychain or the operator's preferences
+/// (the panel screenshot example, tests) builds exactly what the app builds.
+pub fn feed_from_store(
+    store: &tower_store::Store,
+    active_email: &str,
+    credits: Vec<FeedCredit>,
+    now: tower_core::AppleTime,
+) -> Feed {
     let accounts: Vec<tower_core::snapshot::AccountSnapshot> = store
         .load()
         .map(|o| o.accounts.into_values().collect())
         .unwrap_or_default();
-    let active_email = tower_keychain::login_account_name().unwrap_or_default();
+    let active_email = active_email.to_string();
     let all_samples = store.pace_samples();
     let samples: Vec<tower_core::pace::PaceSample> = all_samples
         .get(&active_email)
@@ -222,7 +235,7 @@ pub fn live_feed(store: &tower_store::Store) -> Feed {
         &samples,
         advice.as_ref(),
         cursor_connected,
-        read_credits(now),
+        credits,
         now,
     )
 }
@@ -299,6 +312,34 @@ mod tests {
         let words = credit_age_words("2026-10-31", now);
         assert!(words.contains("stale") || words.contains("old") || words.contains("age unknown")
             || words.contains("today"), "got {}", words);
+    }
+
+    /// The screenshot example and the app share this seam. The committed
+    /// demo fixture was captured long ago, so against the real clock every
+    /// window is stale: the feed must say CAN'T TELL and carry no room
+    /// number, never a zero (the repo rule), while still naming the seat.
+    #[test]
+    fn feed_from_store_reads_the_fixture_and_never_guesses_when_stale() {
+        let dir = tower_store::SupportDir {
+            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/demo-store"),
+            demo: true,
+        };
+        let store = tower_store::Store::new(dir);
+        let now = tower_core::snapshot::apple_now();
+        // The fixture's own verified active seat is the key, so the test
+        // names no account and the diff carries no literal address.
+        let active_email = store
+            .load_active_seat()
+            .expect("the demo store binds an active seat")
+            .email;
+        let feed = feed_from_store(&store, &active_email, Vec::new(), now);
+        assert_eq!(feed.verdict, "canttell");
+        let active = feed.active.expect("the active seat is on the card");
+        assert_eq!(active.nick, "work");
+        assert_eq!(active.room_pct, None, "stale reading is unknown, not zero");
+        assert!(!feed.lanes.is_empty(), "the week still lists the seats");
+        assert!(feed.credits.is_empty());
     }
 
     #[test]

@@ -12,6 +12,9 @@ OUT="${1:-$ROOT/dist}"
 APP_NAME="Tower-rs"
 BIN_NAME="tower-rs"
 BUNDLE_IDENTIFIER="ai.yonyon.tower.rs"
+# The release version shown in Finder. rust/scripts/package-release.sh passes
+# the tag's number; a plain local build stays on the line being prepared.
+VERSION="${TOWER_RS_VERSION:-0.2.0}"
 APP="$OUT/$APP_NAME.app"
 
 BUILD_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null | cut -c1-7 || true)"
@@ -40,7 +43,7 @@ printf '%s\n' \
   "  <key>CFBundleIdentifier</key><string>$BUNDLE_IDENTIFIER</string>" \
   "  <key>CFBundleExecutable</key><string>$BIN_NAME</string>" \
   '  <key>CFBundlePackageType</key><string>APPL</string>' \
-  '  <key>CFBundleShortVersionString</key><string>0.1.0</string>' \
+  "  <key>CFBundleShortVersionString</key><string>$VERSION</string>" \
   "  <key>CFBundleVersion</key><string>$BUILD_SHA</string>" \
   '  <key>LSMinimumSystemVersion</key><string>14.0</string>' \
   '  <key>LSUIElement</key><true/>' \
