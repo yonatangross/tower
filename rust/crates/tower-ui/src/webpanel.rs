@@ -327,7 +327,13 @@ mod tests {
         };
         let store = tower_store::Store::new(dir);
         let now = tower_core::snapshot::apple_now();
-        let feed = feed_from_store(&store, "work@example.com", Vec::new(), now);
+        // The fixture's own verified active seat is the key, so the test
+        // names no account and the diff carries no literal address.
+        let active_email = store
+            .load_active_seat()
+            .expect("the demo store binds an active seat")
+            .email;
+        let feed = feed_from_store(&store, &active_email, Vec::new(), now);
         assert_eq!(feed.verdict, "canttell");
         let active = feed.active.expect("the active seat is on the card");
         assert_eq!(active.nick, "work");
