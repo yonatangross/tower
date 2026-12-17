@@ -249,12 +249,17 @@ impl Store {
         GuiClaim::Held(held)
     }
 
-    /// Seat accounts whose renewal waits for `release_renewals`.
-    pub fn held_renewals(&self) -> Vec<String> {
-        fs::read(self.dir.root.join(RENEWAL_HELD_FILE))
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_default()
+    /// Seat accounts whose renewal waits for `release_renewals`. A file that
+    /// is there but will not read is an error, never an empty hold: callers
+    /// then hold every seat.
+    pub fn held_renewals(&self) -> Result<Vec<String>, String> {
+        let path = self.dir.root.join(RENEWAL_HELD_FILE);
+        let data = match fs::read(&path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(format!("{} did not read: {e}", path.display())),
+        };
+        serde_json::from_slice(&data).map_err(|e| format!("{} did not decode: {e}", path.display()))
     }
 
     /// Add seats to the hold. Kept until released, across restarts.
@@ -262,7 +267,7 @@ impl Store {
         if accounts.is_empty() {
             return Ok(());
         }
-        let mut held = self.held_renewals();
+        let mut held = self.held_renewals().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         for a in accounts {
             if !held.iter().any(|h| h.eq_ignore_ascii_case(a)) {
                 held.push(a.clone());
@@ -276,7 +281,7 @@ impl Store {
     /// The operator's word that the switch is final: this app renews every
     /// seat from now on. Returns how many seats were held.
     pub fn release_renewals(&self) -> IoResult<usize> {
-        let count = self.held_renewals().len();
+        let count = self.held_renewals().map(|h| h.len()).unwrap_or(0);
         match fs::remove_file(self.dir.root.join(RENEWAL_HELD_FILE)) {
             Ok(()) => Ok(count),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
@@ -768,12 +773,15 @@ mod tests {
     fn held_renewals_accumulate_until_released() {
         let tmp = scratch("held");
         let store = Store::new(SupportDir { root: tmp.clone(), demo: true });
-        assert!(store.held_renewals().is_empty());
+        assert!(store.held_renewals().unwrap().is_empty());
         store.hold_renewals(&["a@example.com".into()]).unwrap();
         store.hold_renewals(&["A@example.com".into(), "b@example.com".into()]).unwrap();
-        assert_eq!(store.held_renewals(), vec!["a@example.com", "b@example.com"]);
+        assert_eq!(store.held_renewals().unwrap(), vec!["a@example.com", "b@example.com"]);
         assert_eq!(store.release_renewals().unwrap(), 2);
-        assert!(store.held_renewals().is_empty());
+        assert!(store.held_renewals().unwrap().is_empty());
+        fs::write(tmp.join(RENEWAL_HELD_FILE), b"{not json").unwrap();
+        assert!(store.held_renewals().is_err());
+        assert!(store.hold_renewals(&["c@example.com".into()]).is_err(), "a broken hold is never overwritten");
         assert_eq!(store.release_renewals().unwrap(), 0);
         let _ = fs::remove_dir_all(&tmp);
     }

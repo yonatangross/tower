@@ -178,7 +178,13 @@ fn collect_cycle(
     fetch: &dyn Fn(&roster::RosterCredential) -> roster::FetchResult,
     renew: &dyn Fn(&roster::RosterCredential) -> roster::RenewReply,
 ) -> roster::Observation {
-    roster::collect_holding(credentials, now_unix, fetch, renew, &store.held_renewals())
+    // A hold that cannot be read holds every seat: guessing it empty could
+    // spend a token the Swift app still relies on.
+    let held = store.held_renewals().unwrap_or_else(|e| {
+        eprintln!("tower: renewing nothing this cycle: {e}");
+        credentials.iter().filter_map(|c| c.email_hint.clone()).collect()
+    });
+    roster::collect_holding(credentials, now_unix, fetch, renew, &held)
 }
 
 type SeatWrite<'a> = &'a dyn Fn(&str, &str, &[u8]) -> Option<String>;
@@ -308,17 +314,40 @@ fn record_active_seat(store: &Store, observation: &roster::Observation, now: tow
 /// Seats it copies from the Swift app are held from renewal until
 /// `tower-rs switch-final`, so the Swift app keeps a working token meanwhile.
 pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, String> {
-    retrust_with(store, || tower_keychain::seats::read_seats(true))
+    retrust_with(store, || tower_keychain::seats::read_seats(true), |account| {
+        tower_keychain::seats::remove_seat(
+            &tower_keychain::seats::seat_service(account),
+            account,
+            tower_keychain::seats::OWNERSHIP_MARKER,
+        )
+    })
 }
 
+/// Under the seat lock from the copy to the saved hold, so no poll can see a
+/// copied seat before it is held. A hold that does not save takes the copies
+/// back out: an unheld copy would be renewed and end the Swift app's token.
 fn retrust_with(
     store: &Store,
     read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+    remove: impl Fn(&str) -> Option<String>,
 ) -> Result<tower_keychain::seats::SeatReadout, String> {
+    let _seats = store.lock_seats();
     let readout = read()?;
-    store
-        .hold_renewals(&readout.adopted)
-        .map_err(|e| format!("seats were copied but their renewal hold did not save: {e}"))?;
+    if let Err(e) = store.hold_renewals(&readout.adopted) {
+        let stuck: Vec<String> = readout
+            .adopted
+            .iter()
+            .filter_map(|a| remove(a).map(|why| format!("{a}: {why}")))
+            .collect();
+        return Err(if stuck.is_empty() {
+            format!("the renewal hold did not save ({e}), so the copied seats were removed again")
+        } else {
+            format!(
+                "the renewal hold did not save ({e}) and these copies would not remove: {}; quit Tower before it renews them",
+                stuck.join("; ")
+            )
+        });
+    }
     Ok(readout)
 }
 
@@ -856,6 +885,27 @@ fn blank_snapshot(email: &str) -> AccountSnapshot {
     }
 }
 
+/// A manual renewal is done only when its new pair is in the keychain: the
+/// server has already spent the old refresh token.
+fn saved_renewal(
+    email: &str,
+    item: &[u8],
+    pair: &roster::RenewedPair,
+    write: &dyn Fn(&[u8]) -> Option<String>,
+) -> RenewReport {
+    let failed = match roster::encode_renewed_payload(item, pair) {
+        Some(bytes) => write(&bytes),
+        None => Some("the seat item did not re-encode".to_string()),
+    };
+    match failed {
+        None => RenewReport::Renewed(email.to_string()),
+        Some(e) => RenewReport::Refused(
+            "NotSaved",
+            format!("{email} renewed, but the new token did not save ({e}); sign in to this seat again"),
+        ),
+    }
+}
+
 /// The outcome of one operator-invoked renewal, named for the MCP refusal
 /// table in docs/mcp-surface.md. Success carries the seat email.
 pub enum RenewReport {
@@ -876,8 +926,10 @@ pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
     }
 
     let _seats = store.lock_seats();
-    if store.held_renewals().iter().any(|h| h.eq_ignore_ascii_case(email)) {
-        return RenewReport::Refused("RenewalHeld", roster::HELD_NOTE.to_string());
+    match store.held_renewals() {
+        Ok(held) if !held.iter().any(|h| h.eq_ignore_ascii_case(email)) => {}
+        Ok(_) => return RenewReport::Refused("RenewalHeld", roster::HELD_NOTE.to_string()),
+        Err(e) => return RenewReport::Refused("RenewalHeld", format!("the renewal hold does not read, so nothing renews: {e}")),
     }
 
     // The verified active email comes only from the CLI credential's own
@@ -978,15 +1030,14 @@ pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
                 subscription_type: cred.subscription_type.clone(),
                 rate_limit_tier: cred.rate_limit_tier.clone(),
             };
-            if let Some(bytes) = roster::encode_renewed_payload(&record.data, &pair) {
-                let _ = tower_keychain::seats::write_seat(
+            saved_renewal(email, &record.data, &pair, &|bytes| {
+                tower_keychain::seats::write_seat(
                     &record.service,
                     &record.account,
                     tower_keychain::seats::OWNERSHIP_MARKER,
-                    &bytes,
-                );
-            }
-            RenewReport::Renewed(email.to_string())
+                    bytes,
+                )
+            })
         }
         tower_providers::claude::RenewalOutcome::Rejected(message) => {
             // A refused refresh token is dead: drop it so the poll stops
@@ -1077,8 +1128,21 @@ mod tests {
             unreadable: vec![],
             adopted: vec!["copied@example.com".into()],
         };
-        retrust_with(&store, || Ok(readout)).unwrap();
-        assert_eq!(store.held_renewals(), vec!["copied@example.com"]);
+        retrust_with(&store, || Ok(readout.clone()), |_| panic!("nothing to take back")).unwrap();
+        assert_eq!(store.held_renewals().unwrap(), vec!["copied@example.com"]);
+
+        // A hold that cannot save takes the copies back out.
+        std::fs::write(store.dir.root.join(tower_store::RENEWAL_HELD_FILE), b"{not json").unwrap();
+        let removed = std::cell::RefCell::new(Vec::new());
+        let err = retrust_with(&store, || Ok(readout.clone()), |a| {
+            removed.borrow_mut().push(a.to_string());
+            None
+        })
+        // SeatReadout has no Debug on purpose: it carries tokens.
+        .err()
+        .expect("a hold that did not save fails the re-trust");
+        assert_eq!(*removed.borrow(), vec!["copied@example.com"]);
+        assert!(err.contains("removed again"), "{err}");
         assert_eq!(
             renew_seat_now(&store, "copied@example.com").err_name(),
             Some("RenewalHeld"),
@@ -1126,6 +1190,51 @@ mod tests {
         store.release_renewals().unwrap();
         collect_cycle(&store, &[cli, seat], NOW, &fetch, &renew);
         assert_eq!(renewed.get(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_hold_file_holds_every_seat() {
+        let store = scratch_store("corrupt-hold");
+        std::fs::write(store.dir.root.join(tower_store::RENEWAL_HELD_FILE), b"{not json").unwrap();
+        let seat = roster::RosterCredential {
+            service: tower_keychain::seats::seat_service("seat@example.com"),
+            access_token: "a".into(),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(NOW + 60.0),
+            email_hint: Some("seat@example.com".into()),
+            refresh_token: Some("r".into()),
+            scopes: vec![],
+            is_cli: false,
+        };
+        let cli = roster::RosterCredential {
+            service: "cli".into(),
+            access_token: "c".into(),
+            email_hint: Some("live@example.com".into()),
+            refresh_token: None,
+            expires_at_unix: Some(NOW + 3600.0),
+            is_cli: true,
+            ..seat.clone()
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        let fetch = |c: &roster::RosterCredential| Ok((c.email_hint.clone().unwrap(), usage.clone()));
+        let renewed = std::cell::Cell::new(0);
+        let renew = |_: &roster::RosterCredential| {
+            renewed.set(renewed.get() + 1);
+            roster::RenewReply::Unavailable("offline".into())
+        };
+        collect_cycle(&store, &[cli, seat], NOW, &fetch, &renew);
+        assert_eq!(renewed.get(), 0, "a hold nobody can read is a hold on everything");
+        assert!(matches!(renew_seat_now(&store, "seat@example.com"), RenewReport::Refused("RenewalHeld", _)));
+    }
+
+    #[test]
+    fn a_manual_renewal_is_done_only_when_it_saved() {
+        let pair = observation("live@example.com", Some("seat@example.com")).renewed.remove(0);
+        let item = seat_payload("seat@example.com");
+        assert!(matches!(saved_renewal("seat@example.com", &item, &pair, &|_| None), RenewReport::Renewed(_)));
+        let failed = saved_renewal("seat@example.com", &item, &pair, &|_| Some("write failed (-25293)".into()));
+        assert!(matches!(failed, RenewReport::Refused("NotSaved", ref why) if why.contains("-25293")));
     }
 
     impl RenewReport {

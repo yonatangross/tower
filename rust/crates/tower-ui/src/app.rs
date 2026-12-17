@@ -247,7 +247,34 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
 
 /// Entry point. Boots the application, installs the status item, starts the
 /// store-watch timer and the background refresh loop, then runs forever.
+/// The Swift app's bundle ids: the private build's and the public one's.
+const SWIFT_BUNDLE_IDS: [&str; 2] = ["ai.yonatan-hq.claude-limits", "ai.yonyon.tower"];
+
+/// Which Swift Tower runs now, by bundle id. The Swift build installed here
+/// also flocks `.gui-instance.lock`, which `claim_gui` takes; an older Swift
+/// build checks only bundle ids and pids, and this is the matching check.
+fn swift_tower_running(live_pids: impl Fn(&str) -> Vec<i32>) -> Option<&'static str> {
+    SWIFT_BUNDLE_IDS.into_iter().find(|id| !live_pids(id).is_empty())
+}
+
+fn live_pids(bundle_id: &str) -> Vec<i32> {
+    let apps = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        &NSString::from_str(bundle_id),
+    );
+    apps.iter()
+        .filter(|app| !app.isTerminated())
+        .map(|app| app.processIdentifier())
+        .filter(|pid| *pid != std::process::id() as i32)
+        .collect()
+}
+
 pub fn run(store: Store) -> Result<(), String> {
+    // A demo store shares no seat and no file with the real app, so the demo
+    // panel may run beside it.
+    if let Some(id) = swift_tower_running(live_pids).filter(|_| !store.dir.demo) {
+        eprintln!("the Swift Tower ({id}) is running; tower-rs is already running in its place");
+        return Ok(());
+    }
     // Two menu bar apps would poll and renew twice. Being the second one is a
     // clean end, not a failure: launchd restarts a login item only on failure.
     let _instance = match store.claim_gui() {
@@ -341,4 +368,19 @@ pub fn run(store: Store) -> Result<(), String> {
     let _ = mpsc::channel::<()>();
     app.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_swift_build_keeps_the_rust_app_from_starting() {
+        assert_eq!(swift_tower_running(|_| vec![]), None);
+        assert_eq!(swift_tower_running(|id| if id == "ai.yonyon.tower" { vec![42] } else { vec![] }), Some("ai.yonyon.tower"));
+        assert_eq!(
+            swift_tower_running(|id| if id == "ai.yonatan-hq.claude-limits" { vec![7] } else { vec![] }),
+            Some("ai.yonatan-hq.claude-limits")
+        );
+    }
 }

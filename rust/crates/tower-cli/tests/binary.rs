@@ -94,6 +94,9 @@ fn the_menu_bar_app_does_not_start_beside_another_rust_one() {
     refuses_while_held(".gui-instance-rs.lock");
 }
 
+/// The Swift build installed here takes this flock before it starts (its
+/// `SingleInstance.acquire`); the older public Swift build is checked by
+/// bundle id in the app instead.
 #[test]
 fn the_menu_bar_app_does_not_start_beside_the_swift_one() {
     refuses_while_held(".gui-instance.lock");

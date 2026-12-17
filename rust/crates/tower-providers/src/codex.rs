@@ -156,8 +156,10 @@ pub fn parse(line: &[u8], now: AppleTime) -> Option<Reading> {
             .filter(|w| w.used_percent.unwrap_or(0.0) >= 100.0)
             .filter_map(|w| w.reset_date())
             .reduce(f64::max);
+        // The windows of this answer travel with the refusal: the fold pins
+        // the ones it carries and leaves the others unknown.
         return Some(Reading {
-            limits: None,
+            limits: Some(limits.clone()),
             exhaustion: Some(Exhaustion {
                 resets_at: full.or(limits.primary.as_ref().and_then(|p| p.reset_date())),
                 message: format!("Codex {}", reached.replace('_', " ")),
@@ -429,8 +431,8 @@ mod tests {
     fn named_refusal_becomes_exhaustion() {
         let line = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":100.0,"resetsAt":1785000000.0},"rateLimitReachedType":"weekly_limit"}}}"#;
         let reading = parse(line.as_bytes(), NOW).expect("parses");
-        let exhaustion = reading.exhaustion.expect("exhaustion, not limits");
-        assert!(reading.limits.is_none());
+        let exhaustion = reading.exhaustion.expect("exhaustion");
+        assert!(reading.limits.is_some(), "this answer's windows travel with the refusal");
         assert_eq!(exhaustion.message, "Codex weekly limit");
         assert!(exhaustion.resets_at.is_some());
     }
