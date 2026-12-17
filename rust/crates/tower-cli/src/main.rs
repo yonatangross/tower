@@ -120,17 +120,32 @@ fn main() {
                 eprintln!("Re-trust failed: keychain access requires a signed build");
                 exit(1);
             }
-            match tower_keychain::seats::read_seats(true) {
+            let store = Store::live(dir);
+            match tower_refresh::retrust(&store) {
                 Ok(readout) => {
                     println!(
-                        "Re-trust: {} remembered seats readable, {} still unreadable. macOS asks Always Allow once per seat.",
+                        "Re-trust: {} remembered seats readable, {} still unreadable, {} copied from the Swift app.",
                         readout.records.len(),
-                        readout.unreadable.len()
+                        readout.unreadable.len(),
+                        readout.adopted.len()
                     );
                     exit(0);
                 }
                 Err(e) => {
                     eprintln!("Re-trust failed: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "switch-final" => {
+            // The operator's word that the Swift app is not coming back: its
+            // copied seats may now be renewed here, which ends them there.
+            let store = Store::live(dir);
+            match store.release_renewals() {
+                Ok(0) => println!("switch-final: no seat was held"),
+                Ok(n) => println!("switch-final: this app now renews {n} seat(s) copied from the Swift app; the Swift app would need a sign-in for each"),
+                Err(e) => {
+                    eprintln!("switch-final: {e}");
                     exit(1);
                 }
             }
@@ -164,7 +179,7 @@ fn main() {
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, login-item, selftest, ui");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, switch-final, login-item, selftest, ui");
             exit(2);
         }
     }

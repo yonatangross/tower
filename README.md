@@ -25,7 +25,8 @@ original Swift app, so the Swift app stays available as the
   for Muse, the Cursor CLI and Pi, and no live Claude Code sessions list.
 - **App behavior:** no threshold notifications, hotkey or self-updater, no
   OpenRouter balance history, and a seat you sign into for the first time is not
-  remembered (the ones the Swift app remembers are copied once, on Re-trust).
+  remembered (the ones the Swift app remembers are copied once, on Re-trust, and
+  renewed only after `tower-rs switch-final`).
 
 The full list, checked against `main`, is in [rust/README.md](rust/README.md).
 The invariants (unknown is never zero, a reading is live for 15 minutes, 95

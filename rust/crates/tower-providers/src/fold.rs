@@ -134,12 +134,20 @@ pub fn apply_codex_reading(snap: &mut AccountSnapshot, reading: &crate::codex::R
         snap.captured_at = Some(reading.captured_at.max(now));
         snap.last_error = None;
     } else if let Some(exhaustion) = &reading.exhaustion {
-        // A named refusal is the plan saying spent: both windows pin at 100 so
-        // the seat rests until the refusal's own reopen instant.
-        snap.five_hour_pct = Some(100.0);
-        snap.weekly_pct = Some(100.0);
-        snap.five_hour_resets_at = exhaustion.resets_at;
-        snap.weekly_resets_at = exhaustion.resets_at;
+        // A named refusal is the plan saying spent: every window this row has
+        // a reading for pins at 100, so the seat rests until the refusal's own
+        // reopen instant. A window it never read stays unknown, never 100.
+        if snap.five_hour_pct.is_some() {
+            snap.five_hour_pct = Some(100.0);
+            snap.five_hour_resets_at = exhaustion.resets_at;
+        }
+        if snap.weekly_pct.is_some() {
+            snap.weekly_pct = Some(100.0);
+            snap.weekly_resets_at = exhaustion.resets_at;
+        }
+        // A spent plan says nothing about prepaid credit, and credit beside a
+        // spent window reads as still usable.
+        snap.credit_balance = None;
         snap.captured_at = Some(reading.captured_at.max(now));
         snap.last_error = Some(exhaustion.message.clone());
     }
@@ -310,20 +318,42 @@ mod tests {
         assert_eq!(s.plan, "pro");
     }
 
-    #[test]
-    fn codex_exhaustion_pins_both_windows_at_hundred() {
-        let reading = crate::codex::Reading {
+    fn exhausted(message: &str) -> crate::codex::Reading {
+        crate::codex::Reading {
             limits: None,
             exhaustion: Some(crate::codex::Exhaustion {
                 resets_at: Some(NOW + 3600.0),
-                message: "Codex weekly limit".into(),
+                message: message.into(),
             }),
             captured_at: NOW,
-        };
-        let mut s = snap();
-        apply_codex_reading(&mut s, &reading, NOW);
-        assert_eq!(s.five_hour_pct, Some(100.0));
-        assert_eq!(s.weekly_pct, Some(100.0));
-        assert_eq!(s.last_error.as_deref(), Some("Codex weekly limit"));
+        }
     }
+
+    #[test]
+    fn codex_exhaustion_pins_the_windows_it_has_read_at_hundred() {
+        let mut s = snap();
+        s.five_hour_pct = Some(40.0);
+        s.weekly_pct = Some(88.0);
+        s.credit_balance = Some("12.50".into());
+        apply_codex_reading(&mut s, &exhausted("Codex weekly limit"), NOW);
+        assert_eq!((s.five_hour_pct, s.weekly_pct), (Some(100.0), Some(100.0)));
+        assert_eq!(s.weekly_resets_at, Some(NOW + 3600.0));
+        assert_eq!(s.last_error.as_deref(), Some("Codex weekly limit"));
+        assert_eq!(s.credit_balance, None, "credit beside a spent plan reads as usable");
+    }
+
+    #[test]
+    fn codex_exhaustion_never_invents_a_window_it_never_read() {
+        let mut s = snap();
+        s.weekly_pct = Some(88.0);
+        apply_codex_reading(&mut s, &exhausted("Codex weekly limit"), NOW);
+        assert_eq!(s.weekly_pct, Some(100.0));
+        assert_eq!((s.five_hour_pct, s.five_hour_resets_at), (None, None), "unknown, never a number");
+
+        let mut fresh = snap();
+        apply_codex_reading(&mut fresh, &exhausted("usage limit reached"), NOW);
+        assert_eq!((fresh.five_hour_pct, fresh.weekly_pct), (None, None));
+        assert_eq!(fresh.last_error.as_deref(), Some("usage limit reached"));
+    }
+
 }

@@ -164,22 +164,59 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         }
     };
 
-    let observation = roster::collect(&credentials, now_unix, &fetch, &renew);
+    let observation = collect_cycle(store, &credentials, now_unix, &fetch, &renew);
+    finish_cycle(store, &observation, &seat_items, &unreadable_seats, now_apple, &|svc, acct, bytes| {
+        tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, bytes)
+    })
+}
+
+/// The roster walk under this store's renewal hold.
+fn collect_cycle(
+    store: &Store,
+    credentials: &[roster::RosterCredential],
+    now_unix: f64,
+    fetch: &dyn Fn(&roster::RosterCredential) -> roster::FetchResult,
+    renew: &dyn Fn(&roster::RosterCredential) -> roster::RenewReply,
+) -> roster::Observation {
+    roster::collect_holding(credentials, now_unix, fetch, renew, &store.held_renewals())
+}
+
+type SeatWrite<'a> = &'a dyn Fn(&str, &str, &[u8]) -> Option<String>;
+
+/// Everything after the network: keychain writes, the fold, the active seat
+/// record and the save. Kept apart so a test can drive it with a fake keychain.
+fn finish_cycle(
+    store: &Store,
+    observation: &roster::Observation,
+    seat_items: &[(String, String, Vec<u8>)],
+    unreadable_seats: &[(String, String, i32)],
+    now_apple: tower_core::AppleTime,
+    write: SeatWrite<'_>,
+) -> RefreshReport {
 
     // Persist before folding: a renewed pair lives in its keychain item, a
     // refused refresh token is dropped. A seat whose item no longer decodes
     // is left alone rather than rewritten wrong.
+    // The server already spent the old refresh token, so a renewed pair that
+    // did not save is a lost seat: the row says so instead of the next cycle
+    // failing on a dead token with no reason given.
+    let mut lost: Vec<(String, String)> = Vec::new();
     for pair in &observation.renewed {
         if let Some((svc, acct, data)) = seat_items.iter().find(|(s, _, _)| *s == pair.service) {
-            if let Some(bytes) = roster::encode_renewed_payload(data, pair) {
-                let _ = tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, &bytes);
+            let failed = match roster::encode_renewed_payload(data, pair) {
+                Some(bytes) => write(svc, acct, &bytes),
+                None => Some("the seat item did not re-encode".to_string()),
+            };
+            if let Some(e) = failed {
+                lost.push((acct.clone(), e));
             }
         }
     }
     for cred in &observation.rejected {
         if let Some((svc, acct, data)) = seat_items.iter().find(|(s, _, _)| *s == cred.service) {
             if let Some(bytes) = roster::encode_dropped_refresh(data) {
-                let _ = tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, &bytes);
+                // Best effort: a dead token left in place is refused again next cycle.
+                let _ = write(svc, acct, &bytes);
             }
         }
     }
@@ -194,12 +231,12 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
             )
         }
     };
-    roster::apply(&observation, &mut accounts, now_apple);
+    roster::apply(observation, &mut accounts, now_apple);
     // An item Tower can list but not read is not a bare needs login: the row
     // names the keychain item and the status so the operator knows the seat
     // exists and a fresh sign-in re-creates it. A success for the same email
     // this cycle wins.
-    for (service, account, status) in &unreadable_seats {
+    for (service, account, status) in unreadable_seats {
         if observation.successes.iter().any(|sc| sc.email.eq_ignore_ascii_case(account)) {
             continue;
         }
@@ -212,8 +249,18 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         ));
         accounts.insert(account.clone(), snap);
     }
+    for (account, e) in &lost {
+        let mut snap = accounts
+            .get(account)
+            .cloned()
+            .unwrap_or_else(|| crate::blank_snapshot_pub(account));
+        snap.last_error = Some(format!(
+            "needs login: renewed, but the new token did not save ({e}); sign in to this seat again"
+        ));
+        accounts.insert(account.clone(), snap);
+    }
     let captured = observation.verified_active_email.clone();
-    record_active_seat(store, &observation, now_apple);
+    record_active_seat(store, observation, now_apple);
     match store.save(&accounts) {
         Ok(()) => {
             let mut lines = Vec::new();
@@ -255,6 +302,24 @@ fn record_active_seat(store: &Store, observation: &roster::Observation, now: tow
     if let Err(e) = store.save_active_seat(&seat) {
         eprintln!("tower: the active seat record did not write: {e}");
     }
+}
+
+/// The operator's re-trust: the one keychain read that may show the dialog.
+/// Seats it copies from the Swift app are held from renewal until
+/// `tower-rs switch-final`, so the Swift app keeps a working token meanwhile.
+pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, String> {
+    retrust_with(store, || tower_keychain::seats::read_seats(true))
+}
+
+fn retrust_with(
+    store: &Store,
+    read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+) -> Result<tower_keychain::seats::SeatReadout, String> {
+    let readout = read()?;
+    store
+        .hold_renewals(&readout.adopted)
+        .map_err(|e| format!("seats were copied but their renewal hold did not save: {e}"))?;
+    Ok(readout)
 }
 
 /// One whole cycle, the one the app's poll runs: every provider the store
@@ -811,6 +876,9 @@ pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
     }
 
     let _seats = store.lock_seats();
+    if store.held_renewals().iter().any(|h| h.eq_ignore_ascii_case(email)) {
+        return RenewReport::Refused("RenewalHeld", roster::HELD_NOTE.to_string());
+    }
 
     // The verified active email comes only from the CLI credential's own
     // identity fetch. Anything less is a guess, and a guess here renews a
@@ -944,6 +1012,160 @@ pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
 mod tests {
     use super::*;
     use tower_providers::claude::{UsageResponse, UsageWindow};
+
+    fn scratch_store(name: &str) -> Store {
+        let root = std::env::temp_dir().join(format!("tower-refresh-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Store::new(tower_store::SupportDir { root, demo: true })
+    }
+
+    fn seat_payload(email: &str) -> Vec<u8> {
+        let mut dict = plist::Dictionary::new();
+        dict.insert("email".into(), email.into());
+        dict.insert("accessToken".into(), "old-access".into());
+        dict.insert("refreshToken".into(), "old-refresh".into());
+        dict.insert("subscriptionType".into(), "max".into());
+        let mut out = Vec::new();
+        plist::Value::Dictionary(dict).to_writer_binary(&mut out).unwrap();
+        out
+    }
+
+    fn observation(cli: &str, renewed_seat: Option<&str>) -> roster::Observation {
+        let cred = |email: &str, is_cli: bool| roster::RosterCredential {
+            service: format!("svc-{email}"),
+            access_token: format!("token-{email}"),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(f64::MAX),
+            email_hint: Some(email.into()),
+            refresh_token: None,
+            scopes: vec![],
+            is_cli,
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        roster::Observation {
+            successes: vec![roster::Success { credential: cred(cli, true), email: cli.into(), usage }],
+            failures: vec![],
+            expired: vec![],
+            active_email: Some(cli.into()),
+            verified_active_email: Some(cli.into()),
+            renewal_failures: vec![],
+            renewed: renewed_seat
+                .map(|e| roster::RenewedPair {
+                    service: format!("svc-{e}"),
+                    email_hint: Some(e.into()),
+                    previous_access_token: "old-access".into(),
+                    new_access_token: "new-access".into(),
+                    new_refresh_token: "new-refresh".into(),
+                    new_scopes: vec![],
+                    expires_at_unix: NOW + 28_800.0,
+                    subscription_type: "max".into(),
+                    rate_limit_tier: None,
+                })
+                .into_iter()
+                .collect(),
+            rejected: vec![],
+        }
+    }
+
+    #[test]
+    fn seats_copied_on_retrust_are_held_from_renewal() {
+        let store = scratch_store("retrust");
+        let readout = tower_keychain::seats::SeatReadout {
+            records: vec![],
+            unreadable: vec![],
+            adopted: vec!["copied@example.com".into()],
+        };
+        retrust_with(&store, || Ok(readout)).unwrap();
+        assert_eq!(store.held_renewals(), vec!["copied@example.com"]);
+        assert_eq!(
+            renew_seat_now(&store, "copied@example.com").err_name(),
+            Some("RenewalHeld"),
+            "the MCP renew tool respects the hold too"
+        );
+    }
+
+    #[test]
+    fn the_poll_honors_the_hold_file() {
+        let store = scratch_store("poll-hold");
+        store.hold_renewals(&["seat@example.com".into()]).unwrap();
+        let seat = roster::RosterCredential {
+            // Only an item Tower owns is ever renewed.
+            service: tower_keychain::seats::seat_service("seat@example.com"),
+            access_token: "a".into(),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(NOW + 60.0),
+            email_hint: Some("seat@example.com".into()),
+            refresh_token: Some("r".into()),
+            scopes: vec![],
+            is_cli: false,
+        };
+        // The CLI login verified first, or renewal fails closed for its own reason.
+        let cli = roster::RosterCredential {
+            service: "cli".into(),
+            access_token: "c".into(),
+            email_hint: Some("live@example.com".into()),
+            refresh_token: None,
+            expires_at_unix: Some(NOW + 3600.0),
+            is_cli: true,
+            ..seat.clone()
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        let fetch = |c: &roster::RosterCredential| Ok((c.email_hint.clone().unwrap(), usage.clone()));
+        let renewed = std::cell::Cell::new(0);
+        let renew = |_: &roster::RosterCredential| {
+            renewed.set(renewed.get() + 1);
+            roster::RenewReply::Unavailable("offline".into())
+        };
+        let obs = collect_cycle(&store, &[cli.clone(), seat.clone()], NOW, &fetch, &renew);
+        assert_eq!(renewed.get(), 0, "the poll spent a held refresh token");
+        assert!(obs.renewal_failures[0].1.contains("switch-final"));
+        // The control: released, the same seat is due and renews.
+        store.release_renewals().unwrap();
+        collect_cycle(&store, &[cli, seat], NOW, &fetch, &renew);
+        assert_eq!(renewed.get(), 1);
+    }
+
+    impl RenewReport {
+        fn err_name(&self) -> Option<&'static str> {
+            match self {
+                RenewReport::Refused(name, _) => Some(name),
+                RenewReport::Renewed(_) => None,
+            }
+        }
+    }
+
+    #[test]
+    fn a_cycle_records_the_login_its_own_profile_fetch_proved() {
+        let store = scratch_store("active");
+        let obs = observation("live@example.com", None);
+        let report = finish_cycle(&store, &obs, &[], &[], 100.0, &|_, _, _| None);
+        assert_eq!(report.captured.as_deref(), Some("live@example.com"));
+        let seat = store.load_active_seat().expect("the active seat was recorded");
+        assert_eq!(seat.email, "live@example.com");
+        assert_eq!(seat.token_digest, tower_keychain::sha256_hex("token-live@example.com"));
+        assert_eq!(seat.schema, 2);
+    }
+
+    #[test]
+    fn a_renewed_token_that_did_not_save_is_loud_on_its_row() {
+        let store = scratch_store("lost");
+        let items = vec![("svc-seat@example.com".to_string(), "seat@example.com".to_string(), seat_payload("seat@example.com"))];
+        let writes = std::cell::Cell::new(0);
+        let obs = observation("live@example.com", Some("seat@example.com"));
+        finish_cycle(&store, &obs, &items, &[], 100.0, &|svc, acct, _| {
+            writes.set(writes.get() + 1);
+            assert_eq!((svc, acct), ("svc-seat@example.com", "seat@example.com"));
+            Some("write failed (-25293)".into())
+        });
+        assert_eq!(writes.get(), 1);
+        let rows = store.load().unwrap().accounts;
+        let why = rows["seat@example.com"].last_error.clone().unwrap();
+        assert!(why.contains("did not save") && why.contains("-25293"), "{why}");
+        assert!(rows["live@example.com"].last_error.is_none());
+    }
 
     const NOW: f64 = 1_785_000_000.0;
 

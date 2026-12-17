@@ -30,6 +30,13 @@ pub const ACCOUNTS_LOCK_FILE: &str = ".accounts.lock";
 pub const SEATS_LOCK_FILE: &str = ".seat-keychain.lock";
 /// Held for the life of the menu bar app.
 pub const GUI_LOCK_FILE: &str = ".gui-instance-rs.lock";
+/// The Swift app's own instance lock. Holding it too makes the two apps
+/// exclude each other: both would poll and renew the same seats.
+pub const SWIFT_GUI_LOCK_FILE: &str = ".gui-instance.lock";
+/// Seats copied from the Swift app whose refresh token this app must not
+/// spend yet: the Swift app still holds the same one, and a renewal here
+/// would sign it out there.
+pub const RENEWAL_HELD_FILE: &str = "renewal-held.json";
 
 /// The active login's email as last proven by a profile fetch, with when.
 /// `~/.claude.json`'s oauthAccount is only a hint: every session rewrites it, so
@@ -187,9 +194,12 @@ pub struct Store {
 pub struct StoreLock(#[allow(dead_code)] fs::File);
 
 pub enum GuiClaim {
-    Held(StoreLock),
+    Held(Vec<StoreLock>),
+    /// Another menu bar Tower, Rust or Swift, holds its lock.
     Busy,
-    Unchecked,
+    /// No lock could be taken. Running anyway could put two apps on the same
+    /// seats, so the caller does not start.
+    Failed(String),
 }
 
 impl Store {
@@ -223,14 +233,54 @@ impl Store {
         Some(StoreLock(file))
     }
 
-    /// Claim the one menu bar instance. `Busy` means another one is running;
-    /// `Unchecked` means the sidecar would not open, and the app still runs.
+    /// Claim the one menu bar instance: this app's lock and the Swift app's.
     pub fn claim_gui(&self) -> GuiClaim {
-        let Some(file) = self.sidecar(GUI_LOCK_FILE) else { return GuiClaim::Unchecked };
-        match file.try_lock() {
-            Ok(()) => GuiClaim::Held(StoreLock(file)),
-            Err(fs::TryLockError::WouldBlock) => GuiClaim::Busy,
-            Err(fs::TryLockError::Error(_)) => GuiClaim::Unchecked,
+        let mut held = Vec::new();
+        for name in [GUI_LOCK_FILE, SWIFT_GUI_LOCK_FILE] {
+            let Some(file) = self.sidecar(name) else {
+                return GuiClaim::Failed(format!("{name} would not open in {}", self.dir.root.display()));
+            };
+            match file.try_lock() {
+                Ok(()) => held.push(StoreLock(file)),
+                Err(fs::TryLockError::WouldBlock) => return GuiClaim::Busy,
+                Err(fs::TryLockError::Error(e)) => return GuiClaim::Failed(format!("{name}: {e}")),
+            }
+        }
+        GuiClaim::Held(held)
+    }
+
+    /// Seat accounts whose renewal waits for `release_renewals`.
+    pub fn held_renewals(&self) -> Vec<String> {
+        fs::read(self.dir.root.join(RENEWAL_HELD_FILE))
+            .ok()
+            .and_then(|d| serde_json::from_slice(&d).ok())
+            .unwrap_or_default()
+    }
+
+    /// Add seats to the hold. Kept until released, across restarts.
+    pub fn hold_renewals(&self, accounts: &[String]) -> IoResult<()> {
+        if accounts.is_empty() {
+            return Ok(());
+        }
+        let mut held = self.held_renewals();
+        for a in accounts {
+            if !held.iter().any(|h| h.eq_ignore_ascii_case(a)) {
+                held.push(a.clone());
+            }
+        }
+        let data = serde_json::to_vec(&held)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        atomic_write(&self.dir.root.join(RENEWAL_HELD_FILE), &data)
+    }
+
+    /// The operator's word that the switch is final: this app renews every
+    /// seat from now on. Returns how many seats were held.
+    pub fn release_renewals(&self) -> IoResult<usize> {
+        let count = self.held_renewals().len();
+        match fs::remove_file(self.dir.root.join(RENEWAL_HELD_FILE)) {
+            Ok(()) => Ok(count),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
         }
     }
 
@@ -700,7 +750,31 @@ mod tests {
         assert!(matches!(first, GuiClaim::Held(_)));
         assert!(matches!(store.claim_gui(), GuiClaim::Busy));
         drop(first);
+        let swift = fs::File::create(tmp.join(SWIFT_GUI_LOCK_FILE)).unwrap();
+        swift.lock().unwrap();
+        assert!(matches!(store.claim_gui(), GuiClaim::Busy), "the Swift app counts as another one");
+        drop(swift);
         assert!(matches!(store.claim_gui(), GuiClaim::Held(_)));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn no_lock_means_no_start() {
+        let store = Store::new(SupportDir { root: "/nonexistent/tower".into(), demo: true });
+        assert!(matches!(store.claim_gui(), GuiClaim::Failed(_)));
+    }
+
+    #[test]
+    fn held_renewals_accumulate_until_released() {
+        let tmp = scratch("held");
+        let store = Store::new(SupportDir { root: tmp.clone(), demo: true });
+        assert!(store.held_renewals().is_empty());
+        store.hold_renewals(&["a@example.com".into()]).unwrap();
+        store.hold_renewals(&["A@example.com".into(), "b@example.com".into()]).unwrap();
+        assert_eq!(store.held_renewals(), vec!["a@example.com", "b@example.com"]);
+        assert_eq!(store.release_renewals().unwrap(), 2);
+        assert!(store.held_renewals().is_empty());
+        assert_eq!(store.release_renewals().unwrap(), 0);
         let _ = fs::remove_dir_all(&tmp);
     }
 

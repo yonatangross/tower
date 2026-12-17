@@ -238,6 +238,8 @@ pub struct UnreadableSeat {
 pub struct SeatReadout {
     pub records: Vec<SeatRecord>,
     pub unreadable: Vec<UnreadableSeat>,
+    /// Seats copied from the Swift app's bundle during this read.
+    pub adopted: Vec<String>,
 }
 
 // MARK: Launch cache backoff
@@ -314,7 +316,7 @@ mod backoff_tests {
         assert!(is_signer_refusal(&Err("list failed (-25308)".to_string())));
         assert!(is_signer_refusal(&Err("list failed (-25293)".to_string())));
         assert!(!is_signer_refusal(&Err("list failed (-50)".to_string())));
-        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![] })));
+        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![] })));
     }
 }
 
@@ -333,7 +335,7 @@ fn scan_seats(interaction: bool) -> Result<SeatReadout, String> {
         // a background scan must never raise the dialog, and the operator's
         // re-trust must be able to even if a scan ran earlier in this process.
         SecKeychainSetUserInteractionAllowed(if interaction { 1 } else { 0 });
-        let mut readout = SeatReadout { records: vec![], unreadable: vec![] };
+        let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![] };
         for row in list_by_label(OWNERSHIP_MARKER)? {
             match read_one(&row.service, &row.account, &row.label) {
                 Ok(Some(data)) => readout.records.push(SeatRecord {
@@ -350,35 +352,53 @@ fn scan_seats(interaction: bool) -> Result<SeatReadout, String> {
                 }),
             }
         }
-        if interaction {
-            adopt_bundled_seats(&mut readout);
-        }
-        Ok(readout)
+        Ok(finish_scan(readout, interaction, read_bundles, |seat| {
+            write_seat(&seat.service, &seat.account, &seat.label, &seat.data)
+        }))
     }
 }
 
-/// Copy the seats the Swift app remembers into this build's own items. Only
-/// the operator's re-trust gets here, and the bundle itself is never written
-/// or deleted: its access list must keep naming the Swift app alone, or that
-/// app ignores its own bundle and a switch back has no seats.
-///
-/// A copied seat shares its refresh token with the Swift app until the first
-/// renewal, so the Swift app must not be running when this is used; the switch
-/// script stops it first. After a copy this build reads only its own items:
-/// their tokens are the newer ones.
-unsafe fn adopt_bundled_seats(readout: &mut SeatReadout) {
-    let Ok(rows) = list_by_label(BUNDLE_LABEL) else { return };
-    for row in rows.iter().filter(|r| r.service == BUNDLE_SERVICE) {
-        // A refused bundle is not a seat: its account is a signer tag, and
-        // reporting it would invent a roster row named after the tag.
-        let Ok(Some(data)) = read_one(&row.service, &row.account, &row.label) else { continue };
-        for seat in missing_seats(&data, readout) {
-            match write_seat(&seat.service, &seat.account, &seat.label, &seat.data) {
-                None => readout.records.push(seat),
+/// The last step of every scan: only the operator's re-trust copies the
+/// Swift app's seats, a background scan never reads its bundle.
+fn finish_scan(
+    mut readout: SeatReadout,
+    interaction: bool,
+    bundles: impl FnOnce() -> Vec<Vec<u8>>,
+    mut write: impl FnMut(&SeatRecord) -> Option<String>,
+) -> SeatReadout {
+    if !interaction {
+        return readout;
+    }
+    for bundle in bundles() {
+        for seat in missing_seats(&bundle, &readout) {
+            match write(&seat) {
+                None => {
+                    readout.adopted.push(seat.account.clone());
+                    readout.records.push(seat);
+                }
                 // Used without its own copy, the seat would renew into nowhere.
                 Some(e) => eprintln!("tower: a remembered seat was not copied: {e}"),
             }
         }
+    }
+    readout
+}
+
+/// Every Swift bundle the keychain lets this read open. The bundle itself is
+/// never written or deleted: its access list must keep naming the Swift app
+/// alone, or that app ignores its own bundle and a switch back has no seats.
+/// A refused bundle is skipped, never reported: its account is a signer tag,
+/// and a row for it would be a seat that does not exist.
+///
+/// A copied seat shares its refresh token with the Swift app, so the caller
+/// holds its renewal until the operator makes the switch final.
+fn read_bundles() -> Vec<Vec<u8>> {
+    unsafe {
+        let Ok(rows) = list_by_label(BUNDLE_LABEL) else { return vec![] };
+        rows.iter()
+            .filter(|r| r.service == BUNDLE_SERVICE)
+            .filter_map(|r| read_one(&r.service, &r.account, &r.label).ok().flatten())
+            .collect()
     }
 }
 
@@ -598,9 +618,20 @@ mod tests {
                 account: "locked@example.com".to_string(),
                 status: -25308,
             }],
+            adopted: vec![],
         };
         let seats = missing_seats(&bundle, &readout);
         assert_eq!(seats.len(), 1, "held, locked, posing and foreign entries stay out");
+
+        // A background scan never opens the bundle; re-trust copies the seat,
+        // and a copy that did not write is not used.
+        let quiet = finish_scan(readout.clone(), false, || panic!("background read a bundle"), |_| None);
+        assert!(quiet.adopted.is_empty());
+        let copied = finish_scan(readout.clone(), true, || vec![bundle.clone()], |_| None);
+        assert_eq!(copied.adopted, vec!["new@example.com"]);
+        assert_eq!(copied.records.len(), 2);
+        let refused = finish_scan(readout.clone(), true, || vec![bundle.clone()], |_| Some("denied".into()));
+        assert!(refused.adopted.is_empty() && refused.records.len() == 1);
         assert_eq!((seats[0].account.as_str(), seats[0].data.as_slice()), ("new@example.com", &b"payload"[..]));
         assert!(missing_seats(b"not json", &readout).is_empty());
     }

@@ -118,6 +118,19 @@ pub fn collect(
     fetch: &dyn Fn(&RosterCredential) -> FetchResult,
     renew: &dyn Fn(&RosterCredential) -> RenewReply,
 ) -> Observation {
+    collect_holding(credentials, now_unix, fetch, renew, &[])
+}
+
+/// `collect`, never renewing the seats in `held`: their refresh token may
+/// still be the Swift app's, and spending it here signs the seat out there.
+/// A held seat is read while its access token lasts, then says why it stopped.
+pub fn collect_holding(
+    credentials: &[RosterCredential],
+    now_unix: f64,
+    fetch: &dyn Fn(&RosterCredential) -> FetchResult,
+    renew: &dyn Fn(&RosterCredential) -> RenewReply,
+    held: &[String],
+) -> Observation {
     let mut successes = Vec::new();
     let mut failures = Vec::new();
     let mut expired = Vec::new();
@@ -151,6 +164,15 @@ pub fn collect(
         // loop state, so the borrow checker stays simple.
         let mut try_renew = |cred: &mut RosterCredential, active: Option<&str>| -> bool {
             if renewed_this_cycle || !renewal_can_attempt(&cred.as_seat(), active) {
+                return false;
+            }
+            if let Some(email) = cred
+                .email_hint
+                .as_ref()
+                .filter(|e| held.iter().any(|h| h.eq_ignore_ascii_case(e)))
+            {
+                renewed_this_cycle = true;
+                renewal_failures.push((email.clone(), HELD_NOTE.to_string()));
                 return false;
             }
             renewed_this_cycle = true;
@@ -265,6 +287,8 @@ pub fn collect(
         rejected,
     }
 }
+
+pub const HELD_NOTE: &str = "renewal held: the Swift app may still use this seat's refresh token; `tower-rs switch-final` lets this app renew it";
 
 /// Reconcile the roster rows against one observation. Every Claude row first
 /// reads needs-login (an inactive account has no fetchable token), then the
@@ -556,6 +580,26 @@ mod tests {
         assert_eq!(obs.renewed.len(), 1);
         assert_eq!(obs.renewed[0].previous_access_token, "seat-token");
         assert_eq!(obs.renewed[0].new_access_token, "fresh-token");
+    }
+
+    #[test]
+    fn a_held_seat_is_never_renewed_and_says_why() {
+        let creds = vec![
+            cli_cred("live@x.com", "cli-token"),
+            seat_cred("other@x.com", "seat-token", NOW - 60.0),
+        ];
+        let obs = collect_holding(
+            &creds,
+            NOW,
+            &|_cred| usage_ok("live@x.com"),
+            &|_| panic!("a held seat's refresh token was spent"),
+            &["OTHER@x.com".to_string()],
+        );
+        assert!(obs.renewed.is_empty());
+        assert_eq!(obs.expired.len(), 1);
+        let mut rows = std::collections::HashMap::new();
+        apply(&obs, &mut rows, NOW);
+        assert!(rows["other@x.com"].last_error.as_deref().unwrap().contains("switch-final"));
     }
 
     #[test]

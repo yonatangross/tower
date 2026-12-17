@@ -548,7 +548,7 @@ impl Service {
                         now_unix - last
                     ));
                 }
-                match tower_keychain::seats::read_seats(true) {
+                match tower_refresh::retrust(&self.store) {
                     Ok(readout) => {
                         LAST_RETRUST_UNIX.store(now_unix, Ordering::SeqCst);
                         Ok(tool_result(

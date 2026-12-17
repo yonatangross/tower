@@ -57,10 +57,9 @@ fn with_state<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
 pub fn retrust_and_refresh() {
     let store = with_state(|state| state.store.clone());
     std::thread::spawn(move || {
-        if tower_keychain::seats::read_seats(true).is_ok() {
-            if let Some(store) = store {
-                let _ = tower_refresh::refresh_active(&store);
-            }
+        let Some(store) = store else { return };
+        if tower_refresh::retrust(&store).is_ok() {
+            let _ = tower_refresh::refresh_active(&store);
         }
     });
 }
@@ -256,8 +255,8 @@ pub fn run(store: Store) -> Result<(), String> {
             eprintln!("tower-rs is already running in the menu bar");
             return Ok(());
         }
-        tower_store::GuiClaim::Held(lock) => Some(lock),
-        tower_store::GuiClaim::Unchecked => None,
+        tower_store::GuiClaim::Held(locks) => locks,
+        tower_store::GuiClaim::Failed(why) => return Err(format!("cannot take the instance lock: {why}")),
     };
     let mtm = MainThreadMarker::new().ok_or("the UI must boot on the main thread")?;
     let app = NSApplication::sharedApplication(mtm);

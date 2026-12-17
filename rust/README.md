@@ -72,12 +72,13 @@ Checked on 2026-12-17. Re-check before quoting it.
 | Store load/save, atomic writes, row-by-row decode | ported, tested |
 | Provider probes: Claude, Codex (live app-server), Cursor, OpenRouter | working |
 | Renewal of remembered seats from the refresh token, one process at a time | working |
-| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written |
+| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written. A copied seat is not renewed until `tower-rs switch-final`: until then the Swift app still holds a working refresh token for it |
+| A renewed token that did not save | named on the seat's row, never dropped silently |
 | Remembering a seat on its first sign-in | **not yet** |
 | `active-seat.json`, written only from a live profile fetch | working |
 | Quota mirror `~/.claude/quota-cache.json`, written on every save; an expired window is a marked 0 | working, tested |
 | Start at login: `tower-rs login-item on`, `off`, `status` | working |
-| One menu bar app at a time | working |
+| One menu bar app at a time, Rust or Swift: it holds both apps' instance locks and does not start without them | working, tested on the built binary |
 | Menu bar app, panel (approved design v3), Cursor connect, manual credit entry | working |
 | `Tower-rs.app` packaging, ad hoc signed, release artifact workflow | working |
 | MCP tools: status, accounts, account, room, advice, resets, freshness, alerts, refresh, retrust, renew, forget_seats, alert_ack (13) | working |
@@ -107,7 +108,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-17: 181 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 192 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
