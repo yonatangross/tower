@@ -100,12 +100,23 @@ fn bounded(program: &str, args: &[&str], timeout: std::time::Duration) -> Option
         let _ = stdout.read_to_string(&mut text);
         let _ = tx.send(text);
     });
-    let Ok(text) = rx.recv_timeout(timeout) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    };
-    child.wait().ok()?.success().then_some(text)
+    // One deadline for the output and the exit: a child can close its output
+    // and still keep running.
+    let deadline = std::time::Instant::now() + timeout;
+    let text = rx.recv_timeout(timeout).ok();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return text.filter(|_| status.success()),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 /// One item of `service`, narrowed to `account` when given. The `-a` is not
@@ -374,6 +385,14 @@ impl ClaudeCredential {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bound_covers_a_child_that_closed_its_output() {
+        let start = std::time::Instant::now();
+        let got = bounded("/bin/sh", &["-c", "exec >&-; sleep 30"], std::time::Duration::from_millis(100));
+        assert_eq!(got, None);
+        assert!(start.elapsed() < std::time::Duration::from_millis(900), "waited {:?}", start.elapsed());
+    }
 
     #[test]
     fn a_read_nobody_answers_ends_at_its_bound() {

@@ -226,11 +226,16 @@ impl Store {
     }
 
     /// The seat items' own lock. Unlike `lock` it may be held across a token
-    /// renewal, so take it first and never while holding the store lock.
-    pub fn lock_seats(&self) -> Option<StoreLock> {
-        let file = self.sidecar(SEATS_LOCK_FILE)?;
-        file.lock().ok()?;
-        Some(StoreLock(file))
+    /// renewal, so take it first and never while holding the store lock. There
+    /// is no going on without it: a seat read, copy or renewal outside it can
+    /// spend a refresh token another process holds.
+    pub fn lock_seats(&self) -> Result<StoreLock, String> {
+        let path = self.dir.root.join(SEATS_LOCK_FILE);
+        let file = self
+            .sidecar(SEATS_LOCK_FILE)
+            .ok_or_else(|| format!("the seat lock {} would not open", path.display()))?;
+        file.lock().map_err(|e| format!("the seat lock {} would not lock: {e}", path.display()))?;
+        Ok(StoreLock(file))
     }
 
     /// Claim the one menu bar instance: this app's lock and the Swift app's.

@@ -83,7 +83,12 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
     // One process at a time from here to the last keychain write: a refresh
     // token works once, so two processes renewing the same seat would leave one
     // of them holding a dead token and sign the seat out.
-    let _seats = store.lock_seats();
+    let _seats = match store.lock_seats() {
+        Ok(lock) => lock,
+        Err(e) => {
+            return RefreshReport::err(vec![format!("refresh: no seat read without it: {e}")], e)
+        }
+    };
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
     let mut credentials: Vec<roster::RosterCredential> = Vec::new();
@@ -314,39 +319,34 @@ fn record_active_seat(store: &Store, observation: &roster::Observation, now: tow
 /// Seats it copies from the Swift app are held from renewal until
 /// `tower-rs switch-final`, so the Swift app keeps a working token meanwhile.
 pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, String> {
-    retrust_with(store, || tower_keychain::seats::read_seats(true), |account| {
-        tower_keychain::seats::remove_seat(
-            &tower_keychain::seats::seat_service(account),
-            account,
-            tower_keychain::seats::OWNERSHIP_MARKER,
-        )
-    })
+    retrust_with(store, || tower_keychain::seats::read_seats(true), tower_keychain::seats::copy_seat)
 }
 
-/// Under the seat lock from the copy to the saved hold, so no poll can see a
-/// copied seat before it is held. A hold that does not save takes the copies
-/// back out: an unheld copy would be renewed and end the Swift app's token.
+/// Under the seat lock from the read to the last copy, so no poll sees a seat
+/// half done. The hold is saved before any seat is copied: a copy never exists
+/// without it, even after a crash between the two. A hold for a seat whose copy
+/// then failed holds nothing that exists.
 fn retrust_with(
     store: &Store,
     read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
-    remove: impl Fn(&str) -> Option<String>,
+    copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
 ) -> Result<tower_keychain::seats::SeatReadout, String> {
-    let _seats = store.lock_seats();
-    let readout = read()?;
-    if let Err(e) = store.hold_renewals(&readout.adopted) {
-        let stuck: Vec<String> = readout
-            .adopted
-            .iter()
-            .filter_map(|a| remove(a).map(|why| format!("{a}: {why}")))
-            .collect();
-        return Err(if stuck.is_empty() {
-            format!("the renewal hold did not save ({e}), so the copied seats were removed again")
-        } else {
-            format!(
-                "the renewal hold did not save ({e}) and these copies would not remove: {}; quit Tower before it renews them",
-                stuck.join("; ")
-            )
-        });
+    let _seats = store.lock_seats().map_err(|e| format!("re-trust needs the seat lock: {e}"))?;
+    let mut readout = read()?;
+    let pending = std::mem::take(&mut readout.pending);
+    let accounts: Vec<String> = pending.iter().map(|p| p.account.clone()).collect();
+    store
+        .hold_renewals(&accounts)
+        .map_err(|e| format!("the renewal hold did not save ({e}), so no seat was copied"))?;
+    for seat in pending {
+        match copy(&seat) {
+            None => {
+                readout.adopted.push(seat.account.clone());
+                readout.records.push(seat);
+            }
+            // Without its own copy the seat stays the Swift app's alone.
+            Some(e) => eprintln!("tower: {} was not copied: {e}", seat.account),
+        }
     }
     Ok(readout)
 }
@@ -918,6 +918,10 @@ pub enum RenewReport {
 /// the tool never renews the login the CLI holds, fails closed when the
 /// active identity cannot be verified, and declines outside the lead.
 pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
+    let _seats = match store.lock_seats() {
+        Ok(lock) => lock,
+        Err(e) => return RenewReport::Refused("SeatsLocked", e),
+    };
     if tower_keychain::prefs::read_bool("retainClaudeSeats") == Some(false) {
         return RenewReport::Refused(
             "RetentionOff",
@@ -925,7 +929,6 @@ pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
         );
     }
 
-    let _seats = store.lock_seats();
     match store.held_renewals() {
         Ok(held) if !held.iter().any(|h| h.eq_ignore_ascii_case(email)) => {}
         Ok(_) => return RenewReport::Refused("RenewalHeld", roster::HELD_NOTE.to_string()),
@@ -1120,34 +1123,41 @@ mod tests {
         }
     }
 
-    #[test]
-    fn seats_copied_on_retrust_are_held_from_renewal() {
-        let store = scratch_store("retrust");
-        let readout = tower_keychain::seats::SeatReadout {
+    fn pending(account: &str) -> tower_keychain::seats::SeatReadout {
+        tower_keychain::seats::SeatReadout {
             records: vec![],
             unreadable: vec![],
-            adopted: vec!["copied@example.com".into()],
-        };
-        retrust_with(&store, || Ok(readout.clone()), |_| panic!("nothing to take back")).unwrap();
-        assert_eq!(store.held_renewals().unwrap(), vec!["copied@example.com"]);
+            adopted: vec![],
+            pending: vec![tower_keychain::seats::SeatRecord {
+                service: tower_keychain::seats::seat_service(account),
+                account: account.into(),
+                label: tower_keychain::seats::OWNERSHIP_MARKER.into(),
+                data: b"payload".to_vec(),
+            }],
+        }
+    }
 
-        // A hold that cannot save takes the copies back out.
-        std::fs::write(store.dir.root.join(tower_store::RENEWAL_HELD_FILE), b"{not json").unwrap();
-        let removed = std::cell::RefCell::new(Vec::new());
-        let err = retrust_with(&store, || Ok(readout.clone()), |a| {
-            removed.borrow_mut().push(a.to_string());
+    #[test]
+    fn seats_copied_on_retrust_are_held_before_they_exist() {
+        let store = scratch_store("retrust");
+        let readout = retrust_with(&store, || Ok(pending("copied@example.com")), |seat| {
+            // The copy may only happen once the hold is on disk.
+            assert_eq!(store.held_renewals().unwrap(), vec![seat.account.clone()]);
             None
         })
-        // SeatReadout has no Debug on purpose: it carries tokens.
-        .err()
-        .expect("a hold that did not save fails the re-trust");
-        assert_eq!(*removed.borrow(), vec!["copied@example.com"]);
-        assert!(err.contains("removed again"), "{err}");
-        assert_eq!(
-            renew_seat_now(&store, "copied@example.com").err_name(),
-            Some("RenewalHeld"),
-            "the MCP renew tool respects the hold too"
-        );
+        .unwrap();
+        assert_eq!(readout.adopted, vec!["copied@example.com"]);
+        assert!(matches!(renew_seat_now(&store, "copied@example.com"), RenewReport::Refused("RenewalHeld", _)));
+    }
+
+    #[test]
+    fn a_hold_that_does_not_save_copies_nothing() {
+        let store = scratch_store("retrust-broken");
+        std::fs::write(store.dir.root.join(tower_store::RENEWAL_HELD_FILE), b"{not json").unwrap();
+        let err = retrust_with(&store, || Ok(pending("copied@example.com")), |_| panic!("copied without a hold"))
+            .err()
+            .expect("re-trust fails");
+        assert!(err.contains("no seat was copied"), "{err}");
     }
 
     #[test]
@@ -1237,13 +1247,15 @@ mod tests {
         assert!(matches!(failed, RenewReport::Refused("NotSaved", ref why) if why.contains("-25293")));
     }
 
-    impl RenewReport {
-        fn err_name(&self) -> Option<&'static str> {
-            match self {
-                RenewReport::Refused(name, _) => Some(name),
-                RenewReport::Renewed(_) => None,
-            }
-        }
+    #[test]
+    fn no_seat_lock_means_no_read_no_copy_no_renew() {
+        let store = scratch_store("no-lock");
+        std::fs::create_dir(store.dir.root.join(tower_store::SEATS_LOCK_FILE)).unwrap();
+        let err = retrust_with(&store, || panic!("re-trust read the keychain without the seat lock"), |_| panic!("copied"))
+            .err()
+            .expect("re-trust fails without the lock");
+        assert!(err.contains("seat lock"), "{err}");
+        assert!(matches!(renew_seat_now(&store, "seat@example.com"), RenewReport::Refused("SeatsLocked", _)));
     }
 
     #[test]

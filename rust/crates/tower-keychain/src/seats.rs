@@ -238,8 +238,12 @@ pub struct UnreadableSeat {
 pub struct SeatReadout {
     pub records: Vec<SeatRecord>,
     pub unreadable: Vec<UnreadableSeat>,
-    /// Seats copied from the Swift app's bundle during this read.
+    /// Seats copied from the Swift app's bundle; `tower_refresh::retrust`
+    /// fills it once their renewal hold is saved.
     pub adopted: Vec<String>,
+    /// Seats in the Swift app's bundle this build holds no item for. Re-trust
+    /// only; nothing is written by the scan.
+    pub pending: Vec<SeatRecord>,
 }
 
 // MARK: Launch cache backoff
@@ -316,7 +320,7 @@ mod backoff_tests {
         assert!(is_signer_refusal(&Err("list failed (-25308)".to_string())));
         assert!(is_signer_refusal(&Err("list failed (-25293)".to_string())));
         assert!(!is_signer_refusal(&Err("list failed (-50)".to_string())));
-        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![] })));
+        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![] })));
     }
 }
 
@@ -330,37 +334,42 @@ mod backoff_tests {
 /// always pass false. Callers almost always want read_seats, which applies
 /// the vault backoff.
 fn scan_seats(interaction: bool) -> Result<SeatReadout, String> {
-    // The gate is process-wide, so both directions are pinned explicitly:
-    // a background scan must never raise the dialog, and the operator's
-    // re-trust must be able to even if a scan ran earlier in this process.
-    unsafe { SecKeychainSetUserInteractionAllowed(if interaction { 1 } else { 0 }) };
     scan_with(interaction, &SystemKeychain)
+}
+
+/// Copy one seat from the Swift bundle into this build's own item.
+pub fn copy_seat(seat: &SeatRecord) -> Option<String> {
+    write_seat(&seat.service, &seat.account, &seat.label, &seat.data)
 }
 
 /// The keychain calls one scan makes. A trait so the whole scan, the flag it
 /// passes on included, runs in a test against an invented keychain.
 trait ScanIo {
+    /// The dialog gate is process-wide, so every scan pins it both ways: a
+    /// background scan must never raise the dialog, and the operator's
+    /// re-trust must be able to even if a scan ran earlier in this process.
+    fn allow_dialog(&self, allowed: bool);
     fn list(&self, label: &str) -> Result<Vec<ListedRow>, String>;
     fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus>;
-    fn write(&self, seat: &SeatRecord) -> Option<String>;
 }
 
 struct SystemKeychain;
 
 impl ScanIo for SystemKeychain {
+    fn allow_dialog(&self, allowed: bool) {
+        unsafe { SecKeychainSetUserInteractionAllowed(u8::from(allowed)) };
+    }
     fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
         unsafe { list_by_label(label) }
     }
     fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
         unsafe { read_one(&row.service, &row.account, &row.label) }
     }
-    fn write(&self, seat: &SeatRecord) -> Option<String> {
-        write_seat(&seat.service, &seat.account, &seat.label, &seat.data)
-    }
 }
 
 fn scan_with(interaction: bool, io: &dyn ScanIo) -> Result<SeatReadout, String> {
-    let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![] };
+    io.allow_dialog(interaction);
+    let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![] };
     for row in io.list(OWNERSHIP_MARKER)? {
         match io.read(&row) {
             Ok(Some(data)) => readout.records.push(SeatRecord {
@@ -377,7 +386,7 @@ fn scan_with(interaction: bool, io: &dyn ScanIo) -> Result<SeatReadout, String> 
             }),
         }
     }
-    Ok(finish_scan(readout, interaction, || read_bundles(io), |seat| io.write(seat)))
+    Ok(finish_scan(readout, interaction, || read_bundles(io)))
 }
 
 /// The last step of every scan: only the operator's re-trust copies the
@@ -386,20 +395,14 @@ fn finish_scan(
     mut readout: SeatReadout,
     interaction: bool,
     bundles: impl FnOnce() -> Vec<Vec<u8>>,
-    mut write: impl FnMut(&SeatRecord) -> Option<String>,
 ) -> SeatReadout {
     if !interaction {
         return readout;
     }
     for bundle in bundles() {
         for seat in missing_seats(&bundle, &readout) {
-            match write(&seat) {
-                None => {
-                    readout.adopted.push(seat.account.clone());
-                    readout.records.push(seat);
-                }
-                // Used without its own copy, the seat would renew into nowhere.
-                Some(e) => eprintln!("tower: a remembered seat was not copied: {e}"),
+            if !readout.pending.iter().any(|p| p.account.eq_ignore_ascii_case(&seat.account)) {
+                readout.pending.push(seat);
             }
         }
     }
@@ -639,30 +642,31 @@ mod tests {
                 status: -25308,
             }],
             adopted: vec![],
+            pending: vec![],
         };
         let seats = missing_seats(&bundle, &readout);
         assert_eq!(seats.len(), 1, "held, locked, posing and foreign entries stay out");
 
-        // A background scan never opens the bundle; re-trust copies the seat,
-        // and a copy that did not write is not used.
-        let quiet = finish_scan(readout.clone(), false, || panic!("background read a bundle"), |_| None);
-        assert!(quiet.adopted.is_empty());
-        let copied = finish_scan(readout.clone(), true, || vec![bundle.clone()], |_| None);
-        assert_eq!(copied.adopted, vec!["new@example.com"]);
-        assert_eq!(copied.records.len(), 2);
-        let refused = finish_scan(readout.clone(), true, || vec![bundle.clone()], |_| Some("denied".into()));
-        assert!(refused.adopted.is_empty() && refused.records.len() == 1);
-        assert_eq!((seats[0].account.as_str(), seats[0].data.as_slice()), ("new@example.com", &b"payload"[..]));
-        assert!(missing_seats(b"not json", &readout).is_empty());
+        // A background scan never opens the bundle; re-trust lists the seat
+        // as pending and writes nothing itself.
+        let quiet = finish_scan(readout.clone(), false, || panic!("background read a bundle"));
+        assert!(quiet.pending.is_empty());
+        let retrust = finish_scan(readout.clone(), true, || vec![bundle.clone(), bundle.clone()]);
+        assert_eq!(retrust.pending.len(), 1, "one seat in two bundles is one copy");
+        assert_eq!(retrust.pending[0].account, "new@example.com");
+        assert!(retrust.adopted.is_empty() && retrust.records.len() == 1);
     }
 
     /// An invented keychain: one seat of this build, one Swift bundle.
     struct FakeKeychain {
         bundle: Vec<u8>,
-        written: std::cell::RefCell<Vec<String>>,
+        dialog: std::cell::Cell<Option<bool>>,
     }
 
     impl ScanIo for FakeKeychain {
+        fn allow_dialog(&self, allowed: bool) {
+            self.dialog.set(Some(allowed));
+        }
         fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
             let row = |service: String, account: &str| ListedRow { service, account: account.into(), label: label.into() };
             Ok(match label {
@@ -674,10 +678,6 @@ mod tests {
         fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
             Ok(Some(if row.service == BUNDLE_SERVICE { self.bundle.clone() } else { b"own".to_vec() }))
         }
-        fn write(&self, seat: &SeatRecord) -> Option<String> {
-            self.written.borrow_mut().push(seat.account.clone());
-            None
-        }
     }
 
     #[test]
@@ -687,13 +687,14 @@ mod tests {
              "label": OWNERSHIP_MARKER, "data": "cGF5bG9hZA=="},
         ]))
         .unwrap();
-        let io = FakeKeychain { bundle, written: Default::default() };
+        let io = FakeKeychain { bundle, dialog: Default::default() };
         let quiet = scan_with(false, &io).unwrap();
-        assert!(quiet.adopted.is_empty() && io.written.borrow().is_empty(), "a background scan copies nothing");
+        assert_eq!(io.dialog.get(), Some(false), "a background scan shuts the dialog off");
+        assert!(quiet.pending.is_empty(), "a background scan copies nothing");
         let retrust = scan_with(true, &io).unwrap();
-        assert_eq!(retrust.adopted, vec!["new@example.com"]);
-        assert_eq!(*io.written.borrow(), vec!["new@example.com"]);
-        assert_eq!(retrust.records.len(), 2);
+        assert_eq!(io.dialog.get(), Some(true), "re-trust may show it");
+        assert_eq!(retrust.pending.iter().map(|p| p.account.as_str()).collect::<Vec<_>>(), vec!["new@example.com"]);
+        assert_eq!(retrust.records.len(), 1, "a pending seat is not a record until it is copied");
     }
 
     #[test]
