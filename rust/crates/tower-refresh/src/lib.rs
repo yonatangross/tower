@@ -83,12 +83,11 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
     // One process at a time from here to the last keychain write: a refresh
     // token works once, so two processes renewing the same seat would leave one
     // of them holding a dead token and sign the seat out.
-    let _seats = match store.lock_seats() {
-        Ok(lock) => lock,
-        Err(e) => {
-            return RefreshReport::err(vec![format!("refresh: no seat read without it: {e}")], e)
-        }
-    };
+    with_seat_lock(store, || roster_cycle(store))
+        .unwrap_or_else(|e| RefreshReport::err(vec![format!("refresh: no seat read without it: {e}")], e))
+}
+
+fn roster_cycle(store: &Store) -> RefreshReport {
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
     let mut credentials: Vec<roster::RosterCredential> = Vec::new();
@@ -331,7 +330,14 @@ fn retrust_with(
     read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
     copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
 ) -> Result<tower_keychain::seats::SeatReadout, String> {
-    let _seats = store.lock_seats().map_err(|e| format!("re-trust needs the seat lock: {e}"))?;
+    with_seat_lock(store, || retrust_locked(store, read, copy))?
+}
+
+fn retrust_locked(
+    store: &Store,
+    read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+    copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
+) -> Result<tower_keychain::seats::SeatReadout, String> {
     let mut readout = read()?;
     let pending = std::mem::take(&mut readout.pending);
     let accounts: Vec<String> = pending.iter().map(|p| p.account.clone()).collect();
@@ -349,6 +355,50 @@ fn retrust_with(
         }
     }
     Ok(readout)
+}
+
+/// Run seat work only while this process holds the seat lock, released when
+/// the work returns. No lock, no work: every seat read, copy, renewal and
+/// removal goes through here.
+fn with_seat_lock<T>(store: &Store, work: impl FnOnce() -> T) -> Result<T, String> {
+    let _seats = store.lock_seats().map_err(|e| format!("no seat work without the seat lock: {e}"))?;
+    Ok(work())
+}
+
+/// Delete every Tower-owned seat item: the panel's Forget and the MCP tool.
+/// Under the seat lock and from a fresh read, never the scan cache, so a seat
+/// Re-trust copied a moment ago is removed too. Returns how many were removed.
+pub fn forget_seats(store: &Store) -> Result<usize, String> {
+    forget_with(store, tower_keychain::seats::read_seats_now, |service, account| {
+        tower_keychain::seats::remove_seat(service, account, tower_keychain::seats::OWNERSHIP_MARKER)
+    })
+}
+
+fn forget_with(
+    store: &Store,
+    read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+    remove: impl Fn(&str, &str) -> Option<String>,
+) -> Result<usize, String> {
+    with_seat_lock(store, || {
+        let readout = read()?;
+        let mut coords: Vec<(String, String)> = readout
+            .records
+            .iter()
+            .map(|r| (r.service.clone(), r.account.clone()))
+            .chain(readout.unreadable.iter().map(|u| (u.service.clone(), u.account.clone())))
+            .collect();
+        coords.sort();
+        coords.dedup();
+        let failures: Vec<String> = coords
+            .iter()
+            .filter_map(|(service, account)| remove(service, account).map(|e| format!("{service}: {e}")))
+            .collect();
+        if failures.is_empty() {
+            Ok(coords.len())
+        } else {
+            Err(failures.join("; "))
+        }
+    })?
 }
 
 /// One whole cycle, the one the app's poll runs: every provider the store
@@ -918,10 +968,11 @@ pub enum RenewReport {
 /// the tool never renews the login the CLI holds, fails closed when the
 /// active identity cannot be verified, and declines outside the lead.
 pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
-    let _seats = match store.lock_seats() {
-        Ok(lock) => lock,
-        Err(e) => return RenewReport::Refused("SeatsLocked", e),
-    };
+    with_seat_lock(store, || renew_seat_locked(store, email))
+        .unwrap_or_else(|e| RenewReport::Refused("SeatsLocked", e))
+}
+
+fn renew_seat_locked(store: &Store, email: &str) -> RenewReport {
     if tower_keychain::prefs::read_bool("retainClaudeSeats") == Some(false) {
         return RenewReport::Refused(
             "RetentionOff",
@@ -1245,6 +1296,73 @@ mod tests {
         assert!(matches!(saved_renewal("seat@example.com", &item, &pair, &|_| None), RenewReport::Renewed(_)));
         let failed = saved_renewal("seat@example.com", &item, &pair, &|_| Some("write failed (-25293)".into()));
         assert!(matches!(failed, RenewReport::Refused("NotSaved", ref why) if why.contains("-25293")));
+    }
+
+    /// Re-trust copies a seat, and a Forget right after must see that copy:
+    /// a scan cached before the copy would leave it behind.
+    #[test]
+    fn forget_right_after_retrust_removes_the_copy() {
+        let store = scratch_store("forget");
+        let keychain: std::cell::RefCell<Vec<(String, String)>> = Default::default();
+        let lock_path = store.dir.root.join(tower_store::SEATS_LOCK_FILE);
+        let read = || {
+            // The read happens inside the seat lock, never before it.
+            let other = std::fs::File::open(&lock_path).unwrap();
+            assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "read outside the seat lock");
+            Ok(tower_keychain::seats::SeatReadout {
+                records: keychain
+                    .borrow()
+                    .iter()
+                    .map(|(service, account)| tower_keychain::seats::SeatRecord {
+                        service: service.clone(),
+                        account: account.clone(),
+                        label: tower_keychain::seats::OWNERSHIP_MARKER.into(),
+                        data: vec![],
+                    })
+                    .collect(),
+                unreadable: vec![],
+                adopted: vec![],
+                pending: vec![],
+            })
+        };
+        retrust_with(&store, || Ok(pending("copied@example.com")), |seat| {
+            keychain.borrow_mut().push((seat.service.clone(), seat.account.clone()));
+            None
+        })
+        .unwrap();
+        let removed = forget_with(&store, read, |service, account| {
+            keychain.borrow_mut().retain(|(s, a)| !(s == service && a == account));
+            None
+        })
+        .unwrap();
+        assert_eq!(removed, 1);
+        assert!(keychain.borrow().is_empty(), "Forget left the copy behind");
+    }
+
+    #[test]
+    fn seat_work_runs_only_inside_the_seat_lock() {
+        let store = scratch_store("seat-lock");
+        let path = store.dir.root.join(tower_store::SEATS_LOCK_FILE);
+        let held = with_seat_lock(&store, || {
+            // While the work runs, nobody else can take the lock.
+            let other = std::fs::File::open(&path).unwrap();
+            matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        })
+        .unwrap();
+        assert!(held, "the lock was not held during the work");
+        let free = std::fs::File::open(&path).unwrap();
+        assert!(free.try_lock().is_ok(), "the lock outlived the work");
+        drop(free);
+
+        let blocked = scratch_store("seat-lock-dir");
+        std::fs::create_dir(blocked.dir.root.join(tower_store::SEATS_LOCK_FILE)).unwrap();
+        let err = with_seat_lock(&blocked, || panic!("ran without the lock")).err().unwrap();
+        assert!(err.contains("seat lock"), "{err}");
+        assert!(forget_with(&blocked, || panic!("read without the lock"), |_, _| None).is_err());
+        // Last, and only reached when the lock checks above held: the poll on a
+        // real (not demo) store stops at the lock, before any keychain read.
+        let poll = refresh_roster(&Store::new(tower_store::SupportDir { demo: false, ..blocked.dir.clone() }));
+        assert!(poll.error.as_deref().unwrap_or("").contains("seat lock"), "{:?}", poll.error);
     }
 
     #[test]

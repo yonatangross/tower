@@ -160,6 +160,7 @@ unsafe fn seat_query(service: &str, account: &str, label: &str) -> Option<(CFObj
 /// the ACL when the item does not exist, retry the update once on a duplicate
 /// race. Returns None on success, the error text otherwise.
 pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Option<String> {
+    forget_cached_scan();
     unsafe {
         let (query, _keep) = seat_query(service, account, label)?;
         let payload = cf_data(data);
@@ -205,6 +206,7 @@ pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Opt
 /// Delete one seat item. Missing is success: the fence semantics treat
 /// deletion as idempotent.
 pub fn remove_seat(service: &str, account: &str, label: &str) -> Option<String> {
+    forget_cached_scan();
     unsafe {
         let (query, _keep) = seat_query(service, account, label)?;
         let status = SecItemDelete(query.0 as CFDictionaryRef);
@@ -264,6 +266,13 @@ struct CacheEntry {
 }
 
 static LAUNCH_CACHE: std::sync::Mutex<Option<CacheEntry>> = std::sync::Mutex::new(None);
+
+/// A write or removal changes what a scan would find, so the cached one goes.
+fn forget_cached_scan() {
+    if let Ok(mut cache) = LAUNCH_CACHE.lock() {
+        *cache = None;
+    }
+}
 
 fn unix_now() -> f64 {
     std::time::SystemTime::now()

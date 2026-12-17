@@ -92,20 +92,12 @@ define_class!(
             // The panel's Forget button: delete every Tower-owned seat item.
             // Destructive and user-initiated, exactly the MCP forget tool's
             // semantics; keychain work stays off the main thread.
-            std::thread::spawn(|| {
-                let Ok(readout) = tower_keychain::seats::read_seats(false) else { return };
-                let mut coords: Vec<(String, String)> = readout
-                    .records
-                    .iter()
-                    .map(|r| (r.service.clone(), r.account.clone()))
-                    .collect();
-                for u in &readout.unreadable {
-                    coords.push((u.service.clone(), u.account.clone()));
-                }
-                coords.sort();
-                coords.dedup();
-                for (service, account) in coords {
-                    let _ = tower_keychain::seats::remove_seat(&service, &account, tower_keychain::seats::OWNERSHIP_MARKER);
+            let store = with_state(|state| state.store.clone());
+            std::thread::spawn(move || {
+                if let Some(store) = store {
+                    if let Err(e) = tower_refresh::forget_seats(&store) {
+                        eprintln!("tower: Forget did not finish: {e}");
+                    }
                 }
             });
         }

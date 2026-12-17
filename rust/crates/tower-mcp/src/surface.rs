@@ -594,33 +594,8 @@ impl Service {
                 if self.store.dir.demo {
                     return Err("KeychainRefused: a demo store owns no real seat items".to_string());
                 }
-                let readout = tower_keychain::seats::read_seats(false)
+                let removed = tower_refresh::forget_seats(&self.store)
                     .map_err(|e| format!("KeychainRefused: {e}"))?;
-                let mut failures: Vec<String> = Vec::new();
-                let mut removed = 0usize;
-                let mut coords: Vec<(String, String)> = readout
-                    .records
-                    .iter()
-                    .map(|r| (r.service.clone(), r.account.clone()))
-                    .collect();
-                for u in &readout.unreadable {
-                    coords.push((u.service.clone(), u.account.clone()));
-                }
-                coords.sort();
-                coords.dedup();
-                for (service, account) in coords {
-                    match tower_keychain::seats::remove_seat(
-                        &service,
-                        &account,
-                        tower_keychain::seats::OWNERSHIP_MARKER,
-                    ) {
-                        None => removed += 1,
-                        Some(e) => failures.push(format!("{service}: {e}")),
-                    }
-                }
-                if !failures.is_empty() {
-                    return Err(format!("KeychainRefused: {}", failures.join("; ")));
-                }
                 Ok(tool_result(
                     json!({
                         "generatedAt": now,
