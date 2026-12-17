@@ -64,7 +64,13 @@ fi
 # login failure.
 # shellcheck source=scripts/sign-app.sh
 . "$ROOT/scripts/sign-app.sh"
-tower_sign_app "$APP" yes
+if [ "${TOWER_RS_ADHOC:-0}" = "1" ]; then
+  # A release artifact must not carry one machine's own identity.
+  codesign --force --sign - "$APP"
+  TOWER_SIGNED="ad-hoc"
+else
+  tower_sign_app "$APP" yes
+fi
 signed="$TOWER_SIGNED"
 
 echo ""

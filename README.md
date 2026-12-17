@@ -21,10 +21,11 @@ original Swift app, so the Swift app stays available as the
   prompts. Missing: `tower_config_get`, `tower_config_set`, `tower_coverage`,
   `tower_lanes`, `tower_openrouter_history`, `tower_panelshot`, `tower_rotate`
   (use `tower-rs rotate`), `tower_seats`, `tower_selftest`, `tower_sessions`.
-- **Lanes and sessions:** no readers yet for Muse, Devin, the Cursor CLI,
-  Antigravity and Pi, and no live Claude Code sessions list.
-- **App behavior:** no threshold notifications, hotkey, start at login or
-  self-updater, and no OpenRouter balance history.
+- **Lanes and sessions:** Devin and Antigravity quota is read; there are no readers
+  for Muse, the Cursor CLI and Pi, and no live Claude Code sessions list.
+- **App behavior:** no threshold notifications, hotkey or self-updater, no
+  OpenRouter balance history, and a seat you sign into for the first time is not
+  remembered (the ones the Swift app remembers are copied once, on Re-trust).
 
 The full list, checked against `main`, is in [rust/README.md](rust/README.md).
 The invariants (unknown is never zero, a reading is live for 15 minutes, 95
@@ -210,8 +211,9 @@ result, from the invented demo store:
 ```
 
 The Swift surface, with every field, is [docs/mcp-surface.md](docs/mcp-surface.md).
-The Rust tools are ported from it, but their output shapes are not yet checked
-against the Swift ones by a test, so read a Rust result rather than assuming a field.
+The Rust tools are ported from it. A test checks that `tower_accounts` carries every
+field of the Swift answer; the other tools differ in places, so read a Rust result
+rather than assuming a field.
 
 ## Tip: signing into another seat
 
@@ -255,7 +257,7 @@ defaults write ai.yonyon.tower openRouterKeyCommand -array \
 ## Legacy Swift app
 
 The Swift app (`Sources/`, `Package.swift`) is the first Tower. It still has what
-Rust lacks (agent lanes, sessions, notifications, hotkey, start at login, the full
+Rust lacks (the other agent lanes, sessions, notifications, hotkey, the full
 23 tool MCP surface and `tower panelshot`). Its last release is
 [v0.1.4](https://github.com/yonatangross/tower/releases/tag/v0.1.4).
 

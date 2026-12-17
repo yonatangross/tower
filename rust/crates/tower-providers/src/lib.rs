@@ -5,4 +5,5 @@ pub mod codex;
 pub mod cursor;
 pub mod cursor_signin;
 pub mod fold;
+pub mod lanes;
 pub mod openrouter;

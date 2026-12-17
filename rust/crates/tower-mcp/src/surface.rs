@@ -85,10 +85,31 @@ impl Service {
     }
 
     /// One account row with all persisted fields plus the derived fields Tower computes.
-    pub fn account_json(row: &AccountSnapshot, now: AppleTime) -> Value {
+    ///
+    /// `id`, `isActive`, `binding`, `windows`, `resting` and `captureAgeSeconds` are
+    /// the Swift app's names: the floor board reads them, and instants are ISO text
+    /// there. The raw `...At` numbers beside them are this build's own older names.
+    pub fn account_json(row: &AccountSnapshot, active_email: Option<&str>, now: AppleTime) -> Value {
         let binding = row.binding_quota(now);
         let resting = row.resting_reason(RestRule::Either, now);
+        let is_active = row.kind() == tower_core::Provider::Claude
+            && active_email.is_some_and(|e| e.eq_ignore_ascii_case(&row.email));
         json!({
+            "id": row.id(),
+            "isActive": is_active,
+            "needsLogin": row.needs_login(),
+            "captureAgeSeconds": row.captured_at.map(|t| (now - t).max(0.0)),
+            "windows": windows_json(row, now),
+            "binding": binding.as_ref().map(|b| json!({
+                "limit": b.label_for(row.kind()),
+                "percent": b.percent,
+                "resetsAt": iso(b.resets_at),
+                "didReset": b.did_reset,
+                "usableFor": row.binding_usable_for(now),
+            })),
+            "resting": resting_json(row, now),
+            "exhaustedScoped": row.exhausted_scoped(now),
+            "notified": row.notified,
             "email": row.email,
             "nickname": row.nickname,
             "plan": row.plan,
@@ -99,7 +120,7 @@ impl Service {
             "fiveHourResetsAt": row.five_hour_resets_at,
             "weeklyPct": row.weekly_pct,
             "weeklyResetsAt": row.weekly_resets_at,
-            "capturedAt": row.captured_at,
+            "capturedAt": iso(row.captured_at),
             "readAt": row.read_at,
             "lastError": row.last_error,
             "balanceUSD": row.balance_usd,
@@ -143,13 +164,14 @@ impl Service {
         let now = self.now();
         match name {
             "tower_accounts" => {
+                let active = self.active_email();
                 let mut accounts = self.load_accounts();
                 accounts.sort_by(|a, b| AccountSnapshot::ranked(a, b, now));
-                let rows: Vec<Value> = accounts.iter().map(|r| Self::account_json(r, now)).collect();
+                let rows: Vec<Value> = accounts.iter().map(|r| Self::account_json(r, active.as_deref(), now)).collect();
                 Ok(tool_result(
                     json!({
-                        "generatedAt": now,
-                        "activeEmail": self.active_email(),
+                        "generatedAt": iso(Some(now)),
+                        "activeEmail": active,
                         "accounts": rows,
                     }),
                     &format!("{} account(s)", accounts.len()),
@@ -180,11 +202,12 @@ impl Service {
                     .collect();
                 candidates.sort_by_key(|r| if r.id().contains(':') { 1 } else { 0 });
                 let row = candidates.first().copied();
+                let active = self.active_email();
                 match row {
                     Some(r) => Ok(tool_result(
                         json!({
                             "generatedAt": now,
-                            "account": Self::account_json(r, now),
+                            "account": Self::account_json(r, active.as_deref(), now),
                         }),
                         &format!("{} ({})", r.nickname, r.kind().label()),
                     )),
@@ -218,14 +241,15 @@ impl Service {
                         })
                     })
                     .collect();
+                let active_email = self.active_email();
                 let active_json: Vec<Value> = active
                     .iter()
-                    .map(|r| Self::account_json(r, now))
+                    .map(|r| Self::account_json(r, active_email.as_deref(), now))
                     .collect();
                 Ok(tool_result(
                     json!({
                         "generatedAt": now,
-                        "activeEmail": self.active_email(),
+                        "activeEmail": active_email,
                         "active": active_json,
                         "resting": resting_json,
                         "nextWindowExpiry": next_window_expiry(&accounts),
@@ -401,6 +425,7 @@ impl Service {
                 let codex_captured = codex_report.captured.clone();
                 let openrouter_report = tower_refresh::refresh_openrouter(&self.store);
                 let openrouter_captured = openrouter_report.captured.clone();
+                let _ = tower_refresh::refresh_lanes(&self.store);
                 let captured = report.captured.unwrap_or_default();
                 // The alerts a poll would announce, computed on a copy: consuming
                 // them here must never cost the app its notification.
@@ -445,6 +470,7 @@ impl Service {
                         tower_core::THRESHOLD_LEVELS
                     ));
                 }
+                let _lock = self.store.lock();
                 let mut outcome = self
                     .store
                     .load()
@@ -554,7 +580,7 @@ impl Service {
                 if email.is_empty() {
                     return Err("BadValue: tower_renew needs the seat email".to_string());
                 }
-                match tower_refresh::renew_seat_now(&email) {
+                match tower_refresh::renew_seat_now(&self.store, &email) {
                     tower_refresh::RenewReport::Renewed(e) => Ok(tool_result(
                         json!({"generatedAt": now, "renewed": e}),
                         &format!("{e} renewed"),
@@ -606,6 +632,78 @@ impl Service {
             _ => Err(format!("unknown or not yet implemented tool {name}")),
         }
     }
+}
+
+fn iso(at: Option<AppleTime>) -> Option<String> {
+    at.map(tower_core::snapshot::iso_utc)
+}
+
+/// Why a row rests: capture trust first, then the cap, the order `partition` uses.
+fn resting_json(row: &AccountSnapshot, now: AppleTime) -> Value {
+    use tower_core::RestReason;
+    let reason = if row.kind().is_rankable() && !row.is_recommendable(now) {
+        Some(row.captured_at.map_or(RestReason::NeverCaptured, |t| RestReason::Stale((now - t).max(0.0))))
+    } else {
+        row.resting_reason(RestRule::Either, now)
+    };
+    let Some(reason) = reason else { return Value::Null };
+    let kind = match reason {
+        RestReason::Capped(_) => "capped",
+        RestReason::MeteredCapped(_) => "meteredCapped",
+        RestReason::Stale(_) => "stale",
+        RestReason::CappedAndStale(_, _) => "cappedAndStale",
+        RestReason::NeverCaptured => "neverCaptured",
+    };
+    json!({
+        // A seconds-old reply that only lacked the 5h window is not stale.
+        "reason": if kind == "stale" && row.five_hour_unreported(now) {
+            "5h not reported".to_string()
+        } else {
+            reason.text()
+        },
+        "kind": kind,
+        "timeGated": reason.is_time_gated(),
+        "reopensAt": if reason.is_time_gated() { iso(reopening(row, now)) } else { None },
+    })
+}
+
+/// Every window the row carries, under the provider's own names. A window the
+/// provider did not report is listed as such; it never becomes a zero.
+fn windows_json(row: &AccountSnapshot, now: AppleTime) -> Vec<Value> {
+    let window = |name: &str, pct: Option<f64>, resets_at: Option<AppleTime>, trust: &str| {
+        let (pct, did_reset) = AccountSnapshot::effective(pct, resets_at, now);
+        json!({
+            "name": name,
+            "percentUsed": pct,
+            "resetsAt": iso(resets_at),
+            "didReset": did_reset,
+            "trust": trust,
+        })
+    };
+    let mut out = Vec::new();
+    let kind = row.kind();
+    if kind.has_five_hour_window() {
+        let trust = if row.five_hour_unreported(now) {
+            "notReported"
+        } else {
+            trust_name(row.trust_five_hour(now))
+        };
+        out.push(window("5h", row.five_hour_pct, row.five_hour_resets_at, trust));
+    }
+    // Cursor's pools and a lane's windows are its scoped rows already; money has none.
+    if kind.is_rankable() && kind != tower_core::Provider::Cursor {
+        out.push(window(
+            kind.primary_window_label(),
+            row.weekly_pct,
+            row.weekly_resets_at,
+            trust_name(row.trust_weekly(now)),
+        ));
+    }
+    for s in &row.scoped {
+        let trust = AccountSnapshot::trust(s.percent, s.resets_at, row.captured_at, now);
+        out.push(window(&s.label, s.percent, s.resets_at, trust_name(trust)));
+    }
+    out
 }
 
 pub fn trust_name(t: Trust) -> &'static str {
@@ -810,6 +908,75 @@ mod tests {
             .expect("work row");
         assert_eq!(work["fiveHourPct"], 22.0);
         assert_eq!(work["worstTrust"], "live");
+    }
+
+    fn kind_of(v: &Value) -> &'static str {
+        match v {
+            Value::Null => "null",
+            Value::Bool(_) => "bool",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+
+    /// Every field of the Swift answer, by path, with the kinds it was seen as.
+    fn shape(v: &Value, path: &str, out: &mut std::collections::BTreeMap<String, HashSet<&'static str>>) {
+        match v {
+            // Keyed by window and reset time, so its keys are data, not shape.
+            Value::Object(map) if !path.ends_with(".notified") => {
+                for (k, child) in map {
+                    let path = format!("{path}.{k}");
+                    out.entry(path.clone()).or_default().insert(kind_of(child));
+                    shape(child, &path, out);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|i| shape(i, &format!("{path}[]"), out)),
+            _ => {}
+        }
+    }
+
+    /// The floor board was written against the Swift answer. A field that goes
+    /// missing there reads as "no active seat" or an empty chip, with no error.
+    #[test]
+    fn accounts_tool_carries_every_field_of_the_swift_answer() {
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/golden/call_tower_accounts.json"
+        ))
+        .unwrap();
+        let golden = golden.pointer("/result/structuredContent").or(golden.get("structuredContent")).unwrap();
+        let mut want = Default::default();
+        shape(golden, "", &mut want);
+
+        let svc = demo_service();
+        // One capped seat, so the answer also shows what resting looks like.
+        let mut rows = svc.store.load().unwrap().accounts;
+        rows.get_mut("work@example.com").unwrap().weekly_pct = Some(97.0);
+        svc.store.save(&rows).unwrap();
+        let result = svc.call_tool("tower_accounts", &Map::new()).unwrap();
+        let mut have = Default::default();
+        shape(&result["structuredContent"], "", &mut have);
+
+        for (path, kinds) in &want {
+            let got = have.get(path).unwrap_or_else(|| panic!("{path} is missing"));
+            let agree = got.iter().any(|k| *k == "null" || kinds.contains(k)) || kinds.contains("null");
+            assert!(agree, "{path}: the Swift app answers {kinds:?}, this build {got:?}");
+        }
+    }
+
+    #[test]
+    fn the_board_finds_the_active_seat_and_its_binding_window() {
+        let svc = demo_service();
+        let result = svc.call_tool("tower_accounts", &Map::new()).unwrap();
+        let rows = result["structuredContent"]["accounts"].as_array().unwrap().clone();
+        let active: Vec<&Value> = rows.iter().filter(|r| r["isActive"] == true).collect();
+        assert_eq!(active.len(), 1, "one email can hold several providers; only its Claude row is active");
+        assert_eq!((&active[0]["provider"], &active[0]["nickname"]), (&json!("claude"), &json!("work")));
+        assert!(active[0]["captureAgeSeconds"].as_f64().unwrap() >= 0.0);
+        assert_eq!(active[0]["binding"]["limit"], "7d");
+        assert!(active[0]["binding"]["resetsAt"].as_str().unwrap().ends_with('Z'));
+        assert!(active[0]["roomPct"].is_number());
     }
 
     #[test]

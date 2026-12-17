@@ -60,7 +60,7 @@ rust/
 
 ## State of the port
 
-Checked against `main` at bf40554 (2026-12-16). Re-check before quoting it.
+Checked on 2026-12-17. Re-check before quoting it.
 
 | Piece | State |
 |---|---|
@@ -71,14 +71,21 @@ Checked against `main` at bf40554 (2026-12-16). Re-check before quoting it.
 | Cursor dual pools (Auto unmetered vs Opus metered) | ported, tested |
 | Store load/save, atomic writes, row-by-row decode | ported, tested |
 | Provider probes: Claude, Codex (live app-server), Cursor, OpenRouter | working |
-| Keychain seat retention and renewal from the refresh token | working |
+| Renewal of remembered seats from the refresh token, one process at a time | working |
+| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written |
+| Remembering a seat on its first sign-in | **not yet** |
+| `active-seat.json`, written only from a live profile fetch | working |
+| Quota mirror `~/.claude/quota-cache.json`, written on every save; an expired window is a marked 0 | working, tested |
+| Start at login: `tower-rs login-item on`, `off`, `status` | working |
+| One menu bar app at a time | working |
 | Menu bar app, panel (approved design v3), Cursor connect, manual credit entry | working |
 | `Tower-rs.app` packaging, ad hoc signed, release artifact workflow | working |
 | MCP tools: status, accounts, account, room, advice, resets, freshness, alerts, refresh, retrust, renew, forget_seats, alert_ack (13) | working |
 | MCP tools: config_get, config_set, coverage, lanes, openrouter_history, panelshot, rotate, seats, selftest, sessions (10) | **not yet** (`rotate` is the CLI verb `tower-rs rotate`) |
 | MCP resources `accounts/{id}`, `config`, `surface`; MCP prompts | **not yet** (the server advertises `prompts` but answers "method not found") |
-| Agent lanes (Muse, Devin, Cursor CLI, Antigravity, Pi), live Claude Code sessions | **not yet** (the provider enum exists, no readers) |
-| Threshold notifications, panel hotkey, start at login, self-updater, OpenRouter history | **not yet** |
+| Agent lanes: Devin (its CLI's status cache) and Antigravity (`agy -p /quota`) rows | working |
+| Agent lanes: Muse, Cursor CLI, Pi; live Claude Code sessions | **not yet** (the provider enum exists, no readers) |
+| Threshold notifications, panel hotkey, self-updater, OpenRouter history | **not yet** |
 | `tower-rs selftest` | stub; the checks run under `cargo test` |
 
 The parity gate is this table: the Swift app is retired when no row reads "not yet",
@@ -94,14 +101,21 @@ age string wraps in the credits column.
 ```bash
 cd rust
 cargo build
-cargo test --workspace            # 165 tests covering the invariants above
+cargo test --workspace            # covers the invariants above
 cargo clippy --workspace -- -D warnings
 ```
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-16: 162 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-17: 181 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
+
+`tower-store` checks the fields the local readers take from the quota mirror. To run
+a real prompt hook on a file this build wrote, in a scratch home:
+
+```bash
+TOWER_QUOTA_HOOK=<path to the hook> cargo test -p tower-store quota_hook -- --nocapture
+```
 
 Run against the invented store:
 

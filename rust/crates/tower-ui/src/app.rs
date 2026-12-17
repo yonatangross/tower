@@ -21,6 +21,11 @@ use tower_store::Store;
 
 use crate::render;
 
+/// Five minutes, the interval `tower_freshness` reports. Each cycle asks the
+/// usage endpoint once per remembered seat, and that endpoint answers 429 when
+/// asked more often; 15 minute freshness needs no more than this.
+const POLL_INTERVAL: Duration = Duration::from_secs(300);
+
 const PANEL_WIDTH: CGFloat = 720.0;
 const PANEL_HEIGHT: CGFloat = 860.0;
 const MIN_PANEL_HEIGHT: CGFloat = 420.0;
@@ -217,7 +222,7 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
         .load()
         .map(|o| o.accounts.into_values().collect())
         .unwrap_or_default();
-    let active_email = tower_keychain::login_account_name();
+    let active_email = state.store.load_active_seat().map(|s| s.email);
     let active = accounts.iter().find(|a| {
         a.kind() == tower_core::Provider::Claude
             && active_email
@@ -244,6 +249,16 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
 /// Entry point. Boots the application, installs the status item, starts the
 /// store-watch timer and the background refresh loop, then runs forever.
 pub fn run(store: Store) -> Result<(), String> {
+    // Two menu bar apps would poll and renew twice. Being the second one is a
+    // clean end, not a failure: launchd restarts a login item only on failure.
+    let _instance = match store.claim_gui() {
+        tower_store::GuiClaim::Busy => {
+            eprintln!("tower-rs is already running in the menu bar");
+            return Ok(());
+        }
+        tower_store::GuiClaim::Held(lock) => Some(lock),
+        tower_store::GuiClaim::Unchecked => None,
+    };
     let mtm = MainThreadMarker::new().ok_or("the UI must boot on the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -319,9 +334,8 @@ pub fn run(store: Store) -> Result<(), String> {
     // atomic store file as the only handoff. Never touches AppKit.
     let refresh_store = store.clone();
     std::thread::spawn(move || loop {
-        let report = tower_refresh::refresh_active(&refresh_store);
-        let _ = report;
-        std::thread::sleep(Duration::from_secs(60));
+        let _ = tower_refresh::refresh_all(&refresh_store);
+        std::thread::sleep(POLL_INTERVAL);
     });
 
     // Silence unused-import warnings in builds where some pieces are cfg'd.

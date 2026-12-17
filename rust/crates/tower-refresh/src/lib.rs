@@ -80,6 +80,10 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         );
     }
 
+    // One process at a time from here to the last keychain write: a refresh
+    // token works once, so two processes renewing the same seat would leave one
+    // of them holding a dead token and sign the seat out.
+    let _seats = store.lock_seats();
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
     let mut credentials: Vec<roster::RosterCredential> = Vec::new();
@@ -100,7 +104,7 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
     // credential this cycle; the unreadable overlay is future work.
     let mut seat_items: Vec<(String, String, Vec<u8>)> = Vec::new();
     let mut unreadable_seats: Vec<(String, String, i32)> = Vec::new();
-    if let Ok(readout) = tower_keychain::seats::read_seats(false) {
+    if let Ok(readout) = tower_keychain::seats::read_seats_now() {
         for record in readout.records {
             if let Some(cred) = roster::decode_seat_payload(&record.data) {
                 credentials.push(cred);
@@ -180,6 +184,7 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         }
     }
 
+    let _lock = store.lock();
     let mut accounts = match store.load() {
         Ok(o) => o.accounts,
         Err(e) => {
@@ -208,6 +213,7 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         accounts.insert(account.clone(), snap);
     }
     let captured = observation.verified_active_email.clone();
+    record_active_seat(store, &observation, now_apple);
     match store.save(&accounts) {
         Ok(()) => {
             let mut lines = Vec::new();
@@ -231,6 +237,118 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
             vec![format!("refresh: the store would not save: {e}")],
             format!("the store would not save: {e}"),
         ),
+    }
+}
+
+/// Write who is logged in, only from this cycle's own profile fetch of the CLI
+/// credential. A failed fetch leaves the last record standing: it ages, and
+/// nothing here guesses a new one.
+fn record_active_seat(store: &Store, observation: &roster::Observation, now: tower_core::AppleTime) {
+    let Some(active) = observation.successes.iter().find(|s| s.credential.is_cli) else {
+        return;
+    };
+    let seat = tower_store::VerifiedActiveSeat::from_profile(
+        &active.email,
+        tower_keychain::sha256_hex(&active.credential.access_token),
+        now,
+    );
+    if let Err(e) = store.save_active_seat(&seat) {
+        eprintln!("tower: the active seat record did not write: {e}");
+    }
+}
+
+/// One whole cycle, the one the app's poll runs: every provider the store
+/// carries, then the standing warning flags. Each provider loads and saves for
+/// itself, so one that fails costs its own row only. The Claude report comes
+/// back because it alone says whether a login was read.
+pub fn refresh_all(store: &Store) -> RefreshReport {
+    let report = refresh_active(store);
+    let _ = refresh_codex(store);
+    let _ = refresh_cursor(store);
+    let _ = refresh_openrouter(store);
+    let _ = refresh_lanes(store);
+    clear_passed_crossings(store);
+    report
+}
+
+/// `crossing` says a window stands above its warning mark now. It is
+/// recomputed for every row, resting ones too, or a flag would outlive the
+/// window that raised it.
+fn clear_passed_crossings(store: &Store) {
+    if store.dir.demo {
+        return;
+    }
+    let _lock = store.lock();
+    let Ok(mut outcome) = store.load() else { return };
+    let now = apple_now();
+    for row in outcome.accounts.values_mut() {
+        let _ = tower_core::evaluate_rail(row, now);
+    }
+    let _ = store.save(&outcome.accounts);
+}
+
+/// The agent lanes' half of a cycle: Devin and Antigravity rows, which the
+/// station router and the floor board read from the mirror. A lane that gave
+/// no dated reading loses its row, so an old number cannot outlive a failed
+/// read; a lane whose CLI is not installed never had one.
+pub fn refresh_lanes(store: &Store) -> RefreshReport {
+    if store.dir.demo {
+        return RefreshReport::err(
+            vec!["lanes: demo mode reads nothing local".to_string()],
+            "demo mode".to_string(),
+        );
+    }
+    let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    // Read before the lock: the Antigravity CLI may take half a minute.
+    let readings = [
+        (tower_core::Provider::Devin, tower_providers::lanes::read_devin(&home)),
+        (tower_core::Provider::Agy, tower_providers::lanes::read_agy(&home)),
+    ];
+    let _lock = store.lock();
+    let mut accounts = match store.load() {
+        Ok(o) => o.accounts,
+        Err(e) => {
+            return RefreshReport::err(
+                vec![format!("lanes: cannot read the store: {e}")],
+                format!("cannot read the store: {e}"),
+            )
+        }
+    };
+    let mut lines = Vec::new();
+    for (lane, reading) in readings {
+        lines.push(apply_lane(&mut accounts, lane, reading, apple_now()));
+    }
+    match store.save(&accounts) {
+        Ok(()) => RefreshReport::ok(lines, None),
+        Err(e) => RefreshReport::err(lines, format!("the store would not save: {e}")),
+    }
+}
+
+fn apply_lane(
+    accounts: &mut std::collections::HashMap<String, AccountSnapshot>,
+    lane: tower_core::Provider,
+    reading: Result<tower_providers::lanes::LaneQuota, String>,
+    now: tower_core::AppleTime,
+) -> String {
+    let name = lane.as_str();
+    let email = format!("{name}@local");
+    let key = AccountSnapshot::store_key(&email, lane);
+    match reading {
+        Ok(quota) => {
+            let mut snap = accounts.get(&key).cloned().unwrap_or_else(|| {
+                let mut s = blank_snapshot(&email);
+                s.nickname = name.to_string();
+                s
+            });
+            snap.provider = Some(lane);
+            tower_providers::lanes::apply(&quota, &mut snap, now);
+            accounts.insert(key, snap);
+            format!("{name}: captured")
+        }
+        Err(why) => {
+            accounts.remove(&key);
+            format!("{name}: {why}")
+        }
     }
 }
 
@@ -299,6 +417,7 @@ pub fn refresh_openrouter(store: &Store) -> RefreshReport {
 
     match result {
         Ok(budget) => {
+            let _lock = store.lock();
             let mut accounts = match store.load() {
                 Ok(o) => o.accounts,
                 Err(e) => {
@@ -339,6 +458,7 @@ pub fn refresh_openrouter(store: &Store) -> RefreshReport {
                 "openrouter:{}",
                 tower_providers::openrouter::STORE_EMAIL
             );
+            let _lock = store.lock();
             if let Ok(mut outcome) = store.load() {
                 if let Some(mut snap) = outcome.accounts.get(&key_name).cloned() {
                     snap.last_error = Some(message.clone());
@@ -372,6 +492,7 @@ pub fn refresh_codex(store: &Store) -> RefreshReport {
     let now_apple = apple_now();
     let live = tower_providers::codex::fetch(10, apple_now);
 
+    let _lock = store.lock();
     let mut accounts = match store.load() {
         Ok(o) => o.accounts,
         Err(e) => {
@@ -568,6 +689,7 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
     };
     match tower_providers::cursor::fetch_bearer(&tokens.access_token, &email, &plan, now_apple) {
         tower_providers::cursor::Outcome::Ok(reading) => {
+            let _lock = store.lock();
             let mut accounts = match store.load() {
                 Ok(o) => o.accounts,
                 Err(e) => {
@@ -622,6 +744,7 @@ fn write_cursor_error(
         .map(|l| l.email.clone())
         .unwrap_or_else(|| "cursor@tower.local".to_string());
     let key = format!("cursor:{email}");
+    let _lock = store.lock();
     if let Ok(mut outcome) = store.load() {
         let mut snap = outcome.accounts.get(&key).cloned().unwrap_or_else(|| {
             let mut s = blank_snapshot(&email);
@@ -679,13 +802,15 @@ pub enum RenewReport {
 /// the new pair, exactly as the poll does. The refusal names are the spec's:
 /// the tool never renews the login the CLI holds, fails closed when the
 /// active identity cannot be verified, and declines outside the lead.
-pub fn renew_seat_now(email: &str) -> RenewReport {
+pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
     if tower_keychain::prefs::read_bool("retainClaudeSeats") == Some(false) {
         return RenewReport::Refused(
             "RetentionOff",
             "retained seats are disabled; turn retention on in the panel first".to_string(),
         );
     }
+
+    let _seats = store.lock_seats();
 
     // The verified active email comes only from the CLI credential's own
     // identity fetch. Anything less is a guess, and a guess here renews a
@@ -708,7 +833,7 @@ pub fn renew_seat_now(email: &str) -> RenewReport {
         );
     }
 
-    let Ok(readout) = tower_keychain::seats::read_seats(false) else {
+    let Ok(readout) = tower_keychain::seats::read_seats_now() else {
         return RenewReport::Refused("KeychainRefused", "the seat scan was refused".to_string());
     };
     let Some(record) = readout

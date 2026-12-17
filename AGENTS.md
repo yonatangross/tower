@@ -47,8 +47,8 @@ args = ["mcp"]
 { "mcpServers": { "tower": { "command": "/Users/<user>/.local/bin/tower-rs", "args": ["mcp"] } } }
 ```
 
-Last, start the app. The Rust app has no start at login yet; tell the user so rather than
-adding a login item by hand.
+Last, start the app. It starts at login only if the user asks for it:
+`~/.local/bin/tower-rs login-item on` (and `off`). Never write a LaunchAgent by hand.
 
 ```bash
 open ~/Applications/Tower-rs.app

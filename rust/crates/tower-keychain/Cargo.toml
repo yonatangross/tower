@@ -9,3 +9,4 @@ description = "Keychain access for Tower: the security-binary read path and the 
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+base64 = "0.23"

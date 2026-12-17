@@ -10,12 +10,18 @@
 //! on the built binary, exactly how the Swift ad-hoc CI build works.
 
 use crate::ffi::*;
+use base64::Engine;
 use std::ffi::CString;
 
 /// Every Tower-owned seat item carries this service prefix; the account is the
 /// seat email and the label is the ownership marker.
 pub const OWNED_SERVICE_PREFIX: &str = "Tower-seat-";
 pub const OWNERSHIP_MARKER: &str = "Tower-owned Claude seat v1";
+
+/// The Swift app's store since its v2 migration: every remembered seat inside
+/// one item, account = a tag of the signer that wrote it.
+pub const BUNDLE_SERVICE: &str = "Tower-seats-v2";
+pub const BUNDLE_LABEL: &str = "Tower-owned Claude seat bundle v2";
 
 pub fn seat_service(email: &str) -> String {
     format!("{OWNED_SERVICE_PREFIX}{email}")
@@ -38,7 +44,13 @@ fn own_binary_path() -> Option<String> {
         let result = unsafe { _NSGetExecutablePath(buf.as_mut_ptr(), &mut cap) };
         if result == 0 {
             let cstr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
-            return Some(cstr.to_string_lossy().into_owned());
+            let path = cstr.to_string_lossy().into_owned();
+            // Started through the `tower` link, this is the link's path. An
+            // access list has to name the app itself, not a link that can move.
+            return Some(match std::fs::canonicalize(&path) {
+                Ok(real) => real.to_string_lossy().into_owned(),
+                Err(_) => path,
+            });
         }
         if cap as usize > 1 << 20 {
             return None;
@@ -287,6 +299,12 @@ pub fn read_seats(interaction: bool) -> Result<SeatReadout, String> {
     outcome
 }
 
+/// A silent read that skips the launch cache. For a caller about to renew: a
+/// cached payload may hold a refresh token another process already spent.
+pub fn read_seats_now() -> Result<SeatReadout, String> {
+    scan_seats(false)
+}
+
 #[cfg(test)]
 mod backoff_tests {
     use super::*;
@@ -315,51 +333,119 @@ fn scan_seats(interaction: bool) -> Result<SeatReadout, String> {
         // a background scan must never raise the dialog, and the operator's
         // re-trust must be able to even if a scan ran earlier in this process.
         SecKeychainSetUserInteractionAllowed(if interaction { 1 } else { 0 });
-        let label = cf_string(OWNERSHIP_MARKER).ok_or("marker string")?;
-        let limit_all = k_sec_match_limit_all();
-        let true_val = k_cf_boolean_true();
-        let listing = cf_dictionary(&[
-            (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
-            (k_sec_attr_label() as CFTypeRef, label.0),
-            (k_sec_match_limit() as CFTypeRef, limit_all as CFTypeRef),
-            (k_sec_return_attributes() as CFTypeRef, true_val),
-        ]);
-        let mut listed: CFTypeRef = std::ptr::null();
-        let status = SecItemCopyMatching(listing.0 as CFDictionaryRef, &mut listed);
-        if status == ERR_SEC_ITEM_NOT_FOUND {
-            return Ok(SeatReadout { records: vec![], unreadable: vec![] });
-        }
-        if status != ERR_SEC_SUCCESS || listed.is_null() {
-            return Err(os_err("list", status));
-        }
-        let list = CFObject(listed);
-        let count = CFArrayGetCount(list.0 as CFArrayRef);
         let mut readout = SeatReadout { records: vec![], unreadable: vec![] };
-        for i in 0..count {
-            let row = CFArrayGetValueAtIndex(list.0 as CFArrayRef, i);
-            if row.is_null() {
-                continue;
-            }
-            let Some(service) = dict_string(row, k_sec_attr_service()) else { continue };
-            let Some(account) = dict_string(row, k_sec_attr_account()) else { continue };
-            let label_s = dict_string(row, k_sec_attr_label()).unwrap_or_default();
-            match read_one(&service, &account, &label_s) {
+        for row in list_by_label(OWNERSHIP_MARKER)? {
+            match read_one(&row.service, &row.account, &row.label) {
                 Ok(Some(data)) => readout.records.push(SeatRecord {
-                    service,
-                    account,
-                    label: label_s,
+                    service: row.service,
+                    account: row.account,
+                    label: row.label,
                     data,
                 }),
                 Ok(None) => {}
                 Err(status) => readout.unreadable.push(UnreadableSeat {
-                    service,
-                    account,
+                    service: row.service,
+                    account: row.account,
                     status,
                 }),
             }
         }
+        if interaction {
+            adopt_bundled_seats(&mut readout);
+        }
         Ok(readout)
     }
+}
+
+/// Copy the seats the Swift app remembers into this build's own items. Only
+/// the operator's re-trust gets here, and the bundle itself is never written
+/// or deleted: its access list must keep naming the Swift app alone, or that
+/// app ignores its own bundle and a switch back has no seats.
+///
+/// A copied seat shares its refresh token with the Swift app until the first
+/// renewal, so the Swift app must not be running when this is used; the switch
+/// script stops it first. After a copy this build reads only its own items:
+/// their tokens are the newer ones.
+unsafe fn adopt_bundled_seats(readout: &mut SeatReadout) {
+    let Ok(rows) = list_by_label(BUNDLE_LABEL) else { return };
+    for row in rows.iter().filter(|r| r.service == BUNDLE_SERVICE) {
+        // A refused bundle is not a seat: its account is a signer tag, and
+        // reporting it would invent a roster row named after the tag.
+        let Ok(Some(data)) = read_one(&row.service, &row.account, &row.label) else { continue };
+        for seat in missing_seats(&data, readout) {
+            match write_seat(&seat.service, &seat.account, &seat.label, &seat.data) {
+                None => readout.records.push(seat),
+                // Used without its own copy, the seat would renew into nowhere.
+                Some(e) => eprintln!("tower: a remembered seat was not copied: {e}"),
+            }
+        }
+    }
+}
+
+/// The bundle's entries this build holds no item for. The ownership rule is
+/// the Swift app's: label v1, and a service pinned to the account.
+fn missing_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        service: String,
+        account: String,
+        label: String,
+        data: String,
+    }
+    let entries: Vec<Entry> = serde_json::from_slice(bundle).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter(|e| e.label == OWNERSHIP_MARKER && e.service == seat_service(&e.account))
+        .filter(|e| {
+            let held = |account: &String| account.eq_ignore_ascii_case(&e.account);
+            !readout.records.iter().any(|r| held(&r.account))
+                && !readout.unreadable.iter().any(|u| held(&u.account))
+        })
+        .filter_map(|e| {
+            let data = base64::engine::general_purpose::STANDARD.decode(&e.data).ok()?;
+            Some(SeatRecord { service: e.service, account: e.account, label: e.label, data })
+        })
+        .collect()
+}
+
+/// An item's coordinates, never its payload: listing needs no access to the
+/// data, so it answers for items another signer wrote too.
+struct ListedRow {
+    service: String,
+    account: String,
+    label: String,
+}
+
+unsafe fn list_by_label(wanted: &str) -> Result<Vec<ListedRow>, String> {
+    let label = cf_string(wanted).ok_or("label string")?;
+    let limit_all = k_sec_match_limit_all();
+    let listing = cf_dictionary(&[
+        (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
+        (k_sec_attr_label() as CFTypeRef, label.0),
+        (k_sec_match_limit() as CFTypeRef, limit_all as CFTypeRef),
+        (k_sec_return_attributes() as CFTypeRef, k_cf_boolean_true()),
+    ]);
+    let mut listed: CFTypeRef = std::ptr::null();
+    let status = SecItemCopyMatching(listing.0 as CFDictionaryRef, &mut listed);
+    if status == ERR_SEC_ITEM_NOT_FOUND {
+        return Ok(vec![]);
+    }
+    if status != ERR_SEC_SUCCESS || listed.is_null() {
+        return Err(os_err("list", status));
+    }
+    let list = CFObject(listed);
+    let mut rows = Vec::new();
+    for i in 0..CFArrayGetCount(list.0 as CFArrayRef) {
+        let row = CFArrayGetValueAtIndex(list.0 as CFArrayRef, i);
+        if row.is_null() {
+            continue;
+        }
+        let Some(service) = dict_string(row, k_sec_attr_service()) else { continue };
+        let Some(account) = dict_string(row, k_sec_attr_account()) else { continue };
+        let label = dict_string(row, k_sec_attr_label()).unwrap_or_default();
+        rows.push(ListedRow { service, account, label });
+    }
+    Ok(rows)
 }
 
 /// Extract a CFString value from a CFDictionary row returned by the listing.
@@ -485,6 +571,38 @@ mod tests {
             let err = make_access(OWNERSHIP_MARKER).unwrap_err();
             assert!(err.contains("signed"), "fail-closed reason: {err}");
         }
+    }
+
+    #[test]
+    fn a_bundle_gives_only_owned_seats_this_build_lacks() {
+        let entry = |account: &str, service: String, label: &str| {
+            serde_json::json!({"service": service, "account": account, "label": label, "data": "cGF5bG9hZA=="})
+        };
+        let bundle = serde_json::to_vec(&serde_json::json!([
+            entry("new@example.com", seat_service("new@example.com"), OWNERSHIP_MARKER),
+            entry("held@example.com", seat_service("held@example.com"), OWNERSHIP_MARKER),
+            entry("locked@example.com", seat_service("locked@example.com"), OWNERSHIP_MARKER),
+            entry("posing@example.com", "Some-other-item".to_string(), OWNERSHIP_MARKER),
+            entry("foreign@example.com", seat_service("foreign@example.com"), "not ours"),
+        ]))
+        .unwrap();
+        let readout = SeatReadout {
+            records: vec![SeatRecord {
+                service: seat_service("held@example.com"),
+                account: "held@example.com".to_string(),
+                label: OWNERSHIP_MARKER.to_string(),
+                data: b"newer".to_vec(),
+            }],
+            unreadable: vec![UnreadableSeat {
+                service: seat_service("locked@example.com"),
+                account: "locked@example.com".to_string(),
+                status: -25308,
+            }],
+        };
+        let seats = missing_seats(&bundle, &readout);
+        assert_eq!(seats.len(), 1, "held, locked, posing and foreign entries stay out");
+        assert_eq!((seats[0].account.as_str(), seats[0].data.as_slice()), ("new@example.com", &b"payload"[..]));
+        assert!(missing_seats(b"not json", &readout).is_empty());
     }
 
     #[test]

@@ -176,11 +176,11 @@ pub fn push_feed_json(view: &WKWebView, json: &str) {
     }
 }
 
-/// Assemble the live feed from the store, the keychain login and the credit
+/// Assemble the live feed from the store, the last verified login and the credit
 /// preferences. Pure glue; every derivation lives in feed.rs.
 pub fn live_feed(store: &tower_store::Store) -> Feed {
     let now = tower_core::snapshot::apple_now();
-    let active_email = tower_keychain::login_account_name().unwrap_or_default();
+    let active_email = store.load_active_seat().map(|s| s.email).unwrap_or_default();
     feed_from_store(store, &active_email, read_credits(now), now)
 }
 

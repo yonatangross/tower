@@ -1,9 +1,10 @@
 //! tower-rs: the Rust port of the tower command line.
 //!
-//! Implemented: status, mcp, rotate, refresh, retrust, selftest.
+//! Implemented: status, mcp, ui, rotate, refresh, retrust, login-item, selftest.
 //! Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
 //! TOWER_SUPPORT_DIR reads the invented store and nothing else.
 
+mod login_item;
 mod rotate;
 
 use std::io::{BufReader, Write};
@@ -56,11 +57,11 @@ fn main() {
 
     match verb {
         "status" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
             exit(status(&store));
         }
         "mcp" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
             let service = tower_mcp::surface::Service {
                 store,
                 now: apple_now,
@@ -72,7 +73,7 @@ fn main() {
             // allowed so the panel can be compared against the approved
             // mockup with invented data; it reads no keychain either way
             // beyond the account-name lookup the title needs.
-            let store = Store::new(dir);
+            let store = Store::live(dir);
             match tower_ui::run(store) {
                 Ok(()) => exit(0),
                 Err(e) => {
@@ -82,7 +83,7 @@ fn main() {
             }
         }
         "refresh" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
             let report = tower_refresh::refresh_active(&store);
             for line in &report.lines {
                 println!("{line}");
@@ -99,6 +100,9 @@ fn main() {
             }
             let openrouter = tower_refresh::refresh_openrouter(&store);
             for line in &openrouter.lines {
+                println!("{line}");
+            }
+            for line in &tower_refresh::refresh_lanes(&store).lines {
                 println!("{line}");
             }
             exit(report.code);
@@ -132,15 +136,35 @@ fn main() {
             }
         }
         "rotate" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
             exit(rotate_cmd(&store));
+        }
+        "login-item" => {
+            if dir.demo {
+                eprintln!("login-item: demo mode changes nothing on this Mac");
+                exit(1);
+            }
+            // The link in ~/.local/bin may move; the app inside its bundle does not.
+            let binary = std::env::current_exe().and_then(|p| p.canonicalize());
+            let home = std::env::var("HOME").map(std::path::PathBuf::from);
+            let (Ok(binary), Ok(home)) = (binary, home) else {
+                eprintln!("login-item: cannot resolve this app or the home directory");
+                exit(1);
+            };
+            match login_item::run(args.get(1).map(String::as_str), &home, &binary) {
+                Ok(line) => println!("{line}"),
+                Err(e) => {
+                    eprintln!("login-item: {e}");
+                    exit(1);
+                }
+            }
         }
         "selftest" => {
             println!("tower-rs selftest: core logic checks run under `cargo test`");
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, selftest, ui");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, login-item, selftest, ui");
             exit(2);
         }
     }

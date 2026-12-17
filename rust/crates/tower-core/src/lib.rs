@@ -14,6 +14,7 @@ pub mod advice;
 pub mod pace;
 pub mod chrome;
 pub mod alerts;
+pub mod persist;
 pub mod provider;
 pub mod snapshot;
 
@@ -34,3 +35,5 @@ pub use snapshot::{
     RestRule, ScopedLimit, Trust, APPLE_EPOCH_OFFSET, CAPPED_PCT, FRESHNESS_TTL,
     NEEDS_LOGIN_TEXT, RESTING_STALE_TTL,
 };
+
+pub use persist::normalized_for_persistence;
