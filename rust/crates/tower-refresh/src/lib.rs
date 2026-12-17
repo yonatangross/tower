@@ -360,10 +360,19 @@ fn retrust_locked(
 /// Run seat work only while this process holds the seat lock, released when
 /// the work returns. No lock, no work: every seat read, copy, renewal and
 /// removal goes through here.
+///
+/// A demo store does no seat work at all: its panel has a Re-trust button, and
+/// the seats are the real keychain's, while any hold it saved would sit in the
+/// demo store where the real poll never looks.
 fn with_seat_lock<T>(store: &Store, work: impl FnOnce() -> T) -> Result<T, String> {
+    if store.dir.demo {
+        return Err(DEMO_SEATS.to_string());
+    }
     let _seats = store.lock_seats().map_err(|e| format!("no seat work without the seat lock: {e}"))?;
     Ok(work())
 }
+
+const DEMO_SEATS: &str = "a demo store does no seat work; the seats are the real keychain's";
 
 /// Delete every Tower-owned seat item: the panel's Forget and the MCP tool.
 /// Under the seat lock and from a fresh read, never the scan cache, so a seat
@@ -968,8 +977,9 @@ pub enum RenewReport {
 /// the tool never renews the login the CLI holds, fails closed when the
 /// active identity cannot be verified, and declines outside the lead.
 pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
-    with_seat_lock(store, || renew_seat_locked(store, email))
-        .unwrap_or_else(|e| RenewReport::Refused("SeatsLocked", e))
+    with_seat_lock(store, || renew_seat_locked(store, email)).unwrap_or_else(|e| {
+        RenewReport::Refused(if store.dir.demo { "DemoStore" } else { "SeatsLocked" }, e)
+    })
 }
 
 fn renew_seat_locked(store: &Store, email: &str) -> RenewReport {
@@ -1118,11 +1128,18 @@ mod tests {
     use super::*;
     use tower_providers::claude::{UsageResponse, UsageWindow};
 
+    /// A real (not demo) store in a scratch directory, with no mirror. Only
+    /// the injectable steps run against it: nothing here reaches a keychain.
     fn scratch_store(name: &str) -> Store {
         let root = std::env::temp_dir().join(format!("tower-refresh-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        Store::new(tower_store::SupportDir { root, demo: true })
+        Store::new(tower_store::SupportDir { root, demo: false })
+    }
+
+    fn demo_store(name: &str) -> Store {
+        let store = scratch_store(name);
+        Store::new(tower_store::SupportDir { demo: true, ..store.dir })
     }
 
     fn seat_payload(email: &str) -> Vec<u8> {
@@ -1339,6 +1356,44 @@ mod tests {
         assert!(keychain.borrow().is_empty(), "Forget left the copy behind");
     }
 
+    /// A demo store's panel has a Re-trust button too. It must not reach the
+    /// real keychain, or a seat copied there would be held in the demo store
+    /// only, and the real poll would spend the Swift app's token.
+    #[test]
+    fn a_demo_store_does_no_seat_work_at_all() {
+        let demo = demo_store("demo-seats");
+        assert!(demo.dir.demo);
+        let err = retrust_with(&demo, || panic!("demo re-trust read the keychain"), |_| panic!("copied")).err().unwrap();
+        assert!(err.contains("demo"), "{err}");
+        let err = forget_with(&demo, || panic!("demo forget read the keychain"), |_, _| panic!("removed")).unwrap_err();
+        assert!(err.contains("demo"), "{err}");
+        assert!(matches!(renew_seat_now(&demo, "seat@example.com"), RenewReport::Refused("DemoStore", _)));
+        assert!(refresh_roster(&demo).error.unwrap().contains("demo"));
+    }
+
+    /// The public Forget, against an invented keychain: a scan is cached, a
+    /// second seat appears behind its back, and Forget must remove both.
+    #[test]
+    fn public_forget_removes_a_seat_the_cached_scan_never_saw() {
+        use tower_keychain::seats::{fake, read_seats, seat_service, SeatRecord, OWNERSHIP_MARKER};
+        let seat = |account: &str| SeatRecord {
+            service: seat_service(account),
+            account: account.into(),
+            label: OWNERSHIP_MARKER.into(),
+            data: b"payload".to_vec(),
+        };
+        let store = scratch_store("forget-wiring");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        keychain.items.borrow_mut().push(seat("first@example.com"));
+        let _installed = fake::install(keychain.clone());
+        // SeatReadout has no Debug on purpose (it carries tokens), so no unwrap.
+        let Ok(primed) = read_seats(false) else { panic!("the cached scan failed") };
+        assert_eq!(primed.records.len(), 1);
+        keychain.items.borrow_mut().push(seat("second@example.com"));
+        assert_eq!(forget_seats(&store).unwrap(), 2);
+        assert!(keychain.items.borrow().is_empty(), "Forget left a seat behind");
+    }
+
     #[test]
     fn seat_work_runs_only_inside_the_seat_lock() {
         let store = scratch_store("seat-lock");
@@ -1361,7 +1416,7 @@ mod tests {
         assert!(forget_with(&blocked, || panic!("read without the lock"), |_, _| None).is_err());
         // Last, and only reached when the lock checks above held: the poll on a
         // real (not demo) store stops at the lock, before any keychain read.
-        let poll = refresh_roster(&Store::new(tower_store::SupportDir { demo: false, ..blocked.dir.clone() }));
+        let poll = refresh_roster(&blocked);
         assert!(poll.error.as_deref().unwrap_or("").contains("seat lock"), "{:?}", poll.error);
     }
 

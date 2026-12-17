@@ -161,6 +161,16 @@ unsafe fn seat_query(service: &str, account: &str, label: &str) -> Option<(CFObj
 /// race. Returns None on success, the error text otherwise.
 pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Option<String> {
     forget_cached_scan();
+    let seat = SeatRecord {
+        service: service.into(),
+        account: account.into(),
+        label: label.into(),
+        data: data.to_vec(),
+    };
+    with_os(|os| os.write(&seat))
+}
+
+fn write_seat_system(service: &str, account: &str, label: &str, data: &[u8]) -> Option<String> {
     unsafe {
         let (query, _keep) = seat_query(service, account, label)?;
         let payload = cf_data(data);
@@ -207,6 +217,10 @@ pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Opt
 /// deletion as idempotent.
 pub fn remove_seat(service: &str, account: &str, label: &str) -> Option<String> {
     forget_cached_scan();
+    with_os(|os| os.remove(service, account, label))
+}
+
+fn remove_seat_system(service: &str, account: &str, label: &str) -> Option<String> {
     unsafe {
         let (query, _keep) = seat_query(service, account, label)?;
         let status = SecItemDelete(query.0 as CFDictionaryRef);
@@ -343,7 +357,7 @@ mod backoff_tests {
 /// always pass false. Callers almost always want read_seats, which applies
 /// the vault backoff.
 fn scan_seats(interaction: bool) -> Result<SeatReadout, String> {
-    scan_with(interaction, &SystemKeychain)
+    with_os(|os| scan_with(interaction, os))
 }
 
 /// Copy one seat from the Swift bundle into this build's own item.
@@ -353,18 +367,102 @@ pub fn copy_seat(seat: &SeatRecord) -> Option<String> {
 
 /// The keychain calls one scan makes. A trait so the whole scan, the flag it
 /// passes on included, runs in a test against an invented keychain.
-trait ScanIo {
+/// The operating system calls behind every seat read, copy and removal. A
+/// trait so a test can run the public functions against an invented keychain
+/// (the `fake-keychain` feature); a normal build has only the real one.
+pub trait SeatOs {
     /// The dialog gate is process-wide, so every scan pins it both ways: a
     /// background scan must never raise the dialog, and the operator's
     /// re-trust must be able to even if a scan ran earlier in this process.
     fn allow_dialog(&self, allowed: bool);
     fn list(&self, label: &str) -> Result<Vec<ListedRow>, String>;
     fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus>;
+    fn write(&self, seat: &SeatRecord) -> Option<String>;
+    fn remove(&self, service: &str, account: &str, label: &str) -> Option<String>;
 }
 
 struct SystemKeychain;
 
-impl ScanIo for SystemKeychain {
+#[cfg(feature = "fake-keychain")]
+thread_local! {
+    static FAKE_OS: std::cell::RefCell<Option<std::rc::Rc<dyn SeatOs>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The keychain this thread's seat calls go to: the real one, unless a test
+/// installed a fake.
+fn with_os<T>(work: impl FnOnce(&dyn SeatOs) -> T) -> T {
+    #[cfg(feature = "fake-keychain")]
+    if let Some(fake) = FAKE_OS.with(|f| f.borrow().clone()) {
+        return work(&*fake);
+    }
+    work(&SystemKeychain)
+}
+
+/// Test support: an in-memory keychain of seat items, installed for the
+/// current thread until the returned guard drops.
+#[cfg(feature = "fake-keychain")]
+pub mod fake {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct MemoryKeychain {
+        pub items: std::cell::RefCell<Vec<SeatRecord>>,
+    }
+
+    impl SeatOs for MemoryKeychain {
+        fn allow_dialog(&self, _allowed: bool) {}
+        fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+            Ok(self
+                .items
+                .borrow()
+                .iter()
+                .filter(|i| i.label == label)
+                .map(|i| ListedRow { service: i.service.clone(), account: i.account.clone(), label: i.label.clone() })
+                .collect())
+        }
+        fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
+            Ok(self
+                .items
+                .borrow()
+                .iter()
+                .find(|i| i.service == row.service && i.account == row.account && i.label == row.label)
+                .map(|i| i.data.clone()))
+        }
+        fn write(&self, seat: &SeatRecord) -> Option<String> {
+            let mut items = self.items.borrow_mut();
+            items.retain(|i| !(i.service == seat.service && i.account == seat.account && i.label == seat.label));
+            items.push(seat.clone());
+            None
+        }
+        fn remove(&self, service: &str, account: &str, label: &str) -> Option<String> {
+            self.items
+                .borrow_mut()
+                .retain(|i| !(i.service == service && i.account == account && i.label == label));
+            None
+        }
+    }
+
+    pub struct Installed;
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            FAKE_OS.with(|f| *f.borrow_mut() = None);
+        }
+    }
+
+    pub fn install(os: std::rc::Rc<dyn SeatOs>) -> Installed {
+        FAKE_OS.with(|f| *f.borrow_mut() = Some(os));
+        Installed
+    }
+}
+
+impl SeatOs for SystemKeychain {
+    fn write(&self, seat: &SeatRecord) -> Option<String> {
+        write_seat_system(&seat.service, &seat.account, &seat.label, &seat.data)
+    }
+    fn remove(&self, service: &str, account: &str, label: &str) -> Option<String> {
+        remove_seat_system(service, account, label)
+    }
     fn allow_dialog(&self, allowed: bool) {
         unsafe { SecKeychainSetUserInteractionAllowed(u8::from(allowed)) };
     }
@@ -376,7 +474,7 @@ impl ScanIo for SystemKeychain {
     }
 }
 
-fn scan_with(interaction: bool, io: &dyn ScanIo) -> Result<SeatReadout, String> {
+fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> {
     io.allow_dialog(interaction);
     let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![] };
     for row in io.list(OWNERSHIP_MARKER)? {
@@ -426,7 +524,7 @@ fn finish_scan(
 ///
 /// A copied seat shares its refresh token with the Swift app, so the caller
 /// holds its renewal until the operator makes the switch final.
-fn read_bundles(io: &dyn ScanIo) -> Vec<Vec<u8>> {
+fn read_bundles(io: &dyn SeatOs) -> Vec<Vec<u8>> {
     let Ok(rows) = io.list(BUNDLE_LABEL) else { return vec![] };
     rows.iter()
         .filter(|r| r.service == BUNDLE_SERVICE)
@@ -462,10 +560,10 @@ fn missing_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
 
 /// An item's coordinates, never its payload: listing needs no access to the
 /// data, so it answers for items another signer wrote too.
-struct ListedRow {
-    service: String,
-    account: String,
-    label: String,
+pub struct ListedRow {
+    pub service: String,
+    pub account: String,
+    pub label: String,
 }
 
 unsafe fn list_by_label(wanted: &str) -> Result<Vec<ListedRow>, String> {
@@ -672,7 +770,13 @@ mod tests {
         dialog: std::cell::Cell<Option<bool>>,
     }
 
-    impl ScanIo for FakeKeychain {
+    impl SeatOs for FakeKeychain {
+        fn write(&self, _seat: &SeatRecord) -> Option<String> {
+            panic!("a scan wrote")
+        }
+        fn remove(&self, _service: &str, _account: &str, _label: &str) -> Option<String> {
+            panic!("a scan removed")
+        }
         fn allow_dialog(&self, allowed: bool) {
             self.dialog.set(Some(allowed));
         }
