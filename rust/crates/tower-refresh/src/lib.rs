@@ -345,7 +345,25 @@ fn retrust_with(
     read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
     copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
 ) -> Result<tower_keychain::seats::SeatReadout, String> {
-    with_seat_lock(store, || retrust_locked(store, read, copy))?
+    with_seat_lock(store, || {
+        store
+            .set_retrust_unfinished(true)
+            .map_err(|e| format!("a note that Re-trust began did not save ({e}), so no seat was copied"))?;
+        let readout = retrust_locked(store, read, copy)?;
+        store.set_retrust_unfinished(false).map(|()| readout)
+    })?
+}
+
+/// `switch-final`: from now on this app renews the seats it copied. Only after a
+/// Re-trust that copied every one: a copy that is missing or older would be all
+/// that is left once the Swift app is gone.
+pub fn finish_switch(store: &Store) -> Result<usize, String> {
+    with_seat_lock(store, || {
+        if store.retrust_unfinished()? {
+            return Err("the last Re-trust did not copy every seat. Run tower-rs retrust until it says it did".into());
+        }
+        store.release_renewals()
+    })?
 }
 
 fn retrust_locked(
@@ -365,12 +383,20 @@ fn retrust_locked(
     let held = store
         .held_renewals()
         .map_err(|e| format!("the renewal hold did not read ({e}), so no seat was copied"))?;
-    let pending = seats_to_copy(std::mem::take(&mut readout.pending), &readout.records, &held);
+    // Held, and the Swift app's saved versions disagree: the copy here stays, but
+    // it may not be the live one.
+    let found = std::mem::take(&mut readout.pending);
+    let disagree = |account: &String| found.iter().filter(|p| p.account.eq_ignore_ascii_case(account)).count() > 1;
+    let has_own = |account: &String| readout.records.iter().any(|r| r.account.eq_ignore_ascii_case(account));
+    let undecided = held.iter().filter(|h| has_own(h) && disagree(h)).count();
+    let pending = seats_to_copy(found, &readout.records, &held);
     let accounts: Vec<String> = pending.iter().map(|p| p.account.clone()).collect();
     let _unbroken = unbroken();
     store
         .hold_renewals(&accounts)
         .map_err(|e| format!("the renewal hold did not save ({e}), so no seat was copied"))?;
+    let wanted = pending.len();
+    let mut failed = Vec::new();
     for seat in pending {
         match copy(&seat) {
             None => {
@@ -380,8 +406,16 @@ fn retrust_locked(
             }
             // The seat stays as it was: the Swift app's alone, or an older
             // copy here that the hold keeps from renewing.
-            Some(e) => eprintln!("tower: {} was not copied: {e}", seat.account),
+            Some(e) => failed.push(e),
         }
+    }
+    if !failed.is_empty() {
+        failed.sort();
+        failed.dedup();
+        return Err(format!("{} of {wanted} seats were not copied ({})", wanted - readout.adopted.len(), failed.join("; ")));
+    }
+    if undecided > 0 {
+        return Err(format!("the Swift app has two saved versions of {undecided} seat(s) that disagree, so the copy here was kept"));
     }
     Ok(readout)
 }
@@ -1617,7 +1651,8 @@ mod tests {
         // Held, but two bundles disagree: nothing says which one is live.
         store.hold_renewals(&[seat.to_string()]).unwrap();
         keychain.items.borrow_mut().push(bundle("signer-b", "another", 5_000));
-        retrust(&store).map(|_| ()).unwrap();
+        assert!(retrust(&store).map(|_| ()).unwrap_err().contains("disagree"));
+        assert!(finish_switch(&store).is_err(), "the copy kept may be the older one");
         assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"));
 
         // One bundle agrees with the local seat and the other is stale: still
@@ -1625,8 +1660,39 @@ mod tests {
         for item in keychain.items.borrow_mut().iter_mut().filter(|i| i.account == "signer-a") {
             *item = bundle("signer-a", "copied", 1_000);
         }
-        retrust(&store).map(|_| ()).unwrap();
+        assert!(retrust(&store).map(|_| ()).unwrap_err().contains("disagree"));
         assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"), "a stale bundle replaced the live seat");
+    }
+
+    /// A seat that did not copy is said, and `switch-final` waits for a Re-trust
+    /// that copied them all. Nor does it take a hold it cannot read for none.
+    #[test]
+    fn the_switch_is_final_only_after_every_seat_was_copied() {
+        let store = scratch_store("final");
+        let two = || {
+            let mut both = pending("a@example.com");
+            both.pending.extend(pending("b@example.com").pending);
+            Ok(both)
+        };
+        let refused = |seat: &tower_keychain::seats::SeatRecord| (seat.account == "b@example.com").then(|| "write failed (-25293)".to_string());
+        let said = retrust_with(&store, two, refused).map(|_| ()).unwrap_err();
+        assert_eq!(said, "1 of 2 seats were not copied (write failed (-25293))");
+        assert!(finish_switch(&store).unwrap_err().contains("did not copy every seat"));
+        assert_eq!(store.held_renewals().unwrap().len(), 2, "the hold went anyway");
+        // One that never got as far as copying is no better.
+        retrust_with(&store, || Err("the scan was refused".into()), |_| None).map(|_| ()).unwrap_err();
+        assert!(finish_switch(&store).is_err());
+
+        retrust_with(&store, two, |_| None).map(|_| ()).unwrap();
+        let hold = store.dir.root.join(tower_store::RENEWAL_HELD_FILE);
+        let good = std::fs::read(&hold).unwrap();
+        std::fs::write(&hold, "{not json").unwrap();
+        assert!(finish_switch(&store).unwrap_err().contains("did not decode"));
+        assert_eq!(std::fs::read(&hold).unwrap(), b"{not json", "a hold nobody can read was deleted");
+        std::fs::write(&hold, good).unwrap();
+        assert_eq!(finish_switch(&store), Ok(2));
+        assert!(store.held_renewals().unwrap().is_empty());
+        assert!(finish_switch(&demo_store("final-demo")).is_err());
     }
 
     /// One bundle that will not read, or not as what it should be, may hold the

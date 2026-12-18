@@ -26,6 +26,8 @@ pub const DEMO_CREDENTIAL_FILE: &str = "demo-credential.json";
 pub const QUOTA_MIRROR_FILE: &str = "quota-cache.json";
 /// The sidecar the Swift app also takes with flock(2) around a load-modify-save.
 pub const ACCOUNTS_LOCK_FILE: &str = ".accounts.lock";
+/// See `Store::set_retrust_unfinished`.
+pub const RETRUST_UNFINISHED_FILE: &str = "retrust-unfinished";
 /// Held while seat items are read, renewed and written back.
 pub const SEATS_LOCK_FILE: &str = ".seat-keychain.lock";
 /// Held for the life of the menu bar app.
@@ -325,13 +327,33 @@ impl Store {
     }
 
     /// The operator's word that the switch is final: this app renews every
-    /// seat from now on. Returns how many seats were held.
-    pub fn release_renewals(&self) -> IoResult<usize> {
-        let count = self.held_renewals().map(|h| h.len()).unwrap_or(0);
-        match fs::remove_file(self.seats_file(RENEWAL_HELD_FILE)?) {
-            Ok(()) => Ok(count),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-            Err(e) => Err(e),
+    /// seat from now on. Returns how many seats were held. A hold that does not
+    /// read stays: nobody knows which seats it was for.
+    pub fn release_renewals(&self) -> Result<usize, String> {
+        let count = self.held_renewals()?.len();
+        self.remove_seats_file(RENEWAL_HELD_FILE)?;
+        Ok(count)
+    }
+
+    /// Set from before Re-trust looks until it has copied every seat it should.
+    /// While it is there, some copy here may be missing or older than the Swift
+    /// app's own, so `switch-final` must not let this app renew them.
+    pub fn set_retrust_unfinished(&self, unfinished: bool) -> Result<(), String> {
+        if !unfinished {
+            return self.remove_seats_file(RETRUST_UNFINISHED_FILE);
+        }
+        self.seats_file(RETRUST_UNFINISHED_FILE).and_then(|p| atomic_write(&p, b"")).map_err(|e| e.to_string())
+    }
+
+    pub fn retrust_unfinished(&self) -> Result<bool, String> {
+        let path = self.seats_file(RETRUST_UNFINISHED_FILE).map_err(|e| e.to_string())?;
+        path.try_exists().map_err(|e| format!("{} did not read: {e}", path.display()))
+    }
+
+    fn remove_seats_file(&self, name: &str) -> Result<(), String> {
+        match self.seats_file(name).and_then(fs::remove_file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{name} could not be removed: {e}")),
+            _ => Ok(()),
         }
     }
 
@@ -853,7 +875,8 @@ mod tests {
         fs::write(tmp.join(RENEWAL_HELD_FILE), b"{not json").unwrap();
         assert!(store.held_renewals().is_err());
         assert!(store.hold_renewals(&["c@example.com".into()]).is_err(), "a broken hold is never overwritten");
-        assert_eq!(store.release_renewals().unwrap(), 0);
+        assert!(store.release_renewals().is_err(), "nobody knows which seats it was for");
+        assert_eq!(fs::read(tmp.join(RENEWAL_HELD_FILE)).unwrap(), b"{not json", "and it stays");
         let _ = fs::remove_dir_all(&tmp);
     }
 

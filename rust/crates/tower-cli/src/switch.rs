@@ -9,12 +9,12 @@ use crate::apps::{App, Running, RUST, SWIFT};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// How far every seat has to be from its due time when `check` says go.
 const SPARE_SECS: f64 = 15.0 * 60.0;
-const LIMITS: Limits = Limits { answer: Duration::from_secs(20), end: Duration::from_secs(20) };
+const LIMITS: Limits = Limits { answer: Duration::from_secs(20), end: Duration::from_secs(20), grace: Duration::from_secs(3) };
 const SETTINGS: &str = "System Settings > General > Login Items & Extensions";
 
 /// How long one answer may take, and how long the server may take to end.
@@ -22,6 +22,8 @@ const SETTINGS: &str = "System Settings > General > Login Items & Extensions";
 struct Limits {
     answer: Duration,
     end: Duration,
+    /// For ending after it was told to, or forced to.
+    grace: Duration,
 }
 
 /// What this reads of the Mac, so that a test can invent it.
@@ -38,8 +40,9 @@ pub struct Mac<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AgentState {
     On,
-    /// The person turned it off.
-    Off,
+    /// It cannot start until the person allows it in System Settings: they turned
+    /// it off, or never allowed it.
+    NotAllowed,
     /// macOS gave no answer that says either.
     NoAnswer,
 }
@@ -94,17 +97,31 @@ fn bundle_line(bundles: Result<Vec<Option<i32>>, String>) -> String {
     )
 }
 
-/// Where the Swift app is: what the link points at, else where it is installed.
+/// The installed Swift app. Only the two places the way back can find again: the
+/// link forgets where it pointed.
 fn swift_program(mac: &Mac) -> Result<PathBuf, String> {
     let installed = "Applications/Tower.app/Contents/MacOS/Tower";
-    let places = [mac.link(), mac.home.join(installed), Path::new("/").join(installed)];
-    for place in places {
+    for place in [mac.home.join(installed), Path::new("/").join(installed)] {
         let Ok(program) = place.canonicalize() else { continue };
         if SWIFT.is_marked(&program.to_string_lossy())? {
+            runs(&program)?;
             return Ok(program);
         }
     }
-    Err("could not find the Swift app: neither the tower link nor an Applications folder leads to it".into())
+    Err("could not find the Swift app as Tower.app in an Applications folder. The way back needs it there".into())
+}
+
+/// May this user run the file at all?
+fn runs(program: &Path) -> Result<(), String> {
+    extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+    }
+    const X_OK: i32 = 1;
+    let path = std::ffi::CString::new(program.as_os_str().as_encoded_bytes()).map_err(|_| "a path does not read")?;
+    if unsafe { access(path.as_ptr(), X_OK) } != 0 {
+        return Err(format!("{} is not allowed to run ({})", program.display(), std::io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 const REQUESTS: [&str; 3] = [
@@ -133,7 +150,7 @@ fn ask(mut server: Command, limits: Limits) -> Result<String, String> {
     let (Some(mut input), Some(output)) = (server.stdin.take(), server.stdout.take()) else {
         return Err("could not talk to the Swift app's server".into());
     };
-    let (say, lines) = channel();
+    let (say, lines) = sync_channel(256);
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(output).lines() {
             if say.send(line).is_err() {
@@ -149,7 +166,7 @@ fn ask(mut server: Command, limits: Limits) -> Result<String, String> {
         let got = sent.map_err(|_| "the Swift app's server ended early".to_string()).and_then(|_| read_until(&lines, id, limits.answer, &mut answer));
         if let Err(why) = got {
             drop(input);
-            let ended = wait(&mut server, Duration::from_secs(3)).is_some();
+            let ended = wait(&mut server, limits.grace).is_some();
             let left = if ended { "It has ended" } else { "It was left to finish that question and end by itself" };
             return Err(format!("{why}. {left}. {COST}"));
         }
@@ -160,24 +177,30 @@ fn ask(mut server: Command, limits: Limits) -> Result<String, String> {
     drop(input);
     let Some(status) = wait(&mut server, limits.end) else {
         let _ = server.kill();
-        // Not for ever: a process the system holds up does not end at once.
-        let _ = wait(&mut server, Duration::from_secs(5));
-        return Err(format!("the Swift app's server answered but did not end in time, so it was ended. {COST}"));
+        // Said only once it is seen: the system can hold a process up.
+        let ended = wait(&mut server, limits.grace).is_some();
+        let now = if ended { "so it was ended".to_string() } else { format!("and could not be ended: process {} still runs", server.id()) };
+        return Err(format!("the Swift app's server answered but did not end in time, {now}. {COST}"));
     };
     if !status.success() {
         return Err(format!("the Swift app's server failed ({status}), so its answers do not count"));
     }
     // Whatever it said after the last answer: a second one makes both worthless.
+    let until = Instant::now() + limits.grace;
     loop {
-        match lines.recv_timeout(Duration::from_secs(2)) {
+        match next(&lines, until) {
             Ok(line) => keep(line, &mut answer)?,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => return Err("could not read the Swift app's answers to their end".into()),
         }
     }
     for id in 1..=REQUESTS.len() as u64 {
-        if answer.lines().filter(|l| id_of(l) == Some(id)).count() != 1 {
+        let replies: Vec<_> = answer.lines().filter(|l| id_of(l) == Some(id)).collect();
+        if replies.len() != 1 {
             return Err("the Swift app answered one question more than once".into());
+        }
+        if !is_result(replies[0]) {
+            return Err("the Swift app answered one question with an error".into());
         }
     }
     Ok(answer)
@@ -185,6 +208,21 @@ fn ask(mut server: Command, limits: Limits) -> Result<String, String> {
 
 fn id_of(line: &str) -> Option<u64> {
     serde_json::from_str::<serde_json::Value>(line).ok()?["id"].as_u64()
+}
+
+/// A result and no error beside it.
+fn is_result(line: &str) -> bool {
+    let reply: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+    reply["result"].is_object() && reply["error"].is_null()
+}
+
+/// The next line, but never after `until`: a server that does not stop talking
+/// would otherwise always have one more.
+fn next<T>(lines: &Receiver<T>, until: Instant) -> Result<T, RecvTimeoutError> {
+    match until.checked_duration_since(Instant::now()) {
+        Some(left) if !left.is_zero() => lines.recv_timeout(left),
+        _ => Err(RecvTimeoutError::Timeout),
+    }
 }
 
 fn keep(line: std::io::Result<String>, answer: &mut String) -> Result<(), String> {
@@ -197,7 +235,7 @@ fn keep(line: std::io::Result<String>, answer: &mut String) -> Result<(), String
 fn read_until(lines: &Receiver<std::io::Result<String>>, id: u64, limit: Duration, answer: &mut String) -> Result<(), String> {
     let until = Instant::now() + limit;
     loop {
-        match lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        match next(lines, until) {
             Ok(line) => keep(line, answer)?,
             Err(RecvTimeoutError::Disconnected) => return Err("the Swift app's server ended early".into()),
             Err(RecvTimeoutError::Timeout) => {
@@ -231,13 +269,25 @@ pub fn to_rust(mac: &Mac, me: &Path) -> Result<String, String> {
     if !installed.iter().any(|a| me.starts_with(a)) || !here.contains(".app/Contents/MacOS/") {
         return Err(format!("run this from the installed app, not from {here}: the link would point at a build that can move"));
     }
+    // Before anything changes: is there a way back?
+    let way_back = swift_program(mac)?;
+    read_link(&mac.link())?;
+    if let Ok(now) = mac.link().canonicalize() {
+        if now != way_back && SWIFT.is(&now.to_string_lossy())? {
+            return Err(format!(
+                "the tower link leads to another copy of the Swift app ({}), which the way back would not find. Use the one in Applications first",
+                now.display()
+            ));
+        }
+    }
     let (moved, servers) = turn(mac, &SWIFT, &RUST, me)?;
     Ok(format!(
         "{moved}\n\n\
          Not established: whether the Swift app comes back at login, by its own login item or by hand.\n\
          {servers} `tower mcp` server(s) still run it now.\n\
-         Log out and in once. That ends those servers, and if Tower does not come back, that is the proof.\n\n\
-         Then: tower-rs retrust   and, when you are sure: tower-rs switch-final\n\
+         First, so that the Rust app comes back by itself: tower-rs login-item on\n\
+         Then log out and in once. That ends those servers, and if Tower does not come back, that is the proof.\n\
+         After that: tower-rs retrust   and, when you are sure: tower-rs switch-final\n\
          To go back: quit Tower-rs from its menu, then: tower-rs switch back"
     ))
 }
@@ -247,11 +297,30 @@ pub fn to_swift(mac: &Mac) -> Result<String, String> {
     let (moved, servers) = turn(mac, &RUST, &SWIFT, &program)?;
     Ok(format!(
         "{moved}\n\n\
-         Not established: whether Tower starts at login. Turn it on in {SETTINGS}\n\
-         and open Tower.app. {servers} `tower mcp` server(s) still run the Rust app now.\n\
+         Not established: whether Tower starts at login. If you moved its LaunchAgent file out, move it back;\n\
+         turn Tower on in {SETTINGS}, and open Tower.app.\n\
+         {servers} `tower mcp` server(s) still run the Rust app now.\n\
          Log out and in once. That ends those servers, and if Tower comes back, that is the proof.\n\n\
          If you had run switch-final, each remembered seat needs one sign-in. If not, none does."
     ))
+}
+
+/// What has to hold before `switch-final` lets this app renew the seats: nothing
+/// runs the Swift app, and nothing this can read would start it again.
+pub fn swift_is_gone(mac: &Mac) -> Result<(), String> {
+    (mac.running)(&SWIFT)?.none(&SWIFT)?;
+    no_agent_starts(mac, &SWIFT)?;
+    let link = mac.link();
+    let leads_to = match link.canonicalize() {
+        Ok(to) => to,
+        // No link at all starts nothing. One that leads nowhere is unclear.
+        Err(_) if link.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => return Ok(()),
+        Err(e) => return Err(format!("could not read what {} points at: {e}", link.display())),
+    };
+    if SWIFT.is(&leads_to.to_string_lossy())? {
+        return Err(format!("{} still leads to the Swift app, so a new session would start it. Run tower-rs switch first", link.display()));
+    }
+    Ok(())
 }
 
 /// Read everything, then change the link. Returns what to say and how many of the
@@ -260,6 +329,7 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
     if !to.is_marked(&target.to_string_lossy())? {
         return Err(format!("{} is not {}", target.display(), to.name));
     }
+    runs(target)?;
     let running = (mac.running)(from)?;
     running.only_servers(from)?;
     no_agent_starts(mac, from)?;
@@ -340,7 +410,7 @@ fn no_agent_starts(mac: &Mac, app: &App) -> Result<(), String> {
                 continue;
             }
             let says = match (mac.agent_state)(&file) {
-                AgentState::Off => continue,
+                AgentState::NotAllowed => continue,
                 AgentState::On => "macOS says it is on",
                 AgentState::NoAnswer => "macOS does not say whether it is off",
             };
@@ -355,7 +425,8 @@ fn no_agent_starts(mac: &Mac, app: &App) -> Result<(), String> {
     Ok(())
 }
 
-/// Does this job start the app itself? One that serves `tower mcp` does not.
+/// Does this job start the app itself? One that names it as `tower mcp`, the app
+/// and right after it that word, only serves. The word anywhere else says nothing.
 fn starts(job: &plist::Value, app: &App) -> Result<bool, String> {
     let job = job.as_dictionary().ok_or("it is no job description")?;
     let mut words = Vec::new();
@@ -365,10 +436,10 @@ fn starts(job: &plist::Value, app: &App) -> Result<bool, String> {
     }) {
         words.push(value.as_string().ok_or("its command is no text")?);
     }
-    if words.contains(&"mcp") {
-        return Ok(false);
-    }
-    for word in words {
+    for (n, word) in words.iter().enumerate() {
+        if words.get(n + 1) == Some(&"mcp") && word.starts_with('/') {
+            continue;
+        }
         // `open` or a shell can start it by the bundle's name.
         if word.contains(app.bundle) {
             return Ok(true);
@@ -413,7 +484,7 @@ pub fn agent_state(file: &Path) -> AgentState {
 fn state_of(status: isize) -> AgentState {
     match status {
         1 => AgentState::On,
-        2 => AgentState::Off,
+        2 => AgentState::NotAllowed,
         _ => AgentState::NoAnswer,
     }
 }

@@ -182,7 +182,7 @@ fn switch_final_refuses_while_something_runs_the_swift_app() {
     let _ = old.kill();
     let _ = old.wait();
     assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(said.contains("not yet, nothing was changed"), "{said}");
+    assert!(said.contains("not yet, no seat was released"), "{said}");
     assert!(hold.exists(), "the hold was released anyway");
     let _ = std::fs::remove_dir_all(&store);
 }

@@ -34,27 +34,31 @@ fn rotate_cmd(store: &Store) -> i32 {
     report.code
 }
 
-fn switch_verb(words: &[&str], demo: bool) -> Result<String, String> {
+/// Run one of the switch's checks on the real Mac.
+fn the_mac<T>(demo: bool, act: impl FnOnce(&switch::Mac) -> Result<T, String>) -> Result<T, String> {
     if demo {
         return Err("demo mode looks at no process, so it cannot know".into());
     }
     let home = std::env::var("HOME").map_err(|_| "could not read HOME")?;
     let home = std::path::Path::new(&home).canonicalize().map_err(|e| format!("could not read the home folder: {e}"))?;
-    let mac = switch::Mac {
+    act(&switch::Mac {
         agent_folders: vec![home.join("Library/LaunchAgents"), "/Library/LaunchAgents".into()],
         home,
         running: &apps::running,
         agent_state: &switch::agent_state,
         server: &switch::server,
-    };
-    match words {
-        ["check"] => switch::check(&mac, tower_keychain::seats::bundle_statuses(), || apple_now() + tower_core::APPLE_EPOCH_OFFSET),
-        ["back"] => switch::to_swift(&mac),
+    })
+}
+
+fn switch_verb(words: &[&str], demo: bool) -> Result<String, String> {
+    the_mac(demo, |mac| match words {
+        ["check"] => switch::check(mac, tower_keychain::seats::bundle_statuses(), || apple_now() + tower_core::APPLE_EPOCH_OFFSET),
+        ["back"] => switch::to_swift(mac),
         _ => {
             let me = std::env::current_exe().and_then(|p| p.canonicalize());
-            switch::to_rust(&mac, &me.map_err(|e| format!("could not read where this app is: {e}"))?)
+            switch::to_rust(mac, &me.map_err(|e| format!("could not read where this app is: {e}"))?)
         }
-    }
+    })
 }
 
 fn main() {
@@ -184,21 +188,13 @@ fn main() {
             // The operator's word that the Swift app is not coming back: its
             // copied seats may now be renewed here, which ends them there.
             // Both must never renew the same seat, so nothing may still run it.
-            let safe = if dir.demo {
-                Err("demo mode looks at no process, so it cannot know".to_string())
-            } else {
-                apps::running(&apps::SWIFT).and_then(|r| r.none(&apps::SWIFT))
-            };
-            if let Err(why) = safe {
-                eprintln!("switch-final: not yet, nothing was changed: {why}");
-                exit(1);
-            }
-            let store = Store::live(dir);
-            match store.release_renewals() {
-                Ok(0) => println!("switch-final: no seat was held"),
+            let demo = dir.demo;
+            let finished = the_mac(demo, switch::swift_is_gone).and_then(|()| tower_refresh::finish_switch(&Store::live(dir)));
+            match finished {
+                Ok(0) => println!("switch-final: no seat was held. If the Swift app remembered seats, run tower-rs retrust first and then this again"),
                 Ok(n) => println!("switch-final: this app now renews {n} seat(s) copied from the Swift app; the Swift app would need a sign-in for each"),
-                Err(e) => {
-                    eprintln!("switch-final: {e}");
+                Err(why) => {
+                    eprintln!("switch-final: not yet, no seat was released: {why}");
                     exit(1);
                 }
             }

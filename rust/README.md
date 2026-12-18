@@ -152,33 +152,58 @@ cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch
    ```
 
-4. Log out of the Mac and in again. That ends every `tower mcp` server that still runs the
-   Swift app, and if Tower does not come back, that is the proof that its login item is
-   off: nothing else can see it. Then copy the seats, and choose Allow, not Always Allow:
+4. Let the Rust app start at login, so that it comes back by itself:
+
+   ```bash
+   ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs login-item on
+   ```
+
+   Then log out of the Mac and in again. That ends every `tower mcp` server that still runs
+   the Swift app. The Rust app comes back, and if Tower does not, that is the proof that
+   its login item is off: nothing else can see it.
+
+5. Copy the seats. Choose Allow, not Always Allow, and run it again if it says that a seat
+   was not copied:
 
    ```bash
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs retrust
    ```
 
-5. When you are sure you will not go back, let the Rust app renew the seats. It refuses
-   while anything still runs the Swift app:
+6. When you are sure you will not go back, let the Rust app renew the seats. It refuses
+   while anything runs the Swift app or could start it, and after a Re-trust that did not
+   copy every seat:
 
    ```bash
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch-final
    ```
 
-**The way back.** Quit **Tower-rs** from its menu (and run `tower-rs login-item off` if you
-had turned that on), then:
+If macOS does not say whether Tower's LaunchAgent may start, step 3 names its file. Move it
+out of `~/Library/LaunchAgents` to a folder you will find again: the way back needs it.
 
-```bash
-~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch back
-```
+**The way back**, from any step:
 
-Turn Tower on in Login Items & Extensions again, open `Tower.app`, and log out and in
-once. Before step 5 this costs no sign-in. After it, each remembered seat needs one.
+1. Quit **Tower-rs** from its menu, then stop it from starting at login:
 
-If macOS does not say whether Tower's LaunchAgent is off, step 3 names its file: move it
-out of its folder and keep it for the way back.
+   ```bash
+   ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs login-item off
+   ```
+
+2. Point `tower` at the Swift app:
+
+   ```bash
+   ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch back
+   ```
+
+3. If you moved Tower's LaunchAgent file, move it back into `~/Library/LaunchAgents`. Turn
+   Tower on in System Settings > General > Login Items & Extensions, then open it:
+
+   ```bash
+   open ~/Applications/Tower.app
+   ```
+
+4. Log out and in once. If Tower comes back, its start at login is restored.
+
+Before `switch-final` this costs no sign-in. After it, each remembered seat needs one.
 
 **Two costs that cannot be ruled out**, each one sign-in for one seat:
 

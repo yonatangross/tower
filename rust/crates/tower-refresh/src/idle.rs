@@ -94,7 +94,7 @@ fn reply(answer: &str, id: u64) -> Option<Value> {
         .filter(|v| v["id"] == id);
     // Two answers to one question: neither can be believed.
     let (mut reply, None) = (replies.next()?, replies.next()) else { return None };
-    if reply["result"]["isError"] == true || !reply["result"]["structuredContent"].is_object() {
+    if !reply["error"].is_null() || reply["result"]["isError"] == true || !reply["result"]["structuredContent"].is_object() {
         return None;
     }
     Some(reply["result"]["structuredContent"].take())
@@ -373,6 +373,8 @@ mod tests {
             assert!(check_accounts(|a| *a = broken.clone()).is_err(), "accepted: {broken}");
         }
         let all = answer(&two_seats(), &two_accounts());
+        let with_error = all.replace("\"id\":2,", "\"error\":{\"code\":-1},\"id\":2,");
+        assert!(with_error != all && swift_renewal_idle(&with_error, SPARE, NOW).is_err(), "accepted: an error beside a result");
         for line in all.lines().skip(1) {
             let twice = format!("{all}{line}\n");
             assert!(swift_renewal_idle(&twice, SPARE, NOW).is_err(), "accepted: the same question answered twice");

@@ -165,7 +165,8 @@ fn an_agent_that_starts_the_old_app_refuses_unless_it_is_off() {
     // Others, and servers, are nobody's start at login.
     home.agent("other.plist", &["/usr/bin/true", "x"]);
     home.agent("gone.plist", &["/not/there"]);
-    home.agent("server.plist", &["/usr/bin/env", swift, rust, "mcp"]);
+    home.agent("server.plist", &["/usr/bin/env", "--name", "tower", "--", swift, "mcp"]);
+    home.agent("server2.plist", &["/usr/bin/env", rust, "mcp"]);
     std::fs::write(home.root.join("Library/LaunchAgents/notes.txt"), "not a job").unwrap();
     home.switch().unwrap();
     home.back().unwrap();
@@ -175,11 +176,14 @@ fn an_agent_that_starts_the_old_app_refuses_unless_it_is_off() {
     home.refuses("an agent that is on", "macOS says it is on");
     *home.state.borrow_mut() = AgentState::NoAnswer;
     home.refuses("an agent macOS says nothing about", "macOS does not say whether it is off");
-    *home.state.borrow_mut() = AgentState::Off;
+    *home.state.borrow_mut() = AgentState::NotAllowed;
     home.switch().unwrap();
     home.back().unwrap();
 
     *home.state.borrow_mut() = AgentState::On;
+    home.agent("a.plist", &["/usr/bin/env", swift, "--name", "mcp"]);
+    home.agent("b.plist", &["/usr/bin/env", "mcp", rust]);
+    home.refuses("an agent with that word elsewhere", "macOS says it is on");
     home.agent("a.plist", &["/usr/bin/open", "-a", "/elsewhere/Tower.app"]);
     home.agent("b.plist", &["/bin/sh", "-c", "open ~/Applications/Tower-rs.app"]);
     home.refuses("an agent that opens it", "macOS says it is on");
@@ -197,11 +201,36 @@ fn an_agent_that_starts_the_old_app_refuses_unless_it_is_off() {
     home.refuses("an agent folder that does not read", "could not read the folder");
 }
 
+/// Before the seats are this app's for good, nothing may start the other one again.
+#[test]
+fn final_refuses_while_anything_could_start_the_swift_app() {
+    let home = Home::new("final");
+    let gone = || home.with(swift_is_gone);
+    assert!(gone().unwrap_err().contains("still leads to the Swift app"));
+    home.switch().unwrap();
+    gone().unwrap();
+
+    *home.running.borrow_mut() = Ok(Running { servers: 1, ..Default::default() });
+    assert!(gone().unwrap_err().contains("still run the Swift app"));
+    *home.running.borrow_mut() = Ok(Running::default());
+
+    let agent = home.agent("a.plist", &[home.swift().to_str().unwrap()]);
+    assert!(gone().unwrap_err().contains("macOS says it is on"));
+    *home.state.borrow_mut() = AgentState::NotAllowed;
+    gone().unwrap();
+    std::fs::remove_file(agent).unwrap();
+
+    std::fs::remove_file(home.link()).unwrap();
+    gone().unwrap();
+    symlink(home.root.join("gone"), home.link()).unwrap();
+    assert!(gone().unwrap_err().contains("could not read what"));
+}
+
 /// What macOS said for agents that are there and run, where it does not answer.
 #[test]
 fn only_a_plain_on_or_off_is_an_answer() {
     assert_eq!([0, 1, 2, 3, 9].map(state_of), [
-        AgentState::NoAnswer, AgentState::On, AgentState::Off, AgentState::NoAnswer, AgentState::NoAnswer,
+        AgentState::NoAnswer, AgentState::On, AgentState::NotAllowed, AgentState::NoAnswer, AgentState::NoAnswer,
     ]);
     assert_eq!(agent_state(Path::new("/not/there.plist")), AgentState::NoAnswer);
 }
@@ -241,7 +270,27 @@ fn the_link_never_points_at_a_build_that_is_not_installed_or_not_the_app() {
     home.write(&home.rust(), b"something else by that name");
     assert!(home.switch().unwrap_err().contains("is not the Rust app"));
     home.switch().unwrap_err();
+    home.write(&home.rust(), &RUST.mark());
+    // Nothing is switched that could not be switched back.
+    let other = home.root.join("build/Tower");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    home.write(&other, &SWIFT.mark());
+    std::fs::remove_file(home.link()).unwrap();
+    symlink(&other, home.link()).unwrap();
+    assert!(home.switch().unwrap_err().contains("another copy of the Swift app"));
+    assert_eq!(home.points_at(), other);
+    std::fs::remove_file(home.link()).unwrap();
+    symlink(home.swift(), home.link()).unwrap();
+    for program in [home.swift(), home.rust()] {
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(home.switch().unwrap_err().contains("is not allowed to run"), "{}", program.display());
+        if program == home.swift() {
+            assert!(home.back().unwrap_err().contains("is not allowed to run"));
+        }
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     home.write(&home.swift(), b"another app called Tower");
+    assert!(home.switch().unwrap_err().contains("could not find the Swift app"));
     assert!(home.back().unwrap_err().contains("could not find the Swift app"));
     assert_eq!(home.points_at(), home.swift());
 }
@@ -321,11 +370,19 @@ fn a_server_that_fails_or_says_too_much_or_too_little_refuses() {
         ("echo '{\"id\":2,\"result\":{}}'; exit 0", "more than once"),
         ("echo '{\"id\":1,\"result\":{}}'; exit 0", "more than once"),
         ("echo 'not json'; exit 0", "could not read the Swift app's answer"),
+        ("while :; do echo '{}'; done", "did not end in time, so it was ended"),
         ("kill -ALRM $$", "failed (signal: 14"),
     ] {
         home.answers(3_600.0, last);
-        let said = home.check().expect_err(last);
+        let limits = Limits { end: Duration::from_secs(1), ..LIMITS };
+        let said = ask(Home::server(&home.swift()), limits).expect_err(last);
         assert!(said.contains(words), "{last}: {said}");
+    }
+    home.answers(3_600.0, "exit 0");
+    let good = std::fs::read_to_string(home.swift()).unwrap();
+    for error in ["{\"id\":1,\"error\":{\"code\":-1}}", "{\"id\":1,\"result\":{},\"error\":{\"code\":-1}}"] {
+        home.write(&home.swift(), good.replace("{\"id\":1,\"result\":{}}", error).as_bytes());
+        assert!(home.check().unwrap_err().contains("with an error"), "{error}");
     }
     home.swift_says("read q; echo '{\"id\":1,\"result\":{}}'; exit 0");
     assert!(home.check().unwrap_err().contains("ended early"));
@@ -340,6 +397,27 @@ fn a_slow_answer_refuses_and_is_left_to_finish() {
     let said = ask(Home::server(&home.swift()), limits).unwrap_err();
     assert!(said.contains("did not answer within") && said.contains("It has ended") && said.contains("one sign-in"), "{said}");
     assert!(home.root.join("finished").exists(), "it was killed in the middle of a question");
+}
+
+/// However fast it talks: a line that waits does not count once the time is up.
+#[test]
+fn no_line_is_taken_after_the_deadline() {
+    let (say, lines) = sync_channel(1);
+    say.send("one more").unwrap();
+    assert_eq!(next(&lines, Instant::now()), Err(RecvTimeoutError::Timeout));
+    assert_eq!(next(&lines, Instant::now() + Duration::from_secs(60)), Ok("one more"));
+}
+
+/// Talking without end is not an answer, and does not hold the limit off.
+#[test]
+fn a_server_that_never_stops_talking_meets_the_limit() {
+    let home = Home::new("talk");
+    home.swift_says("read q; while :; do echo '{\"note\":1}'; done");
+    let limits = Limits { answer: Duration::from_millis(500), ..LIMITS };
+    let start = Instant::now();
+    let said = ask(Home::server(&home.swift()), limits).unwrap_err();
+    assert!(said.contains("did not answer within"), "{said}");
+    assert!(start.elapsed() < Duration::from_secs(15));
 }
 
 /// Every question answered and it still does not end: only then is it ended, and
