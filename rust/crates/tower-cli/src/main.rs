@@ -63,7 +63,7 @@ fn main() {
         }
         "mcp" => {
             let store = Store::live(dir);
-            stop::when_idle(store.clone());
+            stop::when_idle();
             let service = tower_mcp::surface::Service {
                 store,
                 now: apple_now,
@@ -76,7 +76,7 @@ fn main() {
             // mockup with invented data; it reads no keychain either way
             // beyond the account-name lookup the title needs.
             let store = Store::live(dir);
-            stop::when_idle(store.clone());
+            stop::when_idle();
             match tower_ui::run(store) {
                 Ok(()) => exit(0),
                 Err(e) => {
@@ -141,12 +141,12 @@ fn main() {
             }
         }
         "swift-renewal-idle" => {
-            // For the switch script: reads the Swift app's tower_seats answer on
-            // stdin and says whether it is a good moment to stop it. Reads
+            // For the switch script: reads the Swift app's seat and account
+            // answers on stdin and says whether it is a good moment to stop it. Reads
             // nothing else.
             let spare = args.get(1).and_then(|m| m.parse::<f64>().ok()).filter(|m| *m >= 10.0);
             let Some(spare) = spare else {
-                eprintln!("usage: swift-renewal-idle <spare minutes, 10 or more>  (the tower_seats answer on stdin)");
+                eprintln!("usage: swift-renewal-idle <spare minutes, 10 or more>  (the tower_seats and tower_accounts answers on stdin)");
                 exit(2);
             };
             let mut answer = String::new();

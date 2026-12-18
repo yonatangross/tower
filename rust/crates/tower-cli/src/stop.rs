@@ -19,11 +19,11 @@ extern "C" fn on_term(_signum: i32) {
 }
 
 /// From here on SIGTERM means "stop when no renewal is under way".
-pub fn when_idle(store: tower_store::Store) {
+pub fn when_idle() {
     unsafe { signal(SIGTERM, on_term) };
-    std::thread::spawn(move || loop {
+    std::thread::spawn(|| loop {
         if ASKED.load(Ordering::SeqCst) {
-            tower_refresh::exit_when_idle(&store);
+            tower_refresh::exit_when_idle();
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     });

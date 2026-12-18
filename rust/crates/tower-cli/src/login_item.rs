@@ -15,7 +15,7 @@ pub fn agent_path(home: &Path) -> PathBuf {
 }
 
 /// launchd restarts the app after a crash and leaves it closed after a Quit. On
-/// a stop it gives the app three minutes: the app ends between seat renewals.
+/// a stop it gives the app three minutes, far more than one renewal can take.
 pub fn agent_plist(binary: &Path) -> String {
     let binary = binary
         .to_string_lossy()

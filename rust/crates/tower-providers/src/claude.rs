@@ -89,6 +89,18 @@ pub fn parse_iso_date(s: &str) -> Option<AppleTime> {
     let hour: i64 = s.get(11..13)?.parse().ok()?;
     let min: i64 = s.get(14..16)?.parse().ok()?;
     let sec: i64 = s.get(17..19)?.parse().ok()?;
+    // 31 February is no date: the arithmetic below would read it as 3 March.
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let last_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=last_day).contains(&day) || !(0..24).contains(&hour) || !(0..60).contains(&min) || !(0..=60).contains(&sec) {
+        return None;
+    }
     let mut unix = days_from_civil(year, month, day) * 86_400 + hour * 3600 + min * 60 + sec;
 
     let rest = &s[19..];

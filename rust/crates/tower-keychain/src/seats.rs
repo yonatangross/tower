@@ -543,8 +543,9 @@ fn read_bundles(io: &dyn SeatOs) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The bundle's seats, without those this build already holds byte for byte
-/// and those whose own item it cannot read (a copy could not replace it). The
+/// The bundle's seats, without those whose own item this build cannot read (a
+/// copy could not replace it). One it already holds byte for byte is listed too:
+/// the caller has to see that another bundle disagrees with it. The
 /// ownership rule is the Swift app's: label v1, and a service pinned to the
 /// account.
 fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
@@ -564,7 +565,6 @@ fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
             let data = base64::engine::general_purpose::STANDARD.decode(&e.data).ok()?;
             Some(SeatRecord { service: e.service, account: e.account, label: e.label, data })
         })
-        .filter(|s| !readout.records.iter().any(|r| r.account.eq_ignore_ascii_case(&s.account) && r.data == s.data))
         .collect()
 }
 
@@ -734,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_gives_only_owned_seats_this_build_does_not_match() {
+    fn a_bundle_gives_only_owned_seats_this_build_can_replace() {
         let entry = |account: &str, service: String, label: &str| {
             serde_json::json!({"service": service, "account": account, "label": label, "data": "cGF5bG9hZA=="})
         };
@@ -764,8 +764,8 @@ mod tests {
             pending: vec![],
         };
         let accounts = |seats: &[SeatRecord]| seats.iter().map(|s| s.account.clone()).collect::<Vec<_>>();
-        let expected = vec!["new@example.com", "held@example.com"];
-        assert_eq!(accounts(&bundled_seats(&bundle, &readout)), expected, "same, locked, posing and foreign stay out");
+        let expected = vec!["new@example.com", "held@example.com", "same@example.com"];
+        assert_eq!(accounts(&bundled_seats(&bundle, &readout)), expected, "locked, posing and foreign stay out");
 
         // A background scan never opens the bundle; re-trust lists the seat
         // as pending and writes nothing itself.

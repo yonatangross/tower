@@ -52,14 +52,9 @@ fn with_state<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
 }
 
 /// Quit, but not in the middle of a seat renewal. Off the main thread: the
-/// wait is as long as the poll that is under way.
+/// wait is as long as the one renewal that is under way.
 pub fn quit_when_idle() {
-    match with_state(|state| state.store.clone()) {
-        Some(store) => {
-            std::thread::spawn(move || tower_refresh::exit_when_idle(&store));
-        }
-        None => std::process::exit(0),
-    }
+    std::thread::spawn(|| tower_refresh::exit_when_idle());
 }
 
 /// User-initiated Keychain re-trust, followed by one immediate refresh when

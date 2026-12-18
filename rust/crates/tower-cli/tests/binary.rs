@@ -102,44 +102,49 @@ fn the_menu_bar_app_does_not_start_beside_the_swift_one() {
     refuses_while_held(".gui-instance.lock");
 }
 
-/// Every seat renewal holds the seat lock until its new token is saved, so an
-/// app that exits only once it has that lock cannot lose one.
+/// A stop signal ends the server cleanly, and does not hang on a seat lock that
+/// will not open or that another process holds: what is under way there does not
+/// end with this process. The wait for this process's own renewal is tested in
+/// tower-refresh, where one can be invented.
 #[test]
-fn a_stop_signal_waits_for_the_seat_lock() {
-    let store = demo_store("stop");
-    let lock = std::fs::File::create(store.join(".seat-keychain.lock")).unwrap();
-    lock.lock().unwrap();
-    let mut child = tower(&store)
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // It answers a call, so it is past its start before the signal comes.
-    use std::io::{BufRead, Write};
-    let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let term = Command::new("/bin/kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(term.success());
-    std::thread::sleep(Duration::from_millis(700));
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "it ended while a renewal could be unsaved"
-    );
-    drop(lock);
-    let out = finish(child, Duration::from_secs(5)).expect("it ends once the lock is free");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "a clean end, not a death by signal"
-    );
-    drop(stdin);
-    let _ = std::fs::remove_dir_all(&store);
+fn a_stop_signal_is_a_clean_end_whatever_the_seat_lock_is() {
+    for broken in [false, true] {
+        let store = demo_store(if broken { "stop-broken" } else { "stop-held" });
+        let path = store.join(".seat-keychain.lock");
+        let _held = if broken {
+            std::fs::create_dir(&path).unwrap();
+            None
+        } else {
+            let lock = std::fs::File::create(&path).unwrap();
+            lock.lock().unwrap();
+            Some(lock)
+        };
+        let mut child = tower(&store)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It answers a call, so it is past its start before the signal comes.
+        use std::io::{BufRead, Write};
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let term = Command::new("/bin/kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(term.success());
+        let out = finish(child, Duration::from_secs(5)).expect("it ends");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "a clean end, not a death by signal"
+        );
+        drop(stdin);
+        let _ = std::fs::remove_dir_all(&store);
+    }
 }
