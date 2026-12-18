@@ -227,42 +227,74 @@ fn an_agent_that_mentions_tower_refuses_until_it_is_off() {
 #[test]
 fn the_way_back_counts_the_servers_on_its_last_look() {
     let home = Home::new("late server");
-    home.switch().unwrap();
-    let looks = std::cell::Cell::new(0);
-    let said = home.with(|real| {
-        let late = |_: &App| {
-            looks.set(looks.get() + 1);
-            let late = looks.get() > 1;
-            Ok(Running { servers: usize::from(late), server_pids: if late { vec![4242] } else { vec![] }, ..Default::default() })
-        };
-        to_swift(&Mac { running: &late, home: real.home.clone(), agent_folders: real.agent_folders.clone(), ..*real })
-    });
-    // Either a look before the link moved refused, or the look after it names the server.
-    match said {
-        Err(why) => {
-            assert!(why.contains("still run the Rust app"), "{why}");
-            assert_eq!(home.points_at(), home.rust());
-        }
-        Ok(said) => {
-            assert!(said.contains("Warning") && said.contains("4242") && said.contains("restart"), "no word of a late server: {said}");
-        }
+    // A server that shows only after the link moved, or a look that does not read:
+    // the link goes back to the Rust app and the way back refuses.
+    let late = |n: usize| -> Result<Running, String> {
+        let late = n > 1;
+        Ok(Running { servers: usize::from(late), server_pids: if late { vec![4242] } else { vec![] }, ..Default::default() })
+    };
+    let blind = |n: usize| -> Result<Running, String> {
+        if n > 1 { Err("cannot list the processes".to_string()) } else { Ok(Running::default()) }
+    };
+    for (what, look, words) in [
+        ("a late server", &late as &dyn Fn(usize) -> Result<Running, String>, "4242"),
+        ("a blind look", &blind, "cannot list the processes"),
+    ] {
+        home.switch().unwrap();
+        let looks = std::cell::Cell::new(0);
+        let said = home.with(|real| {
+            let running = |_: &App| {
+                looks.set(looks.get() + 1);
+                look(looks.get())
+            };
+            to_swift(&Mac { running: &running, home: real.home.clone(), agent_folders: real.agent_folders.clone(), ..*real })
+        });
+        let why = said.expect_err(&format!("the way back passed {what}"));
+        assert!(why.contains(words) && why.contains("put back"), "{what}: {why}");
+        assert_eq!(home.points_at(), home.rust(), "{what}: the link stayed at the Swift app");
     }
-    // A look after the move that does not read is said too.
-    home.switch().unwrap();
-    let looks = std::cell::Cell::new(0);
-    let said = home.with(|real| {
-        let blind = |_: &App| {
-            looks.set(looks.get() + 1);
-            if looks.get() > 1 { Err("cannot list the processes".to_string()) } else { Ok(Running::default()) }
-        };
-        to_swift(&Mac { running: &blind, home: real.home.clone(), agent_folders: real.agent_folders.clone(), ..*real })
-    });
-    let said = said.unwrap();
-    assert!(said.contains("Warning") && said.contains("cannot list the processes"), "{said}");
-    // And a server on that one look refuses.
-    home.switch().unwrap();
+    // A server on the look before the move refuses before anything moves.
     *home.running.borrow_mut() = Ok(Running { servers: 1, ..Default::default() });
     assert!(home.back().unwrap_err().contains("still run the Rust app"));
+}
+
+/// Reading the LaunchAgents takes time, and a server can start meanwhile. The look
+/// at the processes comes after it, right before the link moves.
+#[test]
+fn a_server_that_starts_while_the_agents_are_read_is_seen() {
+    let home = Home::new("agents then look");
+    home.switch().unwrap();
+    home.agent("a.plist", &[home.swift().to_str().unwrap()]);
+    let started = std::cell::Cell::new(false);
+    let said = home.with(|real| {
+        let state = |_: &Path| {
+            started.set(true);
+            AgentState::NotAllowed
+        };
+        let running = |_: &App| Ok(Running { servers: usize::from(started.get()), ..Default::default() });
+        to_swift(&Mac {
+            running: &running,
+            agent_state: &state,
+            home: real.home.clone(),
+            agent_folders: real.agent_folders.clone(),
+            ..*real
+        })
+    });
+    assert!(said.expect_err("a server that started during the agent read passed").contains("still run the Rust app"));
+    assert_eq!(home.points_at(), home.rust());
+}
+
+/// Each direction names the app whose agents may come back.
+#[test]
+fn a_refused_agent_goes_back_only_for_the_app_the_link_leads_to() {
+    let home = Home::new("agent per way");
+    home.agent("a.plist", &[home.swift().to_str().unwrap()]);
+    assert!(home.switch().unwrap_err().contains("only if it starts the Rust app"));
+    std::fs::remove_file(home.root.join("Library/LaunchAgents/a.plist")).unwrap();
+    home.switch().unwrap();
+    home.agent("a.plist", &[home.rust().to_str().unwrap()]);
+    let said = home.back().unwrap_err();
+    assert!(said.contains("only if it starts the Swift app") && !said.contains("Rust app\""), "{said}");
 }
 
 /// The refusal never tells to put back a file that starts the Swift app.

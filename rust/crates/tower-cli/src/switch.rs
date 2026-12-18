@@ -334,7 +334,9 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
         return Err(format!("{} is not {}", target.display(), to.name));
     }
     runs(target)?;
-    // The one look at the processes, the last before the link moves.
+    // The agents first: reading them takes time, and a server can start meanwhile.
+    no_agent_mentions_tower(mac, (to.name == RUST.name).then_some(target))?;
+    // Then the look at the processes, right before the link moves.
     let running = (mac.running)(from)?;
     running.only_servers(from)?;
     if to.name == SWIFT.name && running.servers > 0 {
@@ -345,7 +347,6 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
             running.servers
         ));
     }
-    no_agent_mentions_tower(mac, (to.name == RUST.name).then_some(target))?;
 
     let link = mac.link();
     let old = read_link(&link)?;
@@ -358,31 +359,29 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
         return Ok((format!("{} already points at {}. Nothing was changed.", link.display(), to.name), running.servers));
     }
     relink(&link, &old, target, &|_| Ok(()))?;
-    let mut moved = format!("{} now points at {}.", link.display(), to.name);
     if to.name == SWIFT.name {
-        moved.push_str(&late_servers(mac));
+        if let Some(why) = late_servers(mac) {
+            // Back to how it was: the Rust app's servers and the Rust app's link.
+            return Err(match relink(&link, target, &old, &|_| Ok(())) {
+                Ok(()) => format!("{why}, so the link was put back to the Rust app. Close that session, then run this again"),
+                Err(undo) => format!("{why}, and the link could not be put back ({undo}). Run tower-rs switch now"),
+            });
+        }
     }
-    Ok((moved, running.servers))
+    Ok((format!("{} now points at {}.", link.display(), to.name), running.servers))
 }
 
-/// A server can start between the last look and the move. One more look after it
-/// cannot undo that, but it says so, and which process to end.
-fn late_servers(mac: &Mac) -> String {
-    let look = (mac.running)(&RUST).and_then(|r| if r.unclear.is_empty() { Ok(r) } else { Err(r.unclear.join("; ")) });
-    match look {
-        Ok(r) if r.servers == 0 => String::new(),
-        Ok(r) => {
+/// A server can still start between the last look and the move. One more look after
+/// it finds one, or cannot tell, and the caller undoes the move.
+fn late_servers(mac: &Mac) -> Option<String> {
+    match (mac.running)(&RUST) {
+        Ok(r) if r.servers == 0 && r.unclear.is_empty() => None,
+        Ok(r) if r.servers > 0 => {
             let pids = r.server_pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
-            format!(
-                "\nWarning: {} `tower mcp` server(s) of the Rust app started while the link moved (process {pids}). \
-                 Each can renew a seat beside the Swift app: restart the session that started it now.",
-                r.servers
-            )
+            Some(format!("a `tower mcp` server of the Rust app started while the link moved (process {pids})"))
         }
-        Err(why) => format!(
-            "\nWarning: the look for Rust servers after the move did not read ({why}). \
-             Check that no session runs `tower mcp` from the Rust app, and restart any that does."
-        ),
+        Ok(r) => Some(format!("the look for Rust servers after the move did not read ({})", r.unclear.join("; "))),
+        Err(why) => Some(format!("the look for Rust servers after the move did not read ({why})")),
     }
 }
 
@@ -459,8 +458,9 @@ fn no_agent_mentions_tower(mac: &Mac, ours: Option<&Path>) -> Result<(), String>
             };
             return Err(format!(
                 "{} mentions Tower, and {says}. Turn it off in {SETTINGS}, or move that file out of its folder \
-                 and keep it: put it back after the switch only if it starts the Rust app",
-                file.display()
+                 and keep it: put it back after the switch only if it starts the {} app",
+                file.display(),
+                if ours.is_some() { "Rust" } else { "Swift" }
             ));
         }
     }

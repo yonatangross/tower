@@ -109,7 +109,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 261 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 263 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
@@ -200,8 +200,9 @@ Swift app beside the Rust one, and both would renew the same seats.
 2. Close every Claude Code, Codex and Cursor session that uses Tower, then point `tower`
    at the Swift app from a plain terminal. It refuses while any `tower mcp` server still
    runs the Rust app: such a server would renew the same seats as the Swift app. It looks
-   once more after the move; if it prints a warning that a server started meanwhile,
-   restart the session it names at once.
+   once more after the move. If a server started meanwhile, or that look does not read,
+   it puts the link back to the Rust app and refuses: close the session it names and run
+   it again.
 
    ```bash
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch back
