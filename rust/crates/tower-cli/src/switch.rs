@@ -358,7 +358,32 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
         return Ok((format!("{} already points at {}. Nothing was changed.", link.display(), to.name), running.servers));
     }
     relink(&link, &old, target, &|_| Ok(()))?;
-    Ok((format!("{} now points at {}.", link.display(), to.name), running.servers))
+    let mut moved = format!("{} now points at {}.", link.display(), to.name);
+    if to.name == SWIFT.name {
+        moved.push_str(&late_servers(mac));
+    }
+    Ok((moved, running.servers))
+}
+
+/// A server can start between the last look and the move. One more look after it
+/// cannot undo that, but it says so, and which process to end.
+fn late_servers(mac: &Mac) -> String {
+    let look = (mac.running)(&RUST).and_then(|r| if r.unclear.is_empty() { Ok(r) } else { Err(r.unclear.join("; ")) });
+    match look {
+        Ok(r) if r.servers == 0 => String::new(),
+        Ok(r) => {
+            let pids = r.server_pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+            format!(
+                "\nWarning: {} `tower mcp` server(s) of the Rust app started while the link moved (process {pids}). \
+                 Each can renew a seat beside the Swift app: restart the session that started it now.",
+                r.servers
+            )
+        }
+        Err(why) => format!(
+            "\nWarning: the look for Rust servers after the move did not read ({why}). \
+             Check that no session runs `tower mcp` from the Rust app, and restart any that does."
+        ),
+    }
 }
 
 fn read_link(link: &Path) -> Result<PathBuf, String> {

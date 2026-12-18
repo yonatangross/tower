@@ -232,18 +232,33 @@ fn the_way_back_counts_the_servers_on_its_last_look() {
     let said = home.with(|real| {
         let late = |_: &App| {
             looks.set(looks.get() + 1);
-            Ok(Running { servers: usize::from(looks.get() > 1), ..Default::default() })
+            let late = looks.get() > 1;
+            Ok(Running { servers: usize::from(late), server_pids: if late { vec![4242] } else { vec![] }, ..Default::default() })
         };
         to_swift(&Mac { running: &late, home: real.home.clone(), agent_folders: real.agent_folders.clone(), ..*real })
     });
-    // Either that later look refused, or no look came after the one that decided.
+    // Either a look before the link moved refused, or the look after it names the server.
     match said {
         Err(why) => {
             assert!(why.contains("still run the Rust app"), "{why}");
             assert_eq!(home.points_at(), home.rust());
         }
-        Ok(_) => assert_eq!(looks.get(), 1, "the way back looked again and let a server through"),
+        Ok(said) => {
+            assert!(said.contains("Warning") && said.contains("4242") && said.contains("restart"), "no word of a late server: {said}");
+        }
     }
+    // A look after the move that does not read is said too.
+    home.switch().unwrap();
+    let looks = std::cell::Cell::new(0);
+    let said = home.with(|real| {
+        let blind = |_: &App| {
+            looks.set(looks.get() + 1);
+            if looks.get() > 1 { Err("cannot list the processes".to_string()) } else { Ok(Running::default()) }
+        };
+        to_swift(&Mac { running: &blind, home: real.home.clone(), agent_folders: real.agent_folders.clone(), ..*real })
+    });
+    let said = said.unwrap();
+    assert!(said.contains("Warning") && said.contains("cannot list the processes"), "{said}");
     // And a server on that one look refuses.
     home.switch().unwrap();
     *home.running.borrow_mut() = Ok(Running { servers: 1, ..Default::default() });

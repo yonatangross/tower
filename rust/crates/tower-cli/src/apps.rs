@@ -65,6 +65,8 @@ extern "C" {
 pub struct Running {
     /// `tower mcp` servers.
     pub servers: usize,
+    /// Their process numbers, to name in a warning.
+    pub server_pids: Vec<i32>,
     /// Everything else: the menu bar app, or a command under way.
     pub others: usize,
     /// Processes that could not be told, and why. Never "none".
@@ -133,7 +135,10 @@ fn judge(
         };
         match verdict {
             Ok(None) => {}
-            Ok(Some(args)) if args.get(1).is_some_and(|a| a == "mcp") => found.servers += 1,
+            Ok(Some(args)) if args.get(1).is_some_and(|a| a == "mcp") => {
+                found.servers += 1;
+                found.server_pids.push(pid);
+            }
             Ok(Some(_)) => found.others += 1,
             Err(why) => found.unclear.push(format!("{} (process {pid}): {why}", name(pid).unwrap_or("?".into()))),
         }
