@@ -74,7 +74,7 @@ impl TowerNavigation {
 /// the same operations the MCP tools perform, never anything web-invented.
 fn handle_verb(verb: &str) {
     match verb {
-        "quit" => std::process::exit(0),
+        "quit" => crate::app::quit_when_idle(),
         _ if verb.starts_with("panel-height:") => {
             if let Ok(height) = verb.trim_start_matches("panel-height:").parse::<f64>() {
                 crate::app::fit_panel_height(height);

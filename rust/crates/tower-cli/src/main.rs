@@ -6,6 +6,7 @@
 
 mod login_item;
 mod rotate;
+mod stop;
 
 use std::io::{BufReader, Write};
 use std::process::exit;
@@ -62,6 +63,7 @@ fn main() {
         }
         "mcp" => {
             let store = Store::live(dir);
+            stop::when_idle(store.clone());
             let service = tower_mcp::surface::Service {
                 store,
                 now: apple_now,
@@ -74,6 +76,7 @@ fn main() {
             // mockup with invented data; it reads no keychain either way
             // beyond the account-name lookup the title needs.
             let store = Store::live(dir);
+            stop::when_idle(store.clone());
             match tower_ui::run(store) {
                 Ok(()) => exit(0),
                 Err(e) => {
@@ -137,6 +140,29 @@ fn main() {
                 }
             }
         }
+        "swift-renewal-idle" => {
+            // For the switch script: reads the Swift app's tower_seats answer on
+            // stdin and says whether it is a good moment to stop it. Reads
+            // nothing else.
+            let spare = args.get(1).and_then(|m| m.parse::<f64>().ok()).filter(|m| *m >= 10.0);
+            let Some(spare) = spare else {
+                eprintln!("usage: swift-renewal-idle <spare minutes, 10 or more>  (the tower_seats answer on stdin)");
+                exit(2);
+            };
+            let mut answer = String::new();
+            let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut answer);
+            let now = apple_now() + tower_core::APPLE_EPOCH_OFFSET;
+            let verdict = read
+                .map_err(|e| format!("the Swift app's answer did not read: {e}"))
+                .and_then(|_| tower_refresh::idle::swift_renewal_idle(&answer, spare * 60.0, now));
+            match verdict {
+                Ok(line) => println!("{line}"),
+                Err(why) => {
+                    eprintln!("{why}");
+                    exit(1);
+                }
+            }
+        }
         "switch-final" => {
             // The operator's word that the Swift app is not coming back: its
             // copied seats may now be renewed here, which ends them there.
@@ -179,7 +205,7 @@ fn main() {
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, switch-final, login-item, selftest, ui");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, swift-renewal-idle, switch-final, login-item, selftest, ui");
             exit(2);
         }
     }

@@ -73,7 +73,7 @@ Checked on 2026-12-17. Re-check before quoting it.
 | Store load/save, atomic writes, row-by-row decode | ported, tested |
 | Provider probes: Claude, Codex (live app-server), Cursor, OpenRouter | working |
 | Renewal of remembered seats from the refresh token, one process at a time | working |
-| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written. Re-trust takes the version whose token ends latest, so after going back and switching again the Swift app's newer seat replaces the old copy, and an older one never replaces a seat this app renewed. A copied seat is not renewed until `tower-rs switch-final`: until then the Swift app still holds a working refresh token for it. Re-trust saves the hold before it copies any seat, under the seat lock; without that lock no seat is read, copied, renewed or removed; Forget reads the keychain fresh, never the scan cache. A demo store does no seat work at all. A hold file that will not read holds every seat |
+| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written. A seat already here is replaced only while its renewal hold is on, when the Swift app's version must be the live one; once this app may have renewed it, or when two bundles disagree, the seat here stays (a later expiry does not prove a later token). A copied seat is not renewed until `tower-rs switch-final`: until then the Swift app still holds a working refresh token for it. Re-trust saves the hold before it copies any seat, under the seat lock; without that lock no seat is read, copied, renewed or removed; Forget reads the keychain fresh, never the scan cache. A demo store does no seat work at all. A hold file that will not read holds every seat |
 | A renewed token that did not save | named on the seat's row; `tower_renew` answers NotSaved |
 | The CLI credential read through `/usr/bin/security` | bounded at 15 s, so a dialog nobody answers cannot stall a poll |
 | Remembering a seat on its first sign-in | **not yet** |
@@ -110,7 +110,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 206 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 210 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
@@ -131,22 +131,32 @@ TOWER_DEMO=1 TOWER_SUPPORT_DIR=/tmp/tower-demo ./target/debug/tower-rs mcp
 ## Switching a Mac from the Swift app
 
 ```bash
-rust/scripts/build-app-rs.sh                          # after cargo build --release
-rust/scripts/switch-to-rust.sh                        # dry run: prints every step, changes nothing
-rust/scripts/switch-to-rust.sh --apply                # the switch; undoes itself if a step fails
-rust/scripts/switch-to-rust.sh --back --apply         # the way back
+rust/scripts/build-app-rs.sh                                              # after cargo build --release
+rust/scripts/switch-to-rust.sh --old-agent <label>                        # dry run: changes nothing
+rust/scripts/switch-to-rust.sh --apply --old-agent <label>                # the switch; undoes itself if a step fails
+rust/scripts/switch-to-rust.sh --back --apply                             # the way back; safe to run again
 ```
 
-The app being stopped is stopped under the seat lock, so it cannot be cut off
-between renewing a seat and saving it; without the lock the script refuses.
+`<label>` is the LaunchAgent that starts `Tower.app`. If another process serves
+`tower mcp` to several sessions from a LaunchAgent, name it with `--mcp-agent`.
+
+The Swift app asks the provider for a new token before it takes the seat lock, so
+holding that lock does not make it safe to stop. Right before each stop the script
+asks the Swift app when its seats fall due, and refuses unless every one is at least
+10 minutes away; an answer that is missing, old or unreadable refuses too.
+**What is left:** the Swift app also renews when the provider rejects a token early,
+which nothing outside can see. If that happens at the moment of the stop, it costs one
+sign-in for that seat. The Rust app and its MCP server end between renewals by
+themselves when they get a stop signal.
+
 `Tower.app`, its LaunchAgent file and the seats it remembers are left as they are.
 After the switch, Re-trust copies those seats (choose Allow, not Always Allow), and
 `tower-rs switch-final` is the point after which the way back costs a sign-in per
-seat. If another process serves `tower mcp` to several sessions from a LaunchAgent,
-name it with `--mcp-agent`.
+seat. The way back starts the Swift app and sees it run before it puts anything else
+back; if it does not start, the Rust app is started again.
 
 `rust/scripts/test-switch.sh` runs the dry run, the switch, the way back and the
-failures in a scratch home with a fake `launchctl`.
+failures in a scratch home with an invented launchd and process list.
 
 ## Golden fixtures
 

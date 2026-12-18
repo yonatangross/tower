@@ -443,17 +443,26 @@ pub mod fake {
         }
     }
 
-    pub struct Installed;
+    /// The scan cache is process-wide and tests run on threads: one test at a
+    /// time has a keychain installed, and it starts with no cached scan.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub struct Installed {
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
 
     impl Drop for Installed {
         fn drop(&mut self) {
             FAKE_OS.with(|f| *f.borrow_mut() = None);
+            forget_cached_scan();
         }
     }
 
     pub fn install(os: std::rc::Rc<dyn SeatOs>) -> Installed {
+        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         FAKE_OS.with(|f| *f.borrow_mut() = Some(os));
-        Installed
+        forget_cached_scan();
+        Installed { _turn: turn }
     }
 }
 

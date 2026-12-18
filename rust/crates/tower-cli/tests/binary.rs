@@ -101,3 +101,45 @@ fn the_menu_bar_app_does_not_start_beside_another_rust_one() {
 fn the_menu_bar_app_does_not_start_beside_the_swift_one() {
     refuses_while_held(".gui-instance.lock");
 }
+
+/// Every seat renewal holds the seat lock until its new token is saved, so an
+/// app that exits only once it has that lock cannot lose one.
+#[test]
+fn a_stop_signal_waits_for_the_seat_lock() {
+    let store = demo_store("stop");
+    let lock = std::fs::File::create(store.join(".seat-keychain.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut child = tower(&store)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It answers a call, so it is past its start before the signal comes.
+    use std::io::{BufRead, Write};
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let term = Command::new("/bin/kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(term.success());
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "it ended while a renewal could be unsaved"
+    );
+    drop(lock);
+    let out = finish(child, Duration::from_secs(5)).expect("it ends once the lock is free");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a clean end, not a death by signal"
+    );
+    drop(stdin);
+    let _ = std::fs::remove_dir_all(&store);
+}

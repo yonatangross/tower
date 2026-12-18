@@ -51,6 +51,17 @@ fn with_state<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
     })
 }
 
+/// Quit, but not in the middle of a seat renewal. Off the main thread: the
+/// wait is as long as the poll that is under way.
+pub fn quit_when_idle() {
+    match with_state(|state| state.store.clone()) {
+        Some(store) => {
+            std::thread::spawn(move || tower_refresh::exit_when_idle(&store));
+        }
+        None => std::process::exit(0),
+    }
+}
+
 /// User-initiated Keychain re-trust, followed by one immediate refresh when
 /// the read is permitted. The store clone is taken on the main thread because
 /// UiState is thread-local; Keychain and network work then stay off it.
@@ -79,7 +90,7 @@ define_class!(
 
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: &NSObject) {
-            std::process::exit(0);
+            quit_when_idle();
         }
 
         #[unsafe(method(retrust:))]

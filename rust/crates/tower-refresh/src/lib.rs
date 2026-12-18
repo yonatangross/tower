@@ -6,6 +6,7 @@
 //! keychain write path (#75); this covers the machine's active login, which is
 //! the seat every session actually rides.
 
+pub mod idle;
 pub mod roster;
 
 use tower_core::snapshot::apple_now;
@@ -339,7 +340,10 @@ fn retrust_locked(
     copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
 ) -> Result<tower_keychain::seats::SeatReadout, String> {
     let mut readout = read()?;
-    let pending = newest_seats(std::mem::take(&mut readout.pending), &readout.records);
+    let held = store
+        .held_renewals()
+        .map_err(|e| format!("the renewal hold did not read ({e}), so no seat was copied"))?;
+    let pending = seats_to_copy(std::mem::take(&mut readout.pending), &readout.records, &held);
     let accounts: Vec<String> = pending.iter().map(|p| p.account.clone()).collect();
     store
         .hold_renewals(&accounts)
@@ -359,31 +363,40 @@ fn retrust_locked(
     Ok(readout)
 }
 
-/// Which of the Swift app's seats to copy: per account the one whose token
-/// ends latest, and only when that is later than this app's own copy. Every
-/// sign-in and renewal moves that end forward, so it tells the live token from
-/// the spent one whichever app renewed last. A version with no readable end
-/// never replaces a copy that is already here.
-fn newest_seats(
+/// Which of the Swift app's seats to copy. One this app has no item for is
+/// copied. One it has is replaced only while its renewal hold is on: a held
+/// copy was never renewed here, so the Swift app's version is the live one.
+/// Without the hold either app may have renewed last, and with two differing
+/// versions in two bundles nothing says which is live; the local seat stays. A
+/// token's expiry decides neither, because the provider picks its length.
+fn seats_to_copy(
     pending: Vec<tower_keychain::seats::SeatRecord>,
     own: &[tower_keychain::seats::SeatRecord],
+    held: &[String],
 ) -> Vec<tower_keychain::seats::SeatRecord> {
-    let ends = |data: &[u8]| {
-        roster::decode_seat_payload(data).and_then(|c| c.expires_at_unix).unwrap_or(f64::NEG_INFINITY)
+    use tower_keychain::seats::SeatRecord;
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let ends = |r: &SeatRecord| {
+        roster::decode_seat_payload(&r.data).and_then(|c| c.expires_at_unix).unwrap_or(f64::NEG_INFINITY)
     };
-    let mut newest: Vec<tower_keychain::seats::SeatRecord> = Vec::new();
-    for seat in pending {
-        let same = |r: &tower_keychain::seats::SeatRecord| r.account.eq_ignore_ascii_case(&seat.account);
-        if own.iter().any(|r| same(r) && ends(&r.data) >= ends(&seat.data)) {
-            continue;
-        }
-        match newest.iter_mut().find(|r| same(r)) {
-            Some(kept) if ends(&kept.data) >= ends(&seat.data) => {}
-            Some(kept) => *kept = seat,
-            None => newest.push(seat),
+    let mut accounts: Vec<String> = Vec::new();
+    for p in &pending {
+        if !accounts.iter().any(|a| same(a, &p.account)) {
+            accounts.push(p.account.clone());
         }
     }
-    newest
+    accounts
+        .iter()
+        .filter_map(|account| {
+            let versions: Vec<&SeatRecord> = pending.iter().filter(|p| same(&p.account, account)).collect();
+            if own.iter().any(|r| same(&r.account, account)) {
+                let ordered = versions.len() == 1 && held.iter().any(|h| same(h, account));
+                return ordered.then(|| versions[0].clone());
+            }
+            // No local seat to lose: the likeliest of several is the best there is.
+            versions.into_iter().max_by(|a, b| ends(a).total_cmp(&ends(b))).cloned()
+        })
+        .collect()
 }
 
 /// Run seat work only while this process holds the seat lock, released when
@@ -402,6 +415,14 @@ fn with_seat_lock<T>(store: &Store, work: impl FnOnce() -> T) -> Result<T, Strin
 }
 
 const DEMO_SEATS: &str = "a demo store does no seat work; the seats are the real keychain's";
+
+/// End this process between seat renewals: wait for the seat lock, then exit
+/// still holding it. Every renewal keeps that lock until its new token is
+/// saved, so none is cut off. With no lock to take, no seat work runs either.
+pub fn exit_when_idle(store: &Store) -> ! {
+    let _seats = store.lock_seats();
+    std::process::exit(0)
+}
 
 /// Delete every Tower-owned seat item: the panel's Forget and the MCP tool.
 /// Under the seat lock and from a fresh read, never the scan cache, so a seat
@@ -1468,43 +1489,36 @@ mod tests {
         assert_eq!(readout.records.len(), 1, "replaced, not listed twice");
         assert_eq!(store.held_renewals().unwrap(), vec![seat]);
 
-        // Going back after switch-final and signing in there again: the newer
-        // seat comes over and is held like any other copy.
-        store.release_renewals().unwrap();
-        keychain.items.borrow_mut()[0] = bundle("third", 3_000);
-        retrust(&store).map(|_| ()).unwrap();
-        assert_eq!(own_token(&keychain, seat).as_deref(), Some("third"));
-        assert_eq!(store.held_renewals().unwrap(), vec![seat]);
         assert_eq!(keychain.items.borrow().iter().filter(|i| i.service == seat_service(seat)).count(), 1);
     }
 
-    /// After switch-final this app renews the seat, and the bundle it was
-    /// copied from goes stale. Re-trust must not bring the dead token back.
+    /// A later expiry does not prove a later token: the provider picks each
+    /// token's length. Only the hold does, because a held copy was never
+    /// renewed here. Without it the local seat stays.
     #[test]
-    fn retrust_never_replaces_a_seat_with_an_older_one() {
+    fn retrust_keeps_the_local_seat_unless_its_hold_proves_the_order() {
         use tower_keychain::seats::fake;
         let seat = "seat@example.com";
-        let store = scratch_store("older-bundle");
+        let store = scratch_store("unclear-order");
         let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
         let _installed = fake::install(keychain.clone());
-        // Two bundles, from two signers of the Swift app: the newest counts.
-        keychain.items.borrow_mut().extend([
-            swift_bundle("signer-a", &[(seat, dated_payload(seat, "older", 1_000))]),
-            swift_bundle("signer-b", &[(seat, dated_payload(seat, "newer", 2_000))]),
-        ]);
-        retrust(&store).map(|_| ()).unwrap();
-        assert_eq!(own_token(&keychain, seat).as_deref(), Some("newer"));
+        let bundle = |signer: &str, token: &str, expires| swift_bundle(signer, &[(seat, dated_payload(seat, token, expires))]);
 
+        // switch-final was run: both apps may have renewed since.
+        keychain.items.borrow_mut().push(bundle("signer-a", "copied", 1_000));
+        retrust(&store).map(|_| ()).unwrap();
         store.release_renewals().unwrap();
-        for item in keychain.items.borrow_mut().iter_mut() {
-            if item.service == tower_keychain::seats::seat_service(seat) {
-                item.data = dated_payload(seat, "renewed-here", 9_000);
-            }
-        }
+        keychain.items.borrow_mut()[0] = bundle("signer-a", "later-expiry", 9_000);
         let Ok(readout) = retrust(&store) else { panic!("re-trust failed") };
-        assert_eq!(own_token(&keychain, seat).as_deref(), Some("renewed-here"));
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"));
         assert!(readout.adopted.is_empty());
-        assert!(store.held_renewals().unwrap().is_empty(), "a seat this app owns alone is not held again");
+        assert!(store.held_renewals().unwrap().is_empty(), "a seat that was kept is not held again");
+
+        // Held, but two bundles disagree: nothing says which one is live.
+        store.hold_renewals(&[seat.to_string()]).unwrap();
+        keychain.items.borrow_mut().push(bundle("signer-b", "another", 5_000));
+        retrust(&store).map(|_| ()).unwrap();
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"));
     }
 
     /// The public Forget, against an invented keychain: a scan is cached, a

@@ -14,7 +14,8 @@ pub fn agent_path(home: &Path) -> PathBuf {
         .join(format!("{LABEL}.plist"))
 }
 
-/// launchd restarts the app after a crash and leaves it closed after a Quit.
+/// launchd restarts the app after a crash and leaves it closed after a Quit. On
+/// a stop it gives the app three minutes: the app ends between seat renewals.
 pub fn agent_plist(binary: &Path) -> String {
     let binary = binary
         .to_string_lossy()
@@ -29,6 +30,7 @@ pub fn agent_plist(binary: &Path) -> String {
 <key>ProgramArguments</key><array><string>{binary}</string><string>ui</string></array>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ExitTimeOut</key><integer>180</integer>
 <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 "#
@@ -80,6 +82,7 @@ mod tests {
             "Apps &amp; Tools/Tower-rs.app/Contents/MacOS/tower-rs</string><string>ui</string>"
         ));
         assert!(text.contains("<key>SuccessfulExit</key><false/>"));
+        assert!(text.contains("<key>ExitTimeOut</key><integer>180</integer>"));
         assert_eq!(
             run(Some("status"), &home, app).unwrap(),
             "start at login: on"
