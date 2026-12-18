@@ -200,9 +200,14 @@ Swift app beside the Rust one, and both would renew the same seats.
 2. Close every Claude Code, Codex and Cursor session that uses Tower, then point `tower`
    at the Swift app from a plain terminal. It refuses while any `tower mcp` server still
    runs the Rust app: such a server would renew the same seats as the Swift app. It looks
-   once more after the move. If a server started meanwhile, or that look does not read,
-   it puts the link back to the Rust app and refuses: close the session it names and run
+   once more after the move. If any Rust process started meanwhile, or that look does not
+   read, it puts the link back to the Rust app and refuses: close what it names and run
    it again.
+
+   The way back moves only the `tower` link. An MCP registration that names `tower-rs`
+   itself (as in the install steps: `~/.local/bin/tower-rs mcp`) still starts the Rust
+   app afterwards, beside the Swift one. Remove such registrations from Claude Code, Codex
+   and Cursor before this step, or point them at `~/.local/bin/tower`.
 
    ```bash
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch back

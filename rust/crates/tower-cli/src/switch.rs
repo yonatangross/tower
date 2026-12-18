@@ -375,11 +375,13 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
 /// it finds one, or cannot tell, and the caller undoes the move.
 fn late_servers(mac: &Mac) -> Option<String> {
     match (mac.running)(&RUST) {
-        Ok(r) if r.servers == 0 && r.unclear.is_empty() => None,
+        Ok(r) if r.servers == 0 && r.others == 0 && r.unclear.is_empty() => None,
         Ok(r) if r.servers > 0 => {
             let pids = r.server_pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
             Some(format!("a `tower mcp` server of the Rust app started while the link moved (process {pids})"))
         }
+        // Its menu bar app or a command such as a refresh: either can renew a seat.
+        Ok(r) if r.others > 0 => Some(format!("{} other process(es) of the Rust app started while the link moved", r.others)),
         Ok(r) => Some(format!("the look for Rust servers after the move did not read ({})", r.unclear.join("; "))),
         Err(why) => Some(format!("the look for Rust servers after the move did not read ({why})")),
     }

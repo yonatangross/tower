@@ -236,9 +236,11 @@ fn the_way_back_counts_the_servers_on_its_last_look() {
     let blind = |n: usize| -> Result<Running, String> {
         if n > 1 { Err("cannot list the processes".to_string()) } else { Ok(Running::default()) }
     };
+    let other = |n: usize| -> Result<Running, String> { Ok(Running { others: usize::from(n > 1), ..Default::default() }) };
     for (what, look, words) in [
         ("a late server", &late as &dyn Fn(usize) -> Result<Running, String>, "4242"),
         ("a blind look", &blind, "cannot list the processes"),
+        ("a late app or command", &other, "Rust app started while the link moved"),
     ] {
         home.switch().unwrap();
         let looks = std::cell::Cell::new(0);
