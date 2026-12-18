@@ -409,7 +409,7 @@ fn no_agent_starts(mac: &Mac, app: &App, servers_too: bool) -> Result<(), String
                 continue;
             }
             let job = plist::Value::from_file(&file).map_err(|_| format!("could not read {}", file.display()))?;
-            if !starts(&job, app, servers_too).map_err(|why| format!("could not read {}: {why}", file.display()))? {
+            if !starts(&job, app, servers_too, &mac.home).map_err(|why| format!("could not read {}: {why}", file.display()))? {
                 continue;
             }
             let says = match (mac.agent_state)(&file) {
@@ -431,25 +431,25 @@ fn no_agent_starts(mac: &Mac, app: &App, servers_too: bool) -> Result<(), String
 /// Does this job start the app? One that names it as `tower mcp`, the app and right
 /// after it that word, starts a server: that counts only with `servers_too`. The
 /// word anywhere else says nothing.
-fn starts(job: &plist::Value, app: &App, servers_too: bool) -> Result<bool, String> {
+fn starts(job: &plist::Value, app: &App, servers_too: bool, home: &Path) -> Result<bool, String> {
     let job = job.as_dictionary().ok_or("it is no job description")?;
-    let mut words = Vec::new();
-    for value in job.get("Program").into_iter().chain(match job.get("ProgramArguments") {
-        Some(list) => list.as_array().ok_or("its command is no list")?.iter(),
-        None => [].iter(),
-    }) {
-        words.push(value.as_string().ok_or("its command is no text")?);
+    let text = |v: &plist::Value| v.as_string().map(str::to_string).ok_or("its command is no text");
+    let program = job.get("Program").map(text).transpose()?;
+    let mut words: Vec<String> = match job.get("ProgramArguments") {
+        Some(list) => list.as_array().ok_or("its command is no list")?.iter().map(text).collect::<Result<_, _>>()?,
+        None => vec![],
+    };
+    // With a program of its own, the first argument is only the name it is told.
+    if let Some(program) = program {
+        words.splice(..words.len().min(1), [program]);
     }
     // A shell's whole command is one word, so look inside each as well, unless it is
     // the path of something: that may have spaces of its own.
-    let between = |c: char| c.is_whitespace() || "'\"`;&|()".contains(c);
-    let parts: Vec<&str> = words
-        .iter()
-        .flat_map(|w| if Path::new(w).exists() { vec![*w] } else { w.split(between).filter(|p| !p.is_empty()).collect() })
-        .collect();
+    let parts: Vec<String> =
+        words.iter().flat_map(|w| if Path::new(w).exists() { vec![w.clone()] } else { shell_words(w, home) }).collect();
     for list in [&words, &parts] {
         for (n, word) in list.iter().enumerate() {
-            let server = list.get(n + 1) == Some(&"mcp") && word.starts_with('/');
+            let server = list.get(n + 1).is_some_and(|w| w == "mcp") && word.contains('/');
             if (servers_too || !server) && is_program(word, app)? {
                 return Ok(true);
             }
@@ -461,11 +461,45 @@ fn starts(job: &plist::Value, app: &App, servers_too: bool) -> Result<bool, Stri
     Ok(opens && parts.iter().any(|p| p.eq_ignore_ascii_case(stem) || app.ids.iter().any(|id| p.eq_ignore_ascii_case(id))))
 }
 
+/// The words of a shell command, as far as they can be told without running it:
+/// quotes and backslashes taken off, the home folder filled in. Any other variable
+/// stays as it is written.
+fn shell_words(command: &str, home: &Path) -> Vec<String> {
+    let home = home.to_string_lossy();
+    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
+    let mut rest = command;
+    while let Some(c) = rest.chars().next() {
+        let starts_word = word.is_empty() && quote.is_none();
+        let named = ["${HOME}", "$HOME"].into_iter().find(|n| quote != Some('\'') && rest.starts_with(n));
+        rest = &rest[named.map_or(c.len_utf8(), str::len)..];
+        match c {
+            _ if named.is_some() => word.push_str(&home),
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            _ if quote == Some(c) => quote = None,
+            '\\' if quote != Some('\'') => {
+                let Some(next) = rest.chars().next() else { break };
+                word.push(next);
+                rest = &rest[next.len_utf8()..];
+            }
+            '~' if starts_word && rest.starts_with('/') => word.push_str(&home),
+            _ if quote.is_none() && (c.is_whitespace() || ";&|()<>`".contains(c)) => words.push(std::mem::take(&mut word)),
+            _ => word.push(c),
+        }
+    }
+    words.push(word);
+    words.retain(|w| !w.is_empty());
+    words
+}
+
 /// Does this word name the app's bundle, or a file that is the app? A link counts as
 /// what it leads to now.
 fn is_program(word: &str, app: &App) -> Result<bool, String> {
     if word.to_lowercase().contains(&app.bundle.to_lowercase()) {
         return Ok(true);
+    }
+    // A variable in it: where it leads cannot be told, so its name has to do.
+    if word.contains('$') {
+        return Ok(word.contains('/') && word.rsplit('/').next().is_some_and(|f| f.eq_ignore_ascii_case(app.file)));
     }
     if !word.starts_with('/') {
         return Ok(false);

@@ -18,7 +18,7 @@ const SYSTEM: [&str; 5] = ["/System/", "/usr/bin/", "/usr/libexec/", "/usr/sbin/
 pub struct App {
     pub name: &'static str,
     pub bundle: &'static str,
-    file: &'static str,
+    pub file: &'static str,
     /// Its bundle ids, for what starts it by one.
     pub ids: &'static [&'static str],
     /// Text only this app's compiled program carries. A `-` in it is left out, so

@@ -111,7 +111,7 @@ fn roster_cycle(store: &Store) -> RefreshReport {
     let mut unreadable_seats: Vec<(String, String, i32)> = Vec::new();
     if let Ok(readout) = tower_keychain::seats::read_seats_now() {
         for record in readout.records {
-            if let Some(cred) = roster::decode_seat_payload(&record.data) {
+            if let Some(cred) = roster::seat_in(&record) {
                 credentials.push(cred);
                 seat_items.push((record.service.clone(), record.account.clone(), record.data.clone()));
             }
@@ -374,7 +374,7 @@ fn finish_with(
         if !held.is_empty() {
             let own = read()?.records;
             let here = |h: &&String| {
-                own.iter().any(|r| r.account.eq_ignore_ascii_case(h) && roster::decode_seat_payload(&r.data).is_some())
+                own.iter().any(|r| r.account.eq_ignore_ascii_case(h) && roster::seat_in(r).is_some())
             };
             let missing = held.len() - held.iter().filter(here).count();
             if missing > 0 {
@@ -396,8 +396,8 @@ fn retrust_locked(
     let mut readout = read()?;
     // A version nobody can read may be the live one, so no other can be judged.
     let mut unclear = std::mem::take(&mut readout.bundle_errors);
-    if readout.pending.iter().any(|p| roster::decode_seat_payload(&p.data).is_none()) {
-        unclear.push("an entry in it is no seat".into());
+    if readout.pending.iter().any(|p| roster::seat_in(p).is_none()) {
+        unclear.push("an entry in it is no seat, or another account's".into());
     }
     if !unclear.is_empty() {
         return Err(format!("the Swift app's saved seats did not all read ({}), so no seat was copied", unclear.join("; ")));
@@ -448,12 +448,14 @@ fn retrust_locked(
     }
     if blocked > 0 {
         return Err(format!(
-            "{blocked} seat(s) here do not read, so the Swift app's version could not replace them. Press Forget, then Re-trust again"
+            "{blocked} seat(s) here do not read, so the Swift app's version could not replace them. Re-trust again and choose Allow for each. \
+             Forget would also delete the seats only this app has"
         ));
     }
     if !undecided.is_empty() {
         return Err(format!(
-            "the Swift app has two saved versions of {} seat(s) that disagree, so neither was copied. Press Forget, sign in to those seats here, then Re-trust again",
+            "the Swift app has two saved versions of {} seat(s) that disagree, so neither was copied. Quit Tower-rs, open Tower.app and press \
+             Re-trust there: it merges them into one. Then quit it and Re-trust here again",
             undecided.len()
         ));
     }
@@ -1248,7 +1250,7 @@ fn renew_seat_locked(store: &Store, email: &str) -> RenewReport {
             format!("{email} has no Tower-owned seat item; sign in with retention on to create one"),
         );
     };
-    let Some(cred) = roster::decode_seat_payload(&record.data) else {
+    let Some(cred) = roster::seat_in(record) else {
         return RenewReport::Refused(
             "NotRetained",
             format!("the seat item for {email} does not decode; the next login rewrites it"),
@@ -1776,6 +1778,7 @@ mod tests {
         let _installed = fake::install(std::rc::Rc::new(Locked(memory, SEAT)));
         let said = retrust(&store).map(|_| ()).expect_err("Re-trust passed over a seat it could not read");
         assert!(said.contains("1 seat(s) here do not read"), "{said}");
+        assert!(said.contains("Allow") && !said.contains("Press Forget"), "{said}");
         // Whatever an earlier run left: the seats themselves are looked at.
         store.set_retrust_unfinished(false).unwrap();
         assert!(finish_switch(&store).unwrap_err().contains("1 of 1"));
@@ -1800,6 +1803,48 @@ mod tests {
         assert_eq!(own_token(&keychain, SEAT), None);
         assert_eq!(own_token(&keychain, "other@example.com").as_deref(), Some("fine"), "the clear one is copied");
         assert!(finish_switch(&store).is_err());
+    }
+
+    /// The way out of a disagreement must work and cost nothing here. Forget would
+    /// delete seats only this app has, leave the Swift bundles as they are, and
+    /// nothing in this app creates a seat item from a sign-in.
+    #[test]
+    fn the_way_out_of_a_disagreement_is_the_swift_apps_own_merge() {
+        use tower_keychain::seats::fake;
+        const SEAT: &str = "seat@example.com";
+        const OWN: &str = "only-here@example.com";
+        let store = scratch_store("disagree-way-out");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        keychain.write(&tower_keychain::seats::SeatRecord { data: dated_payload(OWN, "mine", 1_000), ..pending(OWN).pending.remove(0) });
+        for (signer, token) in [("signer-a", "one"), ("signer-b", "two")] {
+            keychain.items.borrow_mut().push(swift_bundle(signer, &[(SEAT, dated_payload(SEAT, token, 1_000))]));
+        }
+        let _installed = fake::install(keychain.clone());
+        let said = retrust(&store).map(|_| ()).unwrap_err();
+        assert!(said.contains("open Tower.app and press Re-trust there"), "{said}");
+        assert!(!said.contains("Forget") && !said.contains("sign in"), "{said}");
+        // What that does: one bundle is left.
+        keychain.items.borrow_mut().retain(|i| i.account != "signer-b");
+        retrust(&store).map(|_| ()).unwrap();
+        assert_eq!(finish_switch(&store), Ok(1));
+        assert_eq!(own_token(&keychain, SEAT).as_deref(), Some("one"));
+        assert_eq!(own_token(&keychain, OWN).as_deref(), Some("mine"), "a seat only this app has was lost");
+    }
+
+    /// An item here that names one account and holds another's seat: the hold is by
+    /// name and the renewal by content, so neither may go by it.
+    #[test]
+    fn a_seat_item_that_holds_another_account_is_no_seat() {
+        use tower_keychain::seats::fake;
+        let store = scratch_store("mislabelled");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        let named_a = tower_keychain::seats::SeatRecord { data: dated_payload("b@example.com", "b", 1_000), ..pending("a@example.com").pending.remove(0) };
+        keychain.write(&named_a);
+        let _installed = fake::install(keychain.clone());
+        store.hold_renewals(&["a@example.com".to_string()]).unwrap();
+        assert!(finish_switch(&store).unwrap_err().contains("1 of 1"));
+        assert!(roster::seat_in(&named_a).is_none(), "the poll would renew a seat nobody holds");
+        assert!(roster::seat_in(&pending("A@example.com").pending[0]).is_some());
     }
 
     /// Forget takes the hold with the seats, and the end never counts a seat that is
@@ -1841,6 +1886,10 @@ mod tests {
             ("an entry without its fields", "", Some(b"[{\"service\":\"x\"}]".to_vec())),
             ("an entry whose data does not decode", "", Some(entry("***"))),
             ("an entry that is no seat", "", Some(entry("cGF5bG9hZA=="))),
+            ("an entry that holds another account's seat", "", Some({
+                use base64::Engine;
+                entry(&base64::engine::general_purpose::STANDARD.encode(dated_payload("b@example.com", "b", 5_000)))
+            })),
         ] {
             let store = scratch_store("unreadable-version");
             let memory = fake::MemoryKeychain::default();

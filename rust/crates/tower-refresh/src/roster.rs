@@ -408,6 +408,14 @@ pub fn decode_seat_payload(data: &[u8]) -> Option<RosterCredential> {
     })
 }
 
+/// The seat in one keychain item, if it is the one the item names. The renewal hold
+/// goes by the name and a renewal by the content, so an item where they differ is no
+/// seat at all.
+pub fn seat_in(item: &tower_keychain::seats::SeatRecord) -> Option<RosterCredential> {
+    decode_seat_payload(&item.data)
+        .filter(|seat| seat.email_hint.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&item.account)))
+}
+
 /// Rewrite one seat payload after a renewal, preserving the metadata the
 /// vault written items carry. Reads the existing payload first so generation
 /// and observationTicket survive; a payload that no longer decodes is left

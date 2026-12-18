@@ -169,8 +169,25 @@ fn an_agent_that_starts_the_old_app_refuses_unless_it_is_off() {
     home.agent("server.plist", &["/usr/bin/env", "--name", "tower", "--", swift, "mcp"]);
     home.agent("server2.plist", &["/usr/bin/env", rust, "mcp"]);
     std::fs::write(home.root.join("Library/LaunchAgents/notes.txt"), "not a job").unwrap();
+    // The program on its own, and its first argument only a name: macOS runs the first.
+    for (file, program, name) in [("p.plist", swift, "Tower"), ("q.plist", rust, "Tower-rs")] {
+        let file = home.agent(file, &[name, "mcp"]);
+        let mut job = plist::Value::from_file(&file).unwrap().into_dictionary().unwrap();
+        job.insert("Program".into(), program.into());
+        plist::Value::Dictionary(job).to_file_xml(&file).unwrap();
+    }
     home.switch().unwrap();
     home.back().unwrap();
+    for (file, args) in [("p.plist", ["Tower", "ui"]), ("q.plist", ["Tower-rs", "ui"])] {
+        let file = home.root.join("Library/LaunchAgents").join(file);
+        let mut job = plist::Value::from_file(&file).unwrap().into_dictionary().unwrap();
+        job.insert("ProgramArguments".into(), plist::Value::Array(args.iter().map(|a| (*a).into()).collect()));
+        plist::Value::Dictionary(job).to_file_xml(&file).unwrap();
+    }
+    home.refuses("an agent with its program apart", "macOS says it is on");
+    for file in ["p.plist", "q.plist"] {
+        std::fs::remove_file(home.root.join("Library/LaunchAgents").join(file)).unwrap();
+    }
 
     home.agent("a.plist", &[swift]);
     home.agent("b.plist", &[rust, "ui"]);
@@ -251,6 +268,29 @@ fn final_refuses_while_anything_could_start_the_swift_app() {
     let (swift, link) = (home.swift(), home.link());
     let agent = home.agent("s.plist", &["/usr/bin/env", "--", link.to_str().unwrap(), "mcp"]);
     gone().unwrap();
+    // In a shell's command, with quotes, the home folder, or a variable nobody can
+    // follow from outside.
+    let beta = home.root.join("Applications/Tower Beta.app/Contents/MacOS/Limits");
+    std::fs::create_dir_all(beta.parent().unwrap()).unwrap();
+    home.write(&beta, &SWIFT.mark());
+    let beta = beta.display();
+    for command in [
+        format!("exec '{beta}' mcp"),
+        format!("exec \"{beta}\" mcp"),
+        format!("exec {} mcp", beta.to_string().replace(' ', "\\ ")),
+        "exec \"$HOME/Applications/Tower Beta.app/Contents/MacOS/Limits\" mcp".to_string(),
+        "exec ~/'Applications/Tower Beta.app/Contents/MacOS/Limits' mcp".to_string(),
+        "\"${HOME}/Applications/Tower Beta.app/Contents/MacOS/Limits\" mcp".to_string(),
+        "\"$WHERE/MacOS/Tower\" mcp".to_string(),
+    ] {
+        home.agent("s.plist", &["/bin/sh", "-c", &command]);
+        assert!(gone().is_err(), "passed: {command}");
+        home.with(|mac| no_agent_starts(mac, &SWIFT, false)).expect(&command);
+    }
+    for harmless in ["echo $WHERE > \"$HOME/log\"", "it's unfinished", "cd ~ && ls"] {
+        home.agent("s.plist", &["/bin/sh", "-c", harmless]);
+        gone().expect(harmless);
+    }
     for args in [vec![swift.to_str().unwrap(), "mcp"], vec!["/usr/bin/env", "--", swift.to_str().unwrap(), "mcp"]] {
         home.agent("s.plist", &args);
         assert!(gone().expect_err("a Swift server may start later").contains("macOS says it is on"));
