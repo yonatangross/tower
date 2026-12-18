@@ -73,7 +73,7 @@ Checked on 2026-12-17. Re-check before quoting it.
 | Store load/save, atomic writes, row-by-row decode | ported, tested |
 | Provider probes: Claude, Codex (live app-server), Cursor, OpenRouter | working |
 | Renewal of remembered seats from the refresh token, one process at a time | working |
-| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written. A copied seat is not renewed until `tower-rs switch-final`: until then the Swift app still holds a working refresh token for it. Re-trust saves the hold before it copies any seat, under the seat lock; without that lock no seat is read, copied, renewed or removed; Forget reads the keychain fresh, never the scan cache. A demo store does no seat work at all. A hold file that will not read holds every seat |
+| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written. Re-trust takes the version whose token ends latest, so after going back and switching again the Swift app's newer seat replaces the old copy, and an older one never replaces a seat this app renewed. A copied seat is not renewed until `tower-rs switch-final`: until then the Swift app still holds a working refresh token for it. Re-trust saves the hold before it copies any seat, under the seat lock; without that lock no seat is read, copied, renewed or removed; Forget reads the keychain fresh, never the scan cache. A demo store does no seat work at all. A hold file that will not read holds every seat |
 | A renewed token that did not save | named on the seat's row; `tower_renew` answers NotSaved |
 | The CLI credential read through `/usr/bin/security` | bounded at 15 s, so a dialog nobody answers cannot stall a poll |
 | Remembering a seat on its first sign-in | **not yet** |
@@ -110,7 +110,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 204 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 206 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run

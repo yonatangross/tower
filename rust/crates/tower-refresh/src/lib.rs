@@ -339,7 +339,7 @@ fn retrust_locked(
     copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
 ) -> Result<tower_keychain::seats::SeatReadout, String> {
     let mut readout = read()?;
-    let pending = std::mem::take(&mut readout.pending);
+    let pending = newest_seats(std::mem::take(&mut readout.pending), &readout.records);
     let accounts: Vec<String> = pending.iter().map(|p| p.account.clone()).collect();
     store
         .hold_renewals(&accounts)
@@ -348,13 +348,42 @@ fn retrust_locked(
         match copy(&seat) {
             None => {
                 readout.adopted.push(seat.account.clone());
+                readout.records.retain(|r| !r.account.eq_ignore_ascii_case(&seat.account));
                 readout.records.push(seat);
             }
-            // Without its own copy the seat stays the Swift app's alone.
+            // The seat stays as it was: the Swift app's alone, or an older
+            // copy here that the hold keeps from renewing.
             Some(e) => eprintln!("tower: {} was not copied: {e}", seat.account),
         }
     }
     Ok(readout)
+}
+
+/// Which of the Swift app's seats to copy: per account the one whose token
+/// ends latest, and only when that is later than this app's own copy. Every
+/// sign-in and renewal moves that end forward, so it tells the live token from
+/// the spent one whichever app renewed last. A version with no readable end
+/// never replaces a copy that is already here.
+fn newest_seats(
+    pending: Vec<tower_keychain::seats::SeatRecord>,
+    own: &[tower_keychain::seats::SeatRecord],
+) -> Vec<tower_keychain::seats::SeatRecord> {
+    let ends = |data: &[u8]| {
+        roster::decode_seat_payload(data).and_then(|c| c.expires_at_unix).unwrap_or(f64::NEG_INFINITY)
+    };
+    let mut newest: Vec<tower_keychain::seats::SeatRecord> = Vec::new();
+    for seat in pending {
+        let same = |r: &tower_keychain::seats::SeatRecord| r.account.eq_ignore_ascii_case(&seat.account);
+        if own.iter().any(|r| same(r) && ends(&r.data) >= ends(&seat.data)) {
+            continue;
+        }
+        match newest.iter_mut().find(|r| same(r)) {
+            Some(kept) if ends(&kept.data) >= ends(&seat.data) => {}
+            Some(kept) => *kept = seat,
+            None => newest.push(seat),
+        }
+    }
+    newest
 }
 
 /// Run seat work only while this process holds the seat lock, released when
@@ -1369,6 +1398,113 @@ mod tests {
         assert!(err.contains("demo"), "{err}");
         assert!(matches!(renew_seat_now(&demo, "seat@example.com"), RenewReport::Refused("DemoStore", _)));
         assert!(refresh_roster(&demo).error.unwrap().contains("demo"));
+    }
+
+    /// A seat payload whose access token is `token` and ends at `expires_unix`.
+    fn dated_payload(email: &str, token: &str, expires_unix: u64) -> Vec<u8> {
+        let mut dict = plist::Dictionary::new();
+        dict.insert("email".into(), email.into());
+        dict.insert("accessToken".into(), token.into());
+        dict.insert("refreshToken".into(), format!("refresh-{token}").into());
+        let expires = std::time::UNIX_EPOCH + std::time::Duration::from_secs(expires_unix);
+        dict.insert("expiresAt".into(), plist::Value::Date(expires.into()));
+        let mut out = Vec::new();
+        plist::Value::Dictionary(dict).to_writer_binary(&mut out).unwrap();
+        out
+    }
+
+    /// The Swift app's one keychain item, holding these seats.
+    fn swift_bundle(signer: &str, seats: &[(&str, Vec<u8>)]) -> tower_keychain::seats::SeatRecord {
+        use base64::Engine;
+        use tower_keychain::seats::{seat_service, SeatRecord, BUNDLE_LABEL, BUNDLE_SERVICE, OWNERSHIP_MARKER};
+        let entries: Vec<serde_json::Value> = seats
+            .iter()
+            .map(|(account, data)| {
+                serde_json::json!({
+                    "service": seat_service(account), "account": account, "label": OWNERSHIP_MARKER,
+                    "data": base64::engine::general_purpose::STANDARD.encode(data),
+                })
+            })
+            .collect();
+        SeatRecord {
+            service: BUNDLE_SERVICE.into(),
+            account: signer.into(),
+            label: BUNDLE_LABEL.into(),
+            data: serde_json::to_vec(&entries).unwrap(),
+        }
+    }
+
+    /// The token this build's own item holds for a seat.
+    fn own_token(keychain: &tower_keychain::seats::fake::MemoryKeychain, account: &str) -> Option<String> {
+        keychain
+            .items
+            .borrow()
+            .iter()
+            .find(|i| i.service == tower_keychain::seats::seat_service(account))
+            .and_then(|i| roster::decode_seat_payload(&i.data))
+            .map(|c| c.access_token)
+    }
+
+    /// Switch, Re-trust, go back, switch again. The Swift app renewed the seat
+    /// in between, so the copy from the first switch holds a dead token.
+    #[test]
+    fn a_second_switch_takes_the_swift_apps_newer_seat() {
+        use tower_keychain::seats::{fake, seat_service};
+        let seat = "seat@example.com";
+        let store = scratch_store("second-switch");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        let _installed = fake::install(keychain.clone());
+        let bundle = |token: &str, expires| swift_bundle("signer", &[(seat, dated_payload(seat, token, expires))]);
+
+        keychain.items.borrow_mut().push(bundle("first", 1_000));
+        retrust(&store).map(|_| ()).unwrap();
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("first"));
+
+        // Back on the Swift app: it renews the seat and rewrites its bundle.
+        keychain.items.borrow_mut()[0] = bundle("second", 2_000);
+        let Ok(readout) = retrust(&store) else { panic!("re-trust failed") };
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("second"), "the old copy was kept");
+        assert_eq!(readout.adopted, vec![seat]);
+        assert_eq!(readout.records.len(), 1, "replaced, not listed twice");
+        assert_eq!(store.held_renewals().unwrap(), vec![seat]);
+
+        // Going back after switch-final and signing in there again: the newer
+        // seat comes over and is held like any other copy.
+        store.release_renewals().unwrap();
+        keychain.items.borrow_mut()[0] = bundle("third", 3_000);
+        retrust(&store).map(|_| ()).unwrap();
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("third"));
+        assert_eq!(store.held_renewals().unwrap(), vec![seat]);
+        assert_eq!(keychain.items.borrow().iter().filter(|i| i.service == seat_service(seat)).count(), 1);
+    }
+
+    /// After switch-final this app renews the seat, and the bundle it was
+    /// copied from goes stale. Re-trust must not bring the dead token back.
+    #[test]
+    fn retrust_never_replaces_a_seat_with_an_older_one() {
+        use tower_keychain::seats::fake;
+        let seat = "seat@example.com";
+        let store = scratch_store("older-bundle");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        let _installed = fake::install(keychain.clone());
+        // Two bundles, from two signers of the Swift app: the newest counts.
+        keychain.items.borrow_mut().extend([
+            swift_bundle("signer-a", &[(seat, dated_payload(seat, "older", 1_000))]),
+            swift_bundle("signer-b", &[(seat, dated_payload(seat, "newer", 2_000))]),
+        ]);
+        retrust(&store).map(|_| ()).unwrap();
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("newer"));
+
+        store.release_renewals().unwrap();
+        for item in keychain.items.borrow_mut().iter_mut() {
+            if item.service == tower_keychain::seats::seat_service(seat) {
+                item.data = dated_payload(seat, "renewed-here", 9_000);
+            }
+        }
+        let Ok(readout) = retrust(&store) else { panic!("re-trust failed") };
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("renewed-here"));
+        assert!(readout.adopted.is_empty());
+        assert!(store.held_renewals().unwrap().is_empty(), "a seat this app owns alone is not held again");
     }
 
     /// The public Forget, against an invented keychain: a scan is cached, a

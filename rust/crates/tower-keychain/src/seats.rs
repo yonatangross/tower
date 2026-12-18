@@ -257,8 +257,9 @@ pub struct SeatReadout {
     /// Seats copied from the Swift app's bundle; `tower_refresh::retrust`
     /// fills it once their renewal hold is saved.
     pub adopted: Vec<String>,
-    /// Seats in the Swift app's bundle this build holds no item for. Re-trust
-    /// only; nothing is written by the scan.
+    /// Seats in the Swift app's bundles that this build's own items do not
+    /// already match, every version found. Re-trust only; nothing is written
+    /// by the scan, and the caller decides which version is the newest.
     pub pending: Vec<SeatRecord>,
 }
 
@@ -507,8 +508,9 @@ fn finish_scan(
         return readout;
     }
     for bundle in bundles() {
-        for seat in missing_seats(&bundle, &readout) {
-            if !readout.pending.iter().any(|p| p.account.eq_ignore_ascii_case(&seat.account)) {
+        for seat in bundled_seats(&bundle, &readout) {
+            let listed = |p: &SeatRecord| p.account.eq_ignore_ascii_case(&seat.account) && p.data == seat.data;
+            if !readout.pending.iter().any(listed) {
                 readout.pending.push(seat);
             }
         }
@@ -532,9 +534,11 @@ fn read_bundles(io: &dyn SeatOs) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The bundle's entries this build holds no item for. The ownership rule is
-/// the Swift app's: label v1, and a service pinned to the account.
-fn missing_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
+/// The bundle's seats, without those this build already holds byte for byte
+/// and those whose own item it cannot read (a copy could not replace it). The
+/// ownership rule is the Swift app's: label v1, and a service pinned to the
+/// account.
+fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
     #[derive(serde::Deserialize)]
     struct Entry {
         service: String,
@@ -546,15 +550,12 @@ fn missing_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
     entries
         .into_iter()
         .filter(|e| e.label == OWNERSHIP_MARKER && e.service == seat_service(&e.account))
-        .filter(|e| {
-            let held = |account: &String| account.eq_ignore_ascii_case(&e.account);
-            !readout.records.iter().any(|r| held(&r.account))
-                && !readout.unreadable.iter().any(|u| held(&u.account))
-        })
+        .filter(|e| !readout.unreadable.iter().any(|u| u.account.eq_ignore_ascii_case(&e.account)))
         .filter_map(|e| {
             let data = base64::engine::general_purpose::STANDARD.decode(&e.data).ok()?;
             Some(SeatRecord { service: e.service, account: e.account, label: e.label, data })
         })
+        .filter(|s| !readout.records.iter().any(|r| r.account.eq_ignore_ascii_case(&s.account) && r.data == s.data))
         .collect()
 }
 
@@ -724,25 +725,27 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_gives_only_owned_seats_this_build_lacks() {
+    fn a_bundle_gives_only_owned_seats_this_build_does_not_match() {
         let entry = |account: &str, service: String, label: &str| {
             serde_json::json!({"service": service, "account": account, "label": label, "data": "cGF5bG9hZA=="})
         };
         let bundle = serde_json::to_vec(&serde_json::json!([
             entry("new@example.com", seat_service("new@example.com"), OWNERSHIP_MARKER),
             entry("held@example.com", seat_service("held@example.com"), OWNERSHIP_MARKER),
+            entry("same@example.com", seat_service("same@example.com"), OWNERSHIP_MARKER),
             entry("locked@example.com", seat_service("locked@example.com"), OWNERSHIP_MARKER),
             entry("posing@example.com", "Some-other-item".to_string(), OWNERSHIP_MARKER),
             entry("foreign@example.com", seat_service("foreign@example.com"), "not ours"),
         ]))
         .unwrap();
+        let own = |account: &str, data: &[u8]| SeatRecord {
+            service: seat_service(account),
+            account: account.to_string(),
+            label: OWNERSHIP_MARKER.to_string(),
+            data: data.to_vec(),
+        };
         let readout = SeatReadout {
-            records: vec![SeatRecord {
-                service: seat_service("held@example.com"),
-                account: "held@example.com".to_string(),
-                label: OWNERSHIP_MARKER.to_string(),
-                data: b"newer".to_vec(),
-            }],
+            records: vec![own("held@example.com", b"another version"), own("same@example.com", b"payload")],
             unreadable: vec![UnreadableSeat {
                 service: seat_service("locked@example.com"),
                 account: "locked@example.com".to_string(),
@@ -751,17 +754,17 @@ mod tests {
             adopted: vec![],
             pending: vec![],
         };
-        let seats = missing_seats(&bundle, &readout);
-        assert_eq!(seats.len(), 1, "held, locked, posing and foreign entries stay out");
+        let accounts = |seats: &[SeatRecord]| seats.iter().map(|s| s.account.clone()).collect::<Vec<_>>();
+        let expected = vec!["new@example.com", "held@example.com"];
+        assert_eq!(accounts(&bundled_seats(&bundle, &readout)), expected, "same, locked, posing and foreign stay out");
 
         // A background scan never opens the bundle; re-trust lists the seat
         // as pending and writes nothing itself.
         let quiet = finish_scan(readout.clone(), false, || panic!("background read a bundle"));
         assert!(quiet.pending.is_empty());
         let retrust = finish_scan(readout.clone(), true, || vec![bundle.clone(), bundle.clone()]);
-        assert_eq!(retrust.pending.len(), 1, "one seat in two bundles is one copy");
-        assert_eq!(retrust.pending[0].account, "new@example.com");
-        assert!(retrust.adopted.is_empty() && retrust.records.len() == 1);
+        assert_eq!(accounts(&retrust.pending), expected, "one version in two bundles is listed once");
+        assert!(retrust.adopted.is_empty() && retrust.records.len() == 2);
     }
 
     /// An invented keychain: one seat of this build, one Swift bundle.
