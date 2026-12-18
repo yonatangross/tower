@@ -157,7 +157,7 @@ fn switch_final_refuses_while_something_runs_the_swift_app() {
     let hold = store.join("renewal-held.json");
     std::fs::write(&hold, r#"["seat@example.com"]"#).unwrap();
     // Any program at that path will do: this one waits on its input.
-    let swift = store.join("Tower.app/Contents/MacOS/Tower");
+    let swift = store.join("Old limits.app/Contents/MacOS/Tower");
     std::fs::create_dir_all(swift.parent().unwrap()).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_tower-rs"), &swift).unwrap();
     let mut old = Command::new(&swift)
@@ -183,4 +183,33 @@ fn switch_final_refuses_while_something_runs_the_swift_app() {
     assert!(said.contains("not yet, nothing was changed"), "{said}");
     assert!(hold.exists(), "the hold was released anyway");
     let _ = std::fs::remove_dir_all(&store);
+}
+
+/// Demo mode looks at no process, so it cannot know that it is safe.
+#[test]
+fn switch_final_refuses_in_demo_mode() {
+    let store = demo_store("final-demo");
+    let hold = store.join("renewal-held.json");
+    std::fs::write(&hold, r#"["seat@example.com"]"#).unwrap();
+    let out = tower(&store).arg("switch-final").output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("demo mode"));
+    assert!(hold.exists(), "the hold was released in demo mode");
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// The real store is never a demo store, whatever the environment says.
+#[test]
+fn the_live_support_folder_is_refused_as_a_demo() {
+    let home = demo_store("live-as-demo");
+    let live = home.join("Library/Application Support/Tower");
+    std::fs::create_dir_all(&live).unwrap();
+    let out = tower(&home)
+        .env("TOWER_SUPPORT_DIR", &live)
+        .arg("status")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not a demo store"));
+    let _ = std::fs::remove_dir_all(&home);
 }

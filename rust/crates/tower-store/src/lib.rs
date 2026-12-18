@@ -126,6 +126,15 @@ impl SupportDir {
                     "TOWER_SUPPORT_DIR must be a dedicated demo directory",
                 ));
             }
+            // Demo mode writes invented readings and skips the checks on real
+            // seats, so the real store must never pass for a demo.
+            let live = getenv("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/Tower"));
+            if live.and_then(|l| l.canonicalize().ok()).is_some_and(|l| l == canon) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "TOWER_SUPPORT_DIR is this user's real store, not a demo store",
+                ));
+            }
             return Ok(SupportDir { root: canon, demo: true });
         }
         // `~/Library/Application Support/Tower`, or `TOWER_SUPPORT_DIR` when

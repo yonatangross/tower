@@ -12,7 +12,7 @@
 
 use serde_json::Value;
 use tower_core::snapshot::apple_to_unix;
-use tower_providers::claude::parse_iso_date;
+use tower_providers::claude::{parse_iso_date, RENEW_LEAD_SECS};
 
 /// An answer older than this says nothing about now.
 const ANSWER_TTL_SECS: f64 = 60.0;
@@ -27,11 +27,7 @@ pub fn swift_renewal_idle(answer: &str, spare_secs: f64, now_unix: f64) -> Resul
     let again = "try again in a few minutes";
     let seats = &reply(answer, 2).ok_or(format!("the Swift app did not answer tower_seats; {again}"))?;
 
-    let at = date(&seats["generatedAt"])
-        .ok_or(format!("the Swift app's seat list has no time on it; {again}"))?;
-    if (now_unix - at).abs() > ANSWER_TTL_SECS {
-        return Err(format!("the Swift app's seat list is not from now; {again}"));
-    }
+    let at = made_now(seats, now_unix).ok_or(format!("the Swift app's seat list is not from now; {again}"))?;
     let retention = seats["retentionEnabled"]
         .as_bool()
         .ok_or("the Swift app did not say whether it remembers seats")?;
@@ -51,15 +47,18 @@ pub fn swift_renewal_idle(answer: &str, spare_secs: f64, now_unix: f64) -> Resul
     }
 
     let mut listed: Vec<String> = Vec::new();
+    let mut services: Vec<&str> = Vec::new();
     let mut blocked_until: Option<f64> = None;
     let mut blocking = 0;
     for (n, seat) in retained.iter().enumerate() {
-        let (email, due) = read_row(seat)
+        let (email, due) = read_row(seat, at)
             .ok_or(format!("the Swift app's entry for seat {} of {} makes no sense; {again}", n + 1, retained.len()))?;
-        if listed.contains(&email) {
+        let service = seat["service"].as_str().unwrap_or_default();
+        if listed.contains(&email) || services.contains(&service) {
             return Err(format!("the Swift app lists one seat twice; {again}"));
         }
         listed.push(email);
+        services.push(service);
         let Some(due) = due else { continue };
         // Its own verdict counts as well as the clock, in case they disagree.
         if due < now_unix + spare_secs || seat["decision"] == "due" {
@@ -69,6 +68,7 @@ pub fn swift_renewal_idle(answer: &str, spare_secs: f64, now_unix: f64) -> Resul
         }
     }
     let accounts = reply(answer, 3).ok_or(format!("the Swift app did not answer tower_accounts; {again}"))?;
+    made_now(&accounts, now_unix).ok_or(format!("the Swift app's account list is not from now; {again}"))?;
     nothing_left_out(&accounts["accounts"], &listed)?;
 
     match blocked_until {
@@ -102,18 +102,45 @@ fn date(v: &Value) -> Option<f64> {
     v.as_str().and_then(parse_iso_date).map(apple_to_unix)
 }
 
+/// When an answer was made, if that is now.
+fn made_now(answer: &Value, now_unix: f64) -> Option<f64> {
+    date(&answer["generatedAt"]).filter(|at| (now_unix - at).abs() <= ANSWER_TTL_SECS)
+}
+
+/// An address as the key two lists are compared by. Not a full check: enough that
+/// a blank or a fragment never counts as somebody.
+fn identity(v: &Value) -> Option<String> {
+    let email = v.as_str()?;
+    let (name, domain) = email.split_once('@')?;
+    let whole = !name.is_empty() && !domain.is_empty() && !domain.contains('@') && !email.contains(char::is_whitespace);
+    whole.then(|| email.to_lowercase())
+}
+
 /// Whose seat this is and when it falls due (None: it cannot renew). Refuses a
-/// row that names nobody, or whose token, decision and due time contradict each
-/// other: the Swift app never writes one, so something was misread.
-fn read_row(seat: &Value) -> Option<(String, Option<f64>)> {
-    let email = seat["email"].as_str().filter(|e| e.contains('@'))?.to_lowercase();
-    seat["service"].as_str().filter(|s| !s.is_empty())?;
+/// row that names nobody, or whose token, decision, expiry and due time
+/// contradict each other: the Swift app never writes one, so something was
+/// misread. `at` is when the list was made.
+fn read_row(seat: &Value, at: f64) -> Option<(String, Option<f64>)> {
+    let email = identity(&seat["email"])?;
+    seat["service"].as_str().filter(|s| !s.trim().is_empty())?;
+    let expires = match &seat["expiresAt"] {
+        Value::Null => None,
+        v => Some(date(v)?),
+    };
+    // The same clock wrote both, a moment apart at most.
+    let expired = seat["expired"].as_bool()?;
+    if expired != expires.is_none_or(|e| e <= at) && !expires.is_some_and(|e| (e - at).abs() <= 2.0) {
+        return None;
+    }
     let decision = seat["decision"].as_str()?;
     let due = match (seat["hasRefreshToken"].as_bool()?, decision) {
         (true, "fresh" | "due" | "activeSeat" | "possiblyActive") => Some(date(&seat["dueAt"])?),
         (false, "noRefreshToken" | "activeSeat" | "possiblyActive") if seat["dueAt"].is_null() => None,
         _ => return None,
     };
+    if due.is_some_and(|d| !expires.is_some_and(|e| (e - RENEW_LEAD_SECS - d).abs() <= 1.0)) {
+        return None;
+    }
     Some((email, due))
 }
 
@@ -123,26 +150,32 @@ fn read_row(seat: &Value) -> Option<(String, Option<f64>)> {
 fn nothing_left_out(accounts: &Value, listed: &[String]) -> Result<(), String> {
     let unclear = "the Swift app's account list does not say enough to check its seats against";
     let rows = accounts.as_array().ok_or(unclear)?;
-    let (mut claude, mut missing) = (0, 0);
+    let (mut seen, mut missing, mut logins) = (Vec::new(), 0, 0);
     for row in rows {
         if row["provider"].as_str().ok_or(unclear)? != "claude" {
             continue;
         }
-        claude += 1;
-        let email = row["email"].as_str().filter(|e| e.contains('@')).ok_or(unclear)?.to_lowercase();
+        let email = identity(&row["email"]).ok_or(unclear)?;
+        if seen.contains(&email) {
+            return Err(unclear.into());
+        }
         let active = row["isActive"].as_bool().ok_or(unclear)?;
+        logins += usize::from(active);
         let signed_out = row["needsLogin"].as_bool().ok_or(unclear)? && row["lastError"] == "needs login";
         if !active && !signed_out && !listed.contains(&email) {
             missing += 1;
         }
+        seen.push(email);
     }
-    if claude == 0 {
+    // The CLI holds one login. Two would each excuse an account from the list.
+    if seen.is_empty() || logins > 1 {
         return Err(unclear.into());
     }
     if missing > 0 {
         return Err(format!(
-            "the Swift app lists no seat for {missing} of its {claude} Claude accounts, so their due times are unknown; \
-             press Re-trust in its panel first"
+            "the Swift app lists no seat for {missing} of its {} Claude accounts, so their due times are unknown; \
+             press Re-trust in its panel first",
+            seen.len()
         ));
     }
     Ok(())
@@ -162,11 +195,13 @@ mod tests {
     }
 
     fn seat(email: &str, due_in: f64) -> Value {
-        json!({"email": email, "service": format!("svc-{email}"), "hasRefreshToken": true, "decision": "fresh", "dueAt": at(due_in)})
+        json!({"email": email, "service": format!("svc-{email}"), "hasRefreshToken": true, "decision": "fresh",
+            "dueAt": at(due_in), "expiresAt": at(due_in + 1_800.0), "expired": due_in + 1_800.0 <= 0.0})
     }
 
     fn no_token(decision: &str) -> Value {
-        json!({"email": "a@example.com", "service": "svc-a", "hasRefreshToken": false, "decision": decision, "dueAt": null})
+        json!({"email": "a@example.com", "service": "svc-a", "hasRefreshToken": false, "decision": decision, "dueAt": null,
+            "expiresAt": at(-60.0), "expired": true})
     }
 
     fn account(email: &str) -> Value {
@@ -178,7 +213,7 @@ mod tests {
             "{}\n{}\n{}\n",
             json!({"jsonrpc": "2.0", "id": 1, "result": {}}),
             json!({"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": seats}}),
-            json!({"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"accounts": accounts}}})
+            json!({"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"generatedAt": at(-2.0), "accounts": accounts}}})
         )
     }
 
@@ -259,6 +294,18 @@ mod tests {
             ("email", json!("")),
             ("email", Value::Null),
             ("email", json!("B@example.com")),
+            ("email", json!("@")),
+            ("email", json!("a@")),
+            ("email", json!("@example.com")),
+            ("email", json!("a@b@example.com")),
+            ("email", json!("a b@example.com")),
+            ("service", json!("  ")),
+            ("service", json!("svc-b@example.com")),
+            ("expired", Value::Null),
+            ("expired", json!(true)),
+            ("expiresAt", Value::Null),
+            ("expiresAt", json!("soon")),
+            ("expiresAt", json!(at(60.0))),
             ("service", json!("")),
             ("service", Value::Null),
             ("hasRefreshToken", Value::Null),
@@ -306,6 +353,20 @@ mod tests {
         };
         signed_out("needs login").unwrap();
         signed_out("needs login: token renewal failed: offline").unwrap_err();
+        let two_active = check_accounts(|a| {
+            a[0]["isActive"] = json!(true);
+            a[1]["isActive"] = json!(true);
+        });
+        assert!(two_active.is_err(), "accepted: two logins at once");
+        assert!(check_accounts(|a| a[2] = account("B@example.com")).is_err(), "accepted: one account twice");
+        assert!(check_accounts(|a| a[2] = account("@")).is_err(), "accepted: an account named @");
+        for (when, value) in [("old", json!(at(-61.0))), ("later", json!(at(61.0))), ("no time", Value::Null)] {
+            let all = answer(&two_seats(), &two_accounts());
+            let mut lines: Vec<Value> = all.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            lines[2]["result"]["structuredContent"]["generatedAt"] = value;
+            let text = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+            assert!(swift_renewal_idle(&text, SPARE, NOW).is_err(), "accepted: an account list that is {when}");
+        }
         for broken in [json!(null), json!([]), json!([{"provider": "claude"}]), json!([{"email": "a@example.com"}])] {
             assert!(check_accounts(|a| *a = broken.clone()).is_err(), "accepted: {broken}");
         }

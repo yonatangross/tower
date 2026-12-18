@@ -261,6 +261,9 @@ pub struct SeatReadout {
     /// already match, every version found. Re-trust only; nothing is written
     /// by the scan, and the caller decides which version is the newest.
     pub pending: Vec<SeatRecord>,
+    /// What of the Swift app's bundles did not read, and why. Re-trust only. Any
+    /// entry here means `pending` may lack the live version of any seat.
+    pub bundle_errors: Vec<String>,
 }
 
 // MARK: Launch cache backoff
@@ -344,7 +347,7 @@ mod backoff_tests {
         assert!(is_signer_refusal(&Err("list failed (-25308)".to_string())));
         assert!(is_signer_refusal(&Err("list failed (-25293)".to_string())));
         assert!(!is_signer_refusal(&Err("list failed (-50)".to_string())));
-        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![] })));
+        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] })));
     }
 }
 
@@ -486,7 +489,7 @@ impl SeatOs for SystemKeychain {
 
 fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> {
     io.allow_dialog(interaction);
-    let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![] };
+    let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
     for row in io.list(OWNERSHIP_MARKER)? {
         match io.read(&row) {
             Ok(Some(data)) => readout.records.push(SeatRecord {
@@ -511,13 +514,19 @@ fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> 
 fn finish_scan(
     mut readout: SeatReadout,
     interaction: bool,
-    bundles: impl FnOnce() -> Vec<Vec<u8>>,
+    bundles: impl FnOnce() -> (Vec<Vec<u8>>, Vec<String>),
 ) -> SeatReadout {
     if !interaction {
         return readout;
     }
-    for bundle in bundles() {
-        for seat in bundled_seats(&bundle, &readout) {
+    let (bundles, errors) = bundles();
+    readout.bundle_errors = errors;
+    for bundle in bundles {
+        let seats = bundled_seats(&bundle, &readout).unwrap_or_else(|e| {
+            readout.bundle_errors.push(e);
+            vec![]
+        });
+        for seat in seats {
             let listed = |p: &SeatRecord| p.account.eq_ignore_ascii_case(&seat.account) && p.data == seat.data;
             if !readout.pending.iter().any(listed) {
                 readout.pending.push(seat);
@@ -530,25 +539,32 @@ fn finish_scan(
 /// Every Swift bundle the keychain lets this read open. The bundle itself is
 /// never written or deleted: its access list must keep naming the Swift app
 /// alone, or that app ignores its own bundle and a switch back has no seats.
-/// A refused bundle is skipped, never reported: its account is a signer tag,
-/// and a row for it would be a seat that does not exist.
+/// A refused bundle is an error, not a row: its account is a signer tag, so a row
+/// would be a seat that does not exist, but it may hold the live version of one.
 ///
 /// A copied seat shares its refresh token with the Swift app, so the caller
 /// holds its renewal until the operator makes the switch final.
-fn read_bundles(io: &dyn SeatOs) -> Vec<Vec<u8>> {
-    let Ok(rows) = io.list(BUNDLE_LABEL) else { return vec![] };
-    rows.iter()
-        .filter(|r| r.service == BUNDLE_SERVICE)
-        .filter_map(|r| io.read(r).ok().flatten())
-        .collect()
+fn read_bundles(io: &dyn SeatOs) -> (Vec<Vec<u8>>, Vec<String>) {
+    let rows = match io.list(BUNDLE_LABEL) {
+        Ok(rows) => rows,
+        Err(e) => return (vec![], vec![e]),
+    };
+    let (mut bundles, mut errors) = (vec![], vec![]);
+    for row in rows.iter().filter(|r| r.service == BUNDLE_SERVICE) {
+        match io.read(row) {
+            Ok(data) => bundles.extend(data),
+            Err(status) => errors.push(os_err("read", status)),
+        }
+    }
+    (bundles, errors)
 }
 
 /// The bundle's seats, without those whose own item this build cannot read (a
 /// copy could not replace it). One it already holds byte for byte is listed too:
 /// the caller has to see that another bundle disagrees with it. The
 /// ownership rule is the Swift app's: label v1, and a service pinned to the
-/// account.
-fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
+/// account. Err when any part of it is malformed.
+fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Result<Vec<SeatRecord>, String> {
     #[derive(serde::Deserialize)]
     struct Entry {
         service: String,
@@ -556,14 +572,17 @@ fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Vec<SeatRecord> {
         label: String,
         data: String,
     }
-    let entries: Vec<Entry> = serde_json::from_slice(bundle).unwrap_or_default();
+    // Not the parser's own words: they can quote the data.
+    let entries: Vec<Entry> = serde_json::from_slice(bundle).map_err(|_| "a bundle is malformed")?;
     entries
         .into_iter()
         .filter(|e| e.label == OWNERSHIP_MARKER && e.service == seat_service(&e.account))
         .filter(|e| !readout.unreadable.iter().any(|u| u.account.eq_ignore_ascii_case(&e.account)))
-        .filter_map(|e| {
-            let data = base64::engine::general_purpose::STANDARD.decode(&e.data).ok()?;
-            Some(SeatRecord { service: e.service, account: e.account, label: e.label, data })
+        .map(|e| {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(&e.data)
+                .map_err(|_| "an entry in a bundle is malformed")?;
+            Ok(SeatRecord { service: e.service, account: e.account, label: e.label, data })
         })
         .collect()
 }
@@ -762,16 +781,17 @@ mod tests {
             }],
             adopted: vec![],
             pending: vec![],
+            bundle_errors: vec![],
         };
         let accounts = |seats: &[SeatRecord]| seats.iter().map(|s| s.account.clone()).collect::<Vec<_>>();
         let expected = vec!["new@example.com", "held@example.com", "same@example.com"];
-        assert_eq!(accounts(&bundled_seats(&bundle, &readout)), expected, "locked, posing and foreign stay out");
+        assert_eq!(accounts(&bundled_seats(&bundle, &readout).unwrap()), expected, "locked, posing and foreign stay out");
 
         // A background scan never opens the bundle; re-trust lists the seat
         // as pending and writes nothing itself.
         let quiet = finish_scan(readout.clone(), false, || panic!("background read a bundle"));
         assert!(quiet.pending.is_empty());
-        let retrust = finish_scan(readout.clone(), true, || vec![bundle.clone(), bundle.clone()]);
+        let retrust = finish_scan(readout.clone(), true, || (vec![bundle.clone(), bundle.clone()], vec![]));
         assert_eq!(accounts(&retrust.pending), expected, "one version in two bundles is listed once");
         assert!(retrust.adopted.is_empty() && retrust.records.len() == 2);
     }
