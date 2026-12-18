@@ -109,7 +109,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 259 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 261 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
@@ -168,8 +168,9 @@ cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs retrust
    ```
 
-   If it says that a seat was not copied, run it again. If it says "Nothing was changed.
-   Keep using the Swift app", stop here and take the way back below.
+   If it says that a seat was not copied, run it again. If it says "Keep using the Swift
+   app", stop here and take the way back below: until a Re-trust ends, this app renews no
+   seat, the ones `switch-final` released included.
 
 6. When you are sure you will not go back, let the Rust app renew the seats. It refuses
    while anything runs the Swift app or could start it, and after a Re-trust that did not

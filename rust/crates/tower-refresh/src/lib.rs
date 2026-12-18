@@ -406,7 +406,10 @@ fn retrust_locked(
     let held = store.held_renewals().map_err(|e| format!("the renewal hold did not read ({e}), so no seat was copied"))?;
     let found = std::mem::take(&mut readout.pending);
     if let Some(why) = cannot_copy(&readout, &found, &held) {
-        return Err(format!("{why}. Nothing was changed. Keep using the Swift app"));
+        // The note that Re-trust began stays, and it holds every seat until one ends.
+        return Err(format!(
+            "{why}. No seat was copied, and this app renews no seat until a Re-trust ends. Keep using the Swift app"
+        ));
     }
     let pending = seats_to_copy(found, &readout.records, &held);
     let accounts: Vec<String> = pending.iter().map(|p| p.account.clone()).collect();
@@ -1857,7 +1860,7 @@ mod tests {
         assert_eq!(own_token(&keychain, SEAT), None);
         assert_eq!(own_token(&keychain, "other@example.com"), None, "it says that nothing was changed");
         // No way out is promised: the Swift app's own merge can keep the older one.
-        assert!(said.contains("Nothing was changed. Keep using the Swift app"), "{said}");
+        assert!(said.contains("No seat was copied, and this app renews no seat until a Re-trust ends. Keep using the Swift app") && !said.contains("Nothing was changed"), "{said}");
         assert!(!said.contains("Forget") && !said.contains("Re-trust there") && !said.contains("again"), "{said}");
         assert!(finish_switch(&store).is_err());
     }
@@ -1881,7 +1884,7 @@ mod tests {
             keychain.items.borrow_mut().push(swift_bundle("signer", &both));
             let _installed = fake::install(keychain.clone());
             let said = retrust(&store).map(|_| ()).expect_err(what);
-            assert!(said.contains("Nothing was changed"), "{what}: {said}");
+            assert!(said.contains("No seat was copied, and this app renews no seat until a Re-trust ends. Keep using the Swift app") && !said.contains("Nothing was changed"), "{what}: {said}");
             assert_eq!(own_token(&keychain, "x@example.com"), None, "copied despite {what}");
             assert!(store.held_renewals().unwrap().is_empty() && finish_switch(&store).is_err(), "{what}");
         }

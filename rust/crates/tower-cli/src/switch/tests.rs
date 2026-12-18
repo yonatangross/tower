@@ -222,6 +222,44 @@ fn an_agent_that_mentions_tower_refuses_until_it_is_off() {
     home.refuses("an agent folder that does not read", "could not read the folder");
 }
 
+/// A server that starts between the first look and the last one still stops the way
+/// back: the last look before the link moves is the one that counts.
+#[test]
+fn the_way_back_counts_the_servers_on_its_last_look() {
+    let home = Home::new("late server");
+    home.switch().unwrap();
+    let looks = std::cell::Cell::new(0);
+    let said = home.with(|real| {
+        let late = |_: &App| {
+            looks.set(looks.get() + 1);
+            Ok(Running { servers: usize::from(looks.get() > 1), ..Default::default() })
+        };
+        to_swift(&Mac { running: &late, home: real.home.clone(), agent_folders: real.agent_folders.clone(), ..*real })
+    });
+    // Either that later look refused, or no look came after the one that decided.
+    match said {
+        Err(why) => {
+            assert!(why.contains("still run the Rust app"), "{why}");
+            assert_eq!(home.points_at(), home.rust());
+        }
+        Ok(_) => assert_eq!(looks.get(), 1, "the way back looked again and let a server through"),
+    }
+    // And a server on that one look refuses.
+    home.switch().unwrap();
+    *home.running.borrow_mut() = Ok(Running { servers: 1, ..Default::default() });
+    assert!(home.back().unwrap_err().contains("still run the Rust app"));
+}
+
+/// The refusal never tells to put back a file that starts the Swift app.
+#[test]
+fn a_refused_agent_goes_back_only_if_it_starts_the_rust_app() {
+    let home = Home::new("put back");
+    home.agent("a.plist", &[home.swift().to_str().unwrap()]);
+    let said = home.switch().unwrap_err();
+    assert!(!said.contains("can go back when the switch is done"), "{said}");
+    assert!(said.contains("only if it starts the Rust app"), "{said}");
+}
+
 /// The README turns the Rust app's own agent on before the end. That one file passes,
 /// exactly as this app writes it, and only on the way to the Rust app.
 #[test]

@@ -299,16 +299,6 @@ pub fn to_rust(mac: &Mac, me: &Path) -> Result<String, String> {
 /// running would renew the same seats as the Swift app.
 pub fn to_swift(mac: &Mac) -> Result<String, String> {
     let program = swift_program(mac)?;
-    let running = (mac.running)(&RUST)?;
-    running.only_servers(&RUST)?;
-    if running.servers > 0 {
-        // Logging out does not end them here: the link still starts the Rust app.
-        return Err(format!(
-            "{} `tower mcp` server(s) still run the Rust app, and each could renew a seat beside the Swift app. \
-             Close every Claude Code, Codex and Cursor session that uses Tower, then run this from a plain terminal",
-            running.servers
-        ));
-    }
     let (moved, _) = turn(mac, &RUST, &SWIFT, &program)?;
     Ok(format!(
         "{moved}\n\n\
@@ -344,8 +334,17 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
         return Err(format!("{} is not {}", target.display(), to.name));
     }
     runs(target)?;
+    // The one look at the processes, the last before the link moves.
     let running = (mac.running)(from)?;
     running.only_servers(from)?;
+    if to.name == SWIFT.name && running.servers > 0 {
+        // Logging out does not end them here: the link still starts the Rust app.
+        return Err(format!(
+            "{} `tower mcp` server(s) still run the Rust app, and each could renew a seat beside the Swift app. \
+             Close every Claude Code, Codex and Cursor session that uses Tower, then run this from a plain terminal",
+            running.servers
+        ));
+    }
     no_agent_mentions_tower(mac, (to.name == RUST.name).then_some(target))?;
 
     let link = mac.link();
@@ -435,7 +434,7 @@ fn no_agent_mentions_tower(mac: &Mac, ours: Option<&Path>) -> Result<(), String>
             };
             return Err(format!(
                 "{} mentions Tower, and {says}. Turn it off in {SETTINGS}, or move that file out of its folder \
-                 and keep it: it can go back when the switch is done",
+                 and keep it: put it back after the switch only if it starts the Rust app",
                 file.display()
             ));
         }
