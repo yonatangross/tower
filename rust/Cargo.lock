@@ -699,6 +699,9 @@ dependencies = [
 name = "tower-cli"
 version = "0.1.0"
 dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "plist",
  "serde",
  "serde_json",
  "tower-core",

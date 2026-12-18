@@ -52,9 +52,8 @@ rust/
     tower-refresh/    the refresh cycle: roster walk, seat renewal, provider folds.
     tower-mcp/        stdio MCP server: newline-delimited JSON-RPC, tools.
     tower-ui/         the menu bar app: status item, panel, feed builder.
-    tower-cli/        the tower-rs binary: status, mcp, ui, refresh, retrust, rotate, selftest.
-  scripts/            build-app-rs.sh, package-release.sh, test-package.sh, panel-shot.sh,
-                      switch-to-rust.sh, test-switch.sh
+    tower-cli/        the tower-rs binary: status, mcp, ui, refresh, retrust, rotate, switch, selftest.
+  scripts/            build-app-rs.sh, package-release.sh, test-package.sh, panel-shot.sh
   tests/
     fixtures/         invented demo store + sanitized golden MCP outputs from the Swift build.
 ```
@@ -110,7 +109,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 218 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 246 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
@@ -130,36 +129,63 @@ TOWER_DEMO=1 TOWER_SUPPORT_DIR=/tmp/tower-demo ./target/debug/tower-rs mcp
 
 ## Switching a Mac from the Swift app
 
-You quit the app; the script never stops, signals or restarts anything.
+You quit the app and turn its login item off. `tower-rs` only reads, refuses whatever it
+cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.app` in
+`~/Applications` first (see the main README).
+
+1. Ask whether this is a good moment. It changes nothing:
+
+   ```bash
+   ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch check
+   ```
+
+2. Quit **Tower** from its menu, turn it off in System Settings > General > Login Items
+   & Extensions, then open the Rust app:
+
+   ```bash
+   open ~/Applications/Tower-rs.app
+   ```
+
+3. Point `tower` at the Rust app:
+
+   ```bash
+   ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch
+   ```
+
+4. Log out of the Mac and in again. That ends every `tower mcp` server that still runs the
+   Swift app, and if Tower does not come back, that is the proof that its login item is
+   off: nothing else can see it. Then copy the seats, and choose Allow, not Always Allow:
+
+   ```bash
+   ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs retrust
+   ```
+
+5. When you are sure you will not go back, let the Rust app renew the seats. It refuses
+   while anything still runs the Swift app:
+
+   ```bash
+   ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch-final
+   ```
+
+**The way back.** Quit **Tower-rs** from its menu (and run `tower-rs login-item off` if you
+had turned that on), then:
 
 ```bash
-rust/scripts/build-app-rs.sh                                 # after cargo build --release
-rust/scripts/switch-to-rust.sh check --old-agent <label>     # a good moment? changes nothing
-# quit Tower from its menu
-rust/scripts/switch-to-rust.sh --apply --old-agent <label>
-# the way back: quit Tower-rs from its menu
-rust/scripts/switch-to-rust.sh --back --old-agent <label>
+~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch back
 ```
 
-`<label>` is the LaunchAgent that starts `Tower.app`. `--apply` and `--back` can be run
-again, and say "Proven" only after reading back that the app runs, that `tower` points at
-it and that only it starts at login. If the Rust app does not start, the exact `--back`
-line is printed.
+Turn Tower on in Login Items & Extensions again, open `Tower.app`, and log out and in
+once. Before step 5 this costs no sign-in. After it, each remembered seat needs one.
 
-`check` asks the Swift app when its seats fall due and refuses when one is close, or when
-the answer is missing, old, unclear or leaves an account out. **What is left:** the Swift
-app also renews when the provider rejects a token early, which nothing outside can see.
-In the rare case that this happens just as the app ends, that one seat needs a new
-sign-in.
+If macOS does not say whether Tower's LaunchAgent is off, step 3 names its file: move it
+out of its folder and keep it for the way back.
 
-A `tower mcp` server started before the switch keeps running the Swift app. Restart a
-shared one with the command `--apply` prints (name its LaunchAgent with `--mcp-agent`).
-Then Re-trust copies the seats (choose Allow, not Always Allow). `tower-rs switch-final`
-lets this app renew them, after which the way back costs a sign-in per seat; it refuses
-while anything still runs the Swift app.
+**Two costs that cannot be ruled out**, each one sign-in for one seat:
 
-`rust/scripts/test-switch.sh` runs each refusal, each repeat, the switch and the way back
-in a scratch home with an invented launchd.
+- An early renewal at the moment you quit Tower. The Swift app also renews a seat when the
+  provider rejects its token early, and nothing outside it can see that.
+- A forced end (SIGKILL, a crash, a power loss) of either app between the provider's
+  answer and the save of the new token.
 
 ## Golden fixtures
 

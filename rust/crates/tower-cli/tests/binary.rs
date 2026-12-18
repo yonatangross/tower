@@ -248,3 +248,25 @@ fn a_stopped_refresh_ends_by_itself() {
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+/// Nor does it look at what runs before the link is changed, and a word it does not
+/// know is never taken for the switch itself.
+#[test]
+fn switch_refuses_in_demo_mode_and_on_an_unknown_word() {
+    let store = demo_store("switch-demo");
+    for (args, code, words) in [
+        (vec!["switch"], 1, "demo mode"),
+        (vec!["switch", "check"], 1, "demo mode"),
+        (vec!["switch", "back"], 1, "demo mode"),
+        (vec!["switch", "bakc"], 2, "usage"),
+        (vec!["switch", "check", "back"], 2, "usage"),
+    ] {
+        let out = tower(&store).args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(words),
+            "{args:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&store);
+}

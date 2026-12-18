@@ -4,10 +4,11 @@
 //! Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
 //! TOWER_SUPPORT_DIR reads the invented store and nothing else.
 
+mod apps;
 mod login_item;
 mod rotate;
 mod stop;
-mod swift_app;
+mod switch;
 
 use std::io::{BufReader, Write};
 use std::process::exit;
@@ -31,6 +32,29 @@ fn rotate_cmd(store: &Store) -> i32 {
         println!("{line}");
     }
     report.code
+}
+
+fn switch_verb(words: &[&str], demo: bool) -> Result<String, String> {
+    if demo {
+        return Err("demo mode looks at no process, so it cannot know".into());
+    }
+    let home = std::env::var("HOME").map_err(|_| "could not read HOME")?;
+    let home = std::path::Path::new(&home).canonicalize().map_err(|e| format!("could not read the home folder: {e}"))?;
+    let mac = switch::Mac {
+        agent_folders: vec![home.join("Library/LaunchAgents"), "/Library/LaunchAgents".into()],
+        home,
+        running: &apps::running,
+        agent_state: &switch::agent_state,
+        server: &switch::server,
+    };
+    match words {
+        ["check"] => switch::check(&mac, tower_keychain::seats::bundle_statuses(), || apple_now() + tower_core::APPLE_EPOCH_OFFSET),
+        ["back"] => switch::to_swift(&mac),
+        _ => {
+            let me = std::env::current_exe().and_then(|p| p.canonicalize());
+            switch::to_rust(&mac, &me.map_err(|e| format!("could not read where this app is: {e}"))?)
+        }
+    }
 }
 
 fn main() {
@@ -142,25 +166,16 @@ fn main() {
                 }
             }
         }
-        "swift-renewal-idle" => {
-            // For the switch script: reads the Swift app's seat and account
-            // answers on stdin and says whether it is a good moment to stop it. Reads
-            // nothing else.
-            let spare = args.get(1).and_then(|m| m.parse::<f64>().ok()).filter(|m| *m >= 10.0);
-            let Some(spare) = spare else {
-                eprintln!("usage: swift-renewal-idle <spare minutes, 10 or more>  (the tower_seats and tower_accounts answers on stdin)");
+        "switch" => {
+            let words: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            if !matches!(words[..], [] | ["check"] | ["back"]) {
+                eprintln!("usage: tower-rs switch check | tower-rs switch | tower-rs switch back");
                 exit(2);
-            };
-            let mut answer = String::new();
-            let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut answer);
-            let now = apple_now() + tower_core::APPLE_EPOCH_OFFSET;
-            let verdict = read
-                .map_err(|e| format!("the Swift app's answer did not read: {e}"))
-                .and_then(|_| tower_refresh::idle::swift_renewal_idle(&answer, spare * 60.0, now));
-            match verdict {
-                Ok(line) => println!("{line}"),
+            }
+            match switch_verb(&words, dir.demo) {
+                Ok(said) => println!("{said}"),
                 Err(why) => {
-                    eprintln!("{why}");
+                    eprintln!("switch: not done: {why}");
                     exit(1);
                 }
             }
@@ -172,7 +187,7 @@ fn main() {
             let safe = if dir.demo {
                 Err("demo mode looks at no process, so it cannot know".to_string())
             } else {
-                swift_app::gone()
+                apps::running(&apps::SWIFT).and_then(|r| r.none(&apps::SWIFT))
             };
             if let Err(why) = safe {
                 eprintln!("switch-final: not yet, nothing was changed: {why}");
@@ -217,7 +232,7 @@ fn main() {
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, swift-renewal-idle, switch-final, login-item, selftest, ui");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, switch, switch-final, login-item, selftest, ui");
             exit(2);
         }
     }

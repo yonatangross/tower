@@ -562,6 +562,18 @@ fn read_bundles(io: &dyn SeatOs) -> (Vec<Vec<u8>>, Vec<String>) {
     (bundles, errors)
 }
 
+/// What a silent read of each Swift bundle answers: None when it opened, else the
+/// status. No dialog and no account, for telling the person what Re-trust will meet.
+pub fn bundle_statuses() -> Result<Vec<Option<OSStatus>>, String> {
+    with_os(statuses_with)
+}
+
+fn statuses_with(os: &dyn SeatOs) -> Result<Vec<Option<OSStatus>>, String> {
+    os.allow_dialog(false);
+    let rows = os.list(BUNDLE_LABEL)?;
+    Ok(rows.iter().filter(|r| r.service == BUNDLE_SERVICE).map(|r| os.read(r).err()).collect())
+}
+
 /// The bundle's seats, without those whose own item this build cannot read (a
 /// copy could not replace it). One it already holds byte for byte is listed too:
 /// the caller has to see that another bundle disagrees with it. The
@@ -826,6 +838,13 @@ mod tests {
         fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
             Ok(Some(if row.service == BUNDLE_SERVICE { self.bundle.clone() } else { b"own".to_vec() }))
         }
+    }
+
+    #[test]
+    fn the_outlook_for_retrust_shows_no_dialog() {
+        let io = FakeKeychain { bundle: vec![], dialog: Default::default() };
+        assert_eq!(statuses_with(&io).unwrap(), [None]);
+        assert_eq!(io.dialog.get(), Some(false));
     }
 
     #[test]
