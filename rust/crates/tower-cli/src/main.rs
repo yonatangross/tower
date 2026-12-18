@@ -7,6 +7,7 @@
 mod login_item;
 mod rotate;
 mod stop;
+mod swift_app;
 
 use std::io::{BufReader, Write};
 use std::process::exit;
@@ -166,6 +167,20 @@ fn main() {
         "switch-final" => {
             // The operator's word that the Swift app is not coming back: its
             // copied seats may now be renewed here, which ends them there.
+            // Both must never renew the same seat, so nothing may still run it.
+            if !dir.demo {
+                let why = match swift_app::running() {
+                    Ok(0) => None,
+                    Ok(n) => Some(format!(
+                        "{n} process(es) still run the Swift app: its menu bar app, or a `tower mcp` server started before the switch. Quit the app, restart the shared MCP server and end the sessions that started their own"
+                    )),
+                    Err(e) => Some(e),
+                };
+                if let Some(why) = why {
+                    eprintln!("switch-final: not yet, nothing was changed: {why}");
+                    exit(1);
+                }
+            }
             let store = Store::live(dir);
             match store.release_renewals() {
                 Ok(0) => println!("switch-final: no seat was held"),

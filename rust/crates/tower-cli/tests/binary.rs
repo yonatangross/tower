@@ -148,3 +148,39 @@ fn a_stop_signal_is_a_clean_end_whatever_the_seat_lock_is() {
         let _ = std::fs::remove_dir_all(&store);
     }
 }
+
+/// `switch-final` lets this app renew the seats the Swift app also holds, so it
+/// must refuse while a server started before the switch still runs that app.
+#[test]
+fn switch_final_refuses_while_something_runs_the_swift_app() {
+    let store = demo_store("final");
+    let hold = store.join("renewal-held.json");
+    std::fs::write(&hold, r#"["seat@example.com"]"#).unwrap();
+    // Any program at that path will do: this one waits on its input.
+    let swift = store.join("Tower.app/Contents/MacOS/Tower");
+    std::fs::create_dir_all(swift.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_tower-rs"), &swift).unwrap();
+    let mut old = Command::new(&swift)
+        .arg("mcp")
+        .env_clear()
+        .env("HOME", &store)
+        .env("TOWER_DEMO", "1")
+        .env("TOWER_SUPPORT_DIR", &store)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let out = tower(&store)
+        .env_remove("TOWER_DEMO")
+        .arg("switch-final")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let _ = old.kill();
+    let _ = old.wait();
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("not yet, nothing was changed"), "{said}");
+    assert!(hold.exists(), "the hold was released anyway");
+    let _ = std::fs::remove_dir_all(&store);
+}
