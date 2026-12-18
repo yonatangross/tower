@@ -19,6 +19,8 @@ pub struct App {
     pub name: &'static str,
     pub bundle: &'static str,
     file: &'static str,
+    /// Its bundle ids, for what starts it by one.
+    pub ids: &'static [&'static str],
     /// Text only this app's compiled program carries. A `-` in it is left out, so
     /// that this program does not carry the Swift app's: two halves would not do,
     /// the linker can put them side by side.
@@ -26,8 +28,8 @@ pub struct App {
 }
 
 /// Its mark is one of its type names.
-pub const SWIFT: App = App { name: "the Swift app", bundle: "Tower.app", file: "tower", mark: "ClaudeSeat-Vault" };
-pub const RUST: App = App { name: "the Rust app", bundle: "Tower-rs.app", file: "tower-rs", mark: "this program is the Rust Tower" };
+pub const SWIFT: App = App { name: "the Swift app", bundle: "Tower.app", file: "tower", ids: &tower_ui::app::SWIFT_BUNDLE_IDS, mark: "ClaudeSeat-Vault" };
+pub const RUST: App = App { name: "the Rust app", bundle: "Tower-rs.app", file: "tower-rs", ids: &["ai.yonyon.tower.rs"], mark: "this program is the Rust Tower" };
 
 impl App {
     pub fn mark(&self) -> Vec<u8> {

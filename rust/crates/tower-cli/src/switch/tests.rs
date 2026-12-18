@@ -135,7 +135,8 @@ fn the_switch_and_the_way_back_change_one_link() {
     let said = home.switch().unwrap();
     assert_eq!(home.points_at(), home.rust());
     assert!(said.contains("now points at the Rust app") && said.contains("2 `tower mcp` server(s) still run it"), "{said}");
-    assert!(said.contains("tower-rs switch back"), "{said}");
+    let back = said.split("To go back").nth(1).unwrap();
+    assert!(back.contains("tower-rs login-item off") && back.contains("tower-rs switch back"), "{back}");
     honest(&said);
     assert!(home.switch().unwrap().contains("already points at the Rust app. Nothing was changed"));
 
@@ -187,6 +188,30 @@ fn an_agent_that_starts_the_old_app_refuses_unless_it_is_off() {
     home.agent("a.plist", &["/usr/bin/open", "-a", "/elsewhere/Tower.app"]);
     home.agent("b.plist", &["/bin/sh", "-c", "open ~/Applications/Tower-rs.app"]);
     home.refuses("an agent that opens it", "macOS says it is on");
+    let by_name: [(&[&str], &[&str]); 4] = [
+        (&["/usr/bin/open", "-a", "Tower"], &["/usr/bin/open", "-a", "Tower-rs"]),
+        (&["open", "-ga", "tower"], &["open", "-ga", "tower-rs"]),
+        (&["/usr/bin/open", "-b", "ai.yonyon.tower"], &["/usr/bin/open", "-b", "ai.yonyon.tower.rs"]),
+        (&["/bin/sh", "-c", "sleep 5; open -a 'Tower'"], &["/bin/sh", "-c", "sleep 5; open -a \"Tower-rs\""]),
+    ];
+    for (old, new) in by_name {
+        home.agent("a.plist", old);
+        home.agent("b.plist", new);
+        home.refuses(&format!("{old:?}"), "macOS says it is on");
+    }
+    // Renamed, and inside a shell's command.
+    let renamed = std::env::temp_dir().join(format!("tower-renamed-{}", std::process::id()));
+    for (app, file) in [(&SWIFT, "a.plist"), (&RUST, "b.plist")] {
+        home.write(&renamed, &app.mark());
+        home.agent(file, &["/bin/sh", "-c", &format!("sleep 5; {} &", renamed.display())]);
+        home.with(|mac| no_agent_starts(mac, app, false)).expect_err("a shell that starts it");
+        std::fs::remove_file(&renamed).unwrap();
+    }
+    // That word alone is nobody's name.
+    home.agent("a.plist", &["/usr/bin/true", "Tower"]);
+    home.agent("b.plist", &["/usr/bin/open", "-a", "Towering"]);
+    home.switch().unwrap();
+    home.back().unwrap();
     std::fs::remove_file(home.root.join("Library/LaunchAgents/a.plist")).unwrap();
     std::fs::remove_file(home.root.join("Library/LaunchAgents/b.plist")).unwrap();
 
@@ -218,6 +243,19 @@ fn final_refuses_while_anything_could_start_the_swift_app() {
     assert!(gone().unwrap_err().contains("macOS says it is on"));
     *home.state.borrow_mut() = AgentState::NotAllowed;
     gone().unwrap();
+    std::fs::remove_file(agent).unwrap();
+
+    // A server renews seats too. The same agent is fine once the name it uses
+    // leads to the Rust app.
+    *home.state.borrow_mut() = AgentState::On;
+    let (swift, link) = (home.swift(), home.link());
+    let agent = home.agent("s.plist", &["/usr/bin/env", "--", link.to_str().unwrap(), "mcp"]);
+    gone().unwrap();
+    for args in [vec![swift.to_str().unwrap(), "mcp"], vec!["/usr/bin/env", "--", swift.to_str().unwrap(), "mcp"]] {
+        home.agent("s.plist", &args);
+        assert!(gone().expect_err("a Swift server may start later").contains("macOS says it is on"));
+        home.with(|mac| no_agent_starts(mac, &SWIFT, false)).unwrap();
+    }
     std::fs::remove_file(agent).unwrap();
 
     std::fs::remove_file(home.link()).unwrap();
@@ -397,6 +435,17 @@ fn a_slow_answer_refuses_and_is_left_to_finish() {
     let said = ask(Home::server(&home.swift()), limits).unwrap_err();
     assert!(said.contains("did not answer within") && said.contains("It has ended") && said.contains("one sign-in"), "{said}");
     assert!(home.root.join("finished").exists(), "it was killed in the middle of a question");
+}
+
+/// One line without end must not be kept until the memory is full.
+#[test]
+fn a_line_without_end_is_cut_off() {
+    let home = Home::new("endless");
+    home.swift_says("read q; exec /usr/bin/tr '\\0' x < /dev/zero");
+    let start = Instant::now();
+    let said = ask(Home::server(&home.swift()), LIMITS).unwrap_err();
+    assert!(said.contains("could not read the Swift app's answer"), "{said}");
+    assert!(start.elapsed() < LIMITS.answer, "it was kept until the time was up");
 }
 
 /// However fast it talks: a line that waits does not count once the time is up.

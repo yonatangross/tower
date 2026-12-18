@@ -525,7 +525,7 @@ fn finish_scan(
     let (bundles, errors) = bundles();
     readout.bundle_errors = errors;
     for bundle in bundles {
-        let seats = bundled_seats(&bundle, &readout).unwrap_or_else(|e| {
+        let seats = bundled_seats(&bundle).unwrap_or_else(|e| {
             readout.bundle_errors.push(e);
             vec![]
         });
@@ -574,12 +574,12 @@ fn statuses_with(os: &dyn SeatOs) -> Result<Vec<Option<OSStatus>>, String> {
     Ok(rows.iter().filter(|r| r.service == BUNDLE_SERVICE).map(|r| os.read(r).err()).collect())
 }
 
-/// The bundle's seats, without those whose own item this build cannot read (a
-/// copy could not replace it). One it already holds byte for byte is listed too:
-/// the caller has to see that another bundle disagrees with it. The
+/// The bundle's seats, every one: also those this build already holds byte for
+/// byte, because another bundle may disagree, and those whose own item it cannot
+/// read, because the caller has to say that they were not replaced. The
 /// ownership rule is the Swift app's: label v1, and a service pinned to the
 /// account. Err when any part of it is malformed.
-fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Result<Vec<SeatRecord>, String> {
+fn bundled_seats(bundle: &[u8]) -> Result<Vec<SeatRecord>, String> {
     #[derive(serde::Deserialize)]
     struct Entry {
         service: String,
@@ -592,7 +592,6 @@ fn bundled_seats(bundle: &[u8], readout: &SeatReadout) -> Result<Vec<SeatRecord>
     entries
         .into_iter()
         .filter(|e| e.label == OWNERSHIP_MARKER && e.service == seat_service(&e.account))
-        .filter(|e| !readout.unreadable.iter().any(|u| u.account.eq_ignore_ascii_case(&e.account)))
         .map(|e| {
             let data = base64::engine::general_purpose::STANDARD
                 .decode(&e.data)
@@ -768,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_gives_only_owned_seats_this_build_can_replace() {
+    fn a_bundle_gives_every_owned_seat() {
         let entry = |account: &str, service: String, label: &str| {
             serde_json::json!({"service": service, "account": account, "label": label, "data": "cGF5bG9hZA=="})
         };
@@ -799,8 +798,8 @@ mod tests {
             bundle_errors: vec![],
         };
         let accounts = |seats: &[SeatRecord]| seats.iter().map(|s| s.account.clone()).collect::<Vec<_>>();
-        let expected = vec!["new@example.com", "held@example.com", "same@example.com"];
-        assert_eq!(accounts(&bundled_seats(&bundle, &readout).unwrap()), expected, "locked, posing and foreign stay out");
+        let expected = vec!["new@example.com", "held@example.com", "same@example.com", "locked@example.com"];
+        assert_eq!(accounts(&bundled_seats(&bundle).unwrap()), expected, "posing and foreign stay out");
 
         // A background scan never opens the bundle; re-trust lists the seat
         // as pending and writes nothing itself.

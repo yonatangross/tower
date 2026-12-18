@@ -6,7 +6,7 @@
 //! Swift app's until `switch-final`.
 
 use crate::apps::{App, Running, RUST, SWIFT};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 /// How far every seat has to be from its due time when `check` says go.
 const SPARE_SECS: f64 = 15.0 * 60.0;
 const LIMITS: Limits = Limits { answer: Duration::from_secs(20), end: Duration::from_secs(20), grace: Duration::from_secs(3) };
+/// Far more than any roster needs. A server that says more is cut off.
+const MOST_OUTPUT: u64 = 8 << 20;
 const SETTINGS: &str = "System Settings > General > Login Items & Extensions";
 
 /// How long one answer may take, and how long the server may take to end.
@@ -152,7 +154,7 @@ fn ask(mut server: Command, limits: Limits) -> Result<String, String> {
     };
     let (say, lines) = sync_channel(256);
     std::thread::spawn(move || {
-        for line in std::io::BufReader::new(output).lines() {
+        for line in std::io::BufReader::new(output.take(MOST_OUTPUT)).lines() {
             if say.send(line).is_err() {
                 break;
             }
@@ -288,7 +290,7 @@ pub fn to_rust(mac: &Mac, me: &Path) -> Result<String, String> {
          First, so that the Rust app comes back by itself: tower-rs login-item on\n\
          Then log out and in once. That ends those servers, and if Tower does not come back, that is the proof.\n\
          After that: tower-rs retrust   and, when you are sure: tower-rs switch-final\n\
-         To go back: quit Tower-rs from its menu, then: tower-rs switch back"
+         To go back: quit Tower-rs from its menu, then: tower-rs login-item off   and: tower-rs switch back"
     ))
 }
 
@@ -309,7 +311,7 @@ pub fn to_swift(mac: &Mac) -> Result<String, String> {
 /// runs the Swift app, and nothing this can read would start it again.
 pub fn swift_is_gone(mac: &Mac) -> Result<(), String> {
     (mac.running)(&SWIFT)?.none(&SWIFT)?;
-    no_agent_starts(mac, &SWIFT)?;
+    no_agent_starts(mac, &SWIFT, true)?;
     let link = mac.link();
     let leads_to = match link.canonicalize() {
         Ok(to) => to,
@@ -332,7 +334,7 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
     runs(target)?;
     let running = (mac.running)(from)?;
     running.only_servers(from)?;
-    no_agent_starts(mac, from)?;
+    no_agent_starts(mac, from, false)?;
 
     let link = mac.link();
     let old = read_link(&link)?;
@@ -390,9 +392,10 @@ fn relink(link: &Path, old: &Path, target: &Path, at: &dyn Fn(&str) -> Result<()
     Ok(())
 }
 
-/// No LaunchAgent may start the app at the next login. Only a file that is not
+/// No LaunchAgent may start the app at the next login. The seats are the Swift app's
+/// until the end, so until then one that only serves `tower mcp` is none of this. Only a file that is not
 /// there, or macOS saying that the person turned it off, counts as no.
-fn no_agent_starts(mac: &Mac, app: &App) -> Result<(), String> {
+fn no_agent_starts(mac: &Mac, app: &App, servers_too: bool) -> Result<(), String> {
     for folder in &mac.agent_folders {
         let unread = |e: std::io::Error| format!("could not read the folder {}: {e}", folder.display());
         let entries = match std::fs::read_dir(folder) {
@@ -406,7 +409,7 @@ fn no_agent_starts(mac: &Mac, app: &App) -> Result<(), String> {
                 continue;
             }
             let job = plist::Value::from_file(&file).map_err(|_| format!("could not read {}", file.display()))?;
-            if !starts(&job, app).map_err(|why| format!("could not read {}: {why}", file.display()))? {
+            if !starts(&job, app, servers_too).map_err(|why| format!("could not read {}: {why}", file.display()))? {
                 continue;
             }
             let says = match (mac.agent_state)(&file) {
@@ -415,7 +418,7 @@ fn no_agent_starts(mac: &Mac, app: &App) -> Result<(), String> {
                 AgentState::NoAnswer => "macOS does not say whether it is off",
             };
             return Err(format!(
-                "{} starts {} at login, and {says}. Turn it off in {SETTINGS}. If this still refuses then, \
+                "{} starts {}, and {says}. Turn it off in {SETTINGS}. If this still refuses then, \
                  move that file out of its folder and keep it for the way back",
                 file.display(),
                 app.name
@@ -425,9 +428,10 @@ fn no_agent_starts(mac: &Mac, app: &App) -> Result<(), String> {
     Ok(())
 }
 
-/// Does this job start the app itself? One that names it as `tower mcp`, the app
-/// and right after it that word, only serves. The word anywhere else says nothing.
-fn starts(job: &plist::Value, app: &App) -> Result<bool, String> {
+/// Does this job start the app? One that names it as `tower mcp`, the app and right
+/// after it that word, starts a server: that counts only with `servers_too`. The
+/// word anywhere else says nothing.
+fn starts(job: &plist::Value, app: &App, servers_too: bool) -> Result<bool, String> {
     let job = job.as_dictionary().ok_or("it is no job description")?;
     let mut words = Vec::new();
     for value in job.get("Program").into_iter().chain(match job.get("ProgramArguments") {
@@ -436,26 +440,43 @@ fn starts(job: &plist::Value, app: &App) -> Result<bool, String> {
     }) {
         words.push(value.as_string().ok_or("its command is no text")?);
     }
-    for (n, word) in words.iter().enumerate() {
-        if words.get(n + 1) == Some(&"mcp") && word.starts_with('/') {
-            continue;
-        }
-        // `open` or a shell can start it by the bundle's name.
-        if word.contains(app.bundle) {
-            return Ok(true);
-        }
-        if !word.starts_with('/') {
-            continue;
-        }
-        match std::fs::metadata(word) {
-            Ok(kind) if kind.is_file() && app.is(word)? => return Ok(true),
-            Ok(_) => {}
-            // A program that is gone starts nothing.
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
-            Err(e) => return Err(format!("what it starts does not read ({e})")),
+    // A shell's whole command is one word, so look inside each as well, unless it is
+    // the path of something: that may have spaces of its own.
+    let between = |c: char| c.is_whitespace() || "'\"`;&|()".contains(c);
+    let parts: Vec<&str> = words
+        .iter()
+        .flat_map(|w| if Path::new(w).exists() { vec![*w] } else { w.split(between).filter(|p| !p.is_empty()).collect() })
+        .collect();
+    for list in [&words, &parts] {
+        for (n, word) in list.iter().enumerate() {
+            let server = list.get(n + 1) == Some(&"mcp") && word.starts_with('/');
+            if (servers_too || !server) && is_program(word, app)? {
+                return Ok(true);
+            }
         }
     }
-    Ok(false)
+    // macOS starts an app by its plain name or its id, through one of these.
+    let opens = parts.iter().any(|p| matches!(p.rsplit('/').next(), Some("open" | "osascript")));
+    let stem = app.bundle.trim_end_matches(".app");
+    Ok(opens && parts.iter().any(|p| p.eq_ignore_ascii_case(stem) || app.ids.iter().any(|id| p.eq_ignore_ascii_case(id))))
+}
+
+/// Does this word name the app's bundle, or a file that is the app? A link counts as
+/// what it leads to now.
+fn is_program(word: &str, app: &App) -> Result<bool, String> {
+    if word.to_lowercase().contains(&app.bundle.to_lowercase()) {
+        return Ok(true);
+    }
+    if !word.starts_with('/') {
+        return Ok(false);
+    }
+    match Path::new(word).canonicalize() {
+        Ok(file) if file.is_file() => app.is(&file.to_string_lossy()),
+        Ok(_) => Ok(false),
+        // A program that is gone starts nothing.
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(format!("what it starts does not read ({e})")),
+    }
 }
 
 // ---- the real Mac ----------------------------------------------------------------

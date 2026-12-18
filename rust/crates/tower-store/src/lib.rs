@@ -335,6 +335,11 @@ impl Store {
         Ok(count)
     }
 
+    /// Every seat item here is gone, so the hold names nothing, readable or not.
+    pub fn forget_renewals(&self) -> Result<(), String> {
+        self.remove_seats_file(RENEWAL_HELD_FILE)
+    }
+
     /// Set from before Re-trust looks until it has copied every seat it should.
     /// While it is there, some copy here may be missing or older than the Swift
     /// app's own, so `switch-final` must not let this app renew them.
