@@ -1,10 +1,14 @@
 //! tower-rs: the Rust port of the tower command line.
 //!
-//! Implemented: status, mcp, rotate, refresh, retrust, selftest.
+//! Implemented: status, mcp, ui, rotate, refresh, retrust, login-item, selftest.
 //! Demo mode rules match the Swift binary: TOWER_DEMO=1 plus
 //! TOWER_SUPPORT_DIR reads the invented store and nothing else.
 
+mod apps;
+mod login_item;
 mod rotate;
+mod stop;
+mod switch;
 
 use std::io::{BufReader, Write};
 use std::process::exit;
@@ -28,6 +32,35 @@ fn rotate_cmd(store: &Store) -> i32 {
         println!("{line}");
     }
     report.code
+}
+
+/// Run one of the switch's checks on the real Mac.
+fn the_mac<T>(demo: bool, act: impl FnOnce(&switch::Mac) -> Result<T, String>) -> Result<T, String> {
+    if demo {
+        return Err("demo mode looks at no process, so it cannot know".into());
+    }
+    let home = std::env::var("HOME").map_err(|_| "could not read HOME")?;
+    let home = std::path::Path::new(&home).canonicalize().map_err(|e| format!("could not read the home folder: {e}"))?;
+    act(&switch::Mac {
+        agent_folders: vec![home.join("Library/LaunchAgents"), "/Library/LaunchAgents".into()],
+        home,
+        running: &apps::running,
+        agent_state: &switch::agent_state,
+        server: &switch::server,
+    })
+}
+
+fn this_app() -> Result<std::path::PathBuf, String> {
+    let me = std::env::current_exe().and_then(|p| p.canonicalize());
+    me.map_err(|e| format!("could not read where this app is: {e}"))
+}
+
+fn switch_verb(words: &[&str], demo: bool) -> Result<String, String> {
+    the_mac(demo, |mac| match words {
+        ["check"] => switch::check(mac, tower_keychain::seats::bundle_statuses(), || apple_now() + tower_core::APPLE_EPOCH_OFFSET),
+        ["back"] => switch::to_swift(mac),
+        _ => switch::to_rust(mac, &this_app()?),
+    })
 }
 
 fn main() {
@@ -56,11 +89,12 @@ fn main() {
 
     match verb {
         "status" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
             exit(status(&store));
         }
         "mcp" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
+            stop::when_idle(0);
             let service = tower_mcp::surface::Service {
                 store,
                 now: apple_now,
@@ -72,7 +106,8 @@ fn main() {
             // allowed so the panel can be compared against the approved
             // mockup with invented data; it reads no keychain either way
             // beyond the account-name lookup the title needs.
-            let store = Store::new(dir);
+            let store = Store::live(dir);
+            stop::when_idle(0);
             match tower_ui::run(store) {
                 Ok(()) => exit(0),
                 Err(e) => {
@@ -82,7 +117,8 @@ fn main() {
             }
         }
         "refresh" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
+            stop::when_idle(1);
             let report = tower_refresh::refresh_active(&store);
             for line in &report.lines {
                 println!("{line}");
@@ -101,6 +137,9 @@ fn main() {
             for line in &openrouter.lines {
                 println!("{line}");
             }
+            for line in &tower_refresh::refresh_lanes(&store).lines {
+                println!("{line}");
+            }
             exit(report.code);
         }
         "retrust" => {
@@ -116,12 +155,14 @@ fn main() {
                 eprintln!("Re-trust failed: keychain access requires a signed build");
                 exit(1);
             }
-            match tower_keychain::seats::read_seats(true) {
+            let store = Store::live(dir);
+            match tower_refresh::retrust(&store) {
                 Ok(readout) => {
                     println!(
-                        "Re-trust: {} remembered seats readable, {} still unreadable. macOS asks Always Allow once per seat.",
+                        "Re-trust: {} remembered seats readable, {} still unreadable, {} copied from the Swift app.",
                         readout.records.len(),
-                        readout.unreadable.len()
+                        readout.unreadable.len(),
+                        readout.adopted.len()
                     );
                     exit(0);
                 }
@@ -131,16 +172,65 @@ fn main() {
                 }
             }
         }
+        "switch" => {
+            let words: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            if !matches!(words[..], [] | ["check"] | ["back"]) {
+                eprintln!("usage: tower-rs switch check | tower-rs switch | tower-rs switch back");
+                exit(2);
+            }
+            match switch_verb(&words, dir.demo) {
+                Ok(said) => println!("{said}"),
+                Err(why) => {
+                    eprintln!("switch: not done: {why}");
+                    exit(1);
+                }
+            }
+        }
+        "switch-final" => {
+            // The operator's word that the Swift app is not coming back: its
+            // copied seats may now be renewed here, which ends them there.
+            // Both must never renew the same seat, so nothing may still run it.
+            let demo = dir.demo;
+            let finished = the_mac(demo, |mac| switch::swift_is_gone(mac, &this_app()?)).and_then(|()| tower_refresh::finish_switch(&Store::live(dir)));
+            match finished {
+                Ok(0) => println!("switch-final: no seat was held. If the Swift app remembered seats, run tower-rs retrust first and then this again"),
+                Ok(n) => println!("switch-final: this app now renews {n} seat(s) copied from the Swift app; the Swift app would need a sign-in for each"),
+                Err(why) => {
+                    eprintln!("switch-final: not yet, no seat was released: {why}");
+                    exit(1);
+                }
+            }
+        }
         "rotate" => {
-            let store = Store::new(dir);
+            let store = Store::live(dir);
             exit(rotate_cmd(&store));
+        }
+        "login-item" => {
+            if dir.demo {
+                eprintln!("login-item: demo mode changes nothing on this Mac");
+                exit(1);
+            }
+            // The link in ~/.local/bin may move; the app inside its bundle does not.
+            let binary = std::env::current_exe().and_then(|p| p.canonicalize());
+            let home = std::env::var("HOME").map(std::path::PathBuf::from);
+            let (Ok(binary), Ok(home)) = (binary, home) else {
+                eprintln!("login-item: cannot resolve this app or the home directory");
+                exit(1);
+            };
+            match login_item::run(args.get(1).map(String::as_str), &home, &binary) {
+                Ok(line) => println!("{line}"),
+                Err(e) => {
+                    eprintln!("login-item: {e}");
+                    exit(1);
+                }
+            }
         }
         "selftest" => {
             println!("tower-rs selftest: core logic checks run under `cargo test`");
             exit(0);
         }
         other => {
-            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, selftest, ui");
+            eprintln!("tower-rs: unknown verb {other:?}; implemented: status, mcp, rotate, refresh, retrust, switch, switch-final, login-item, selftest, ui");
             exit(2);
         }
     }

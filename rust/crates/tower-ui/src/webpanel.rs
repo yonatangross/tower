@@ -74,28 +74,25 @@ impl TowerNavigation {
 /// the same operations the MCP tools perform, never anything web-invented.
 fn handle_verb(verb: &str) {
     match verb {
-        "quit" => std::process::exit(0),
+        "quit" => crate::app::quit_when_idle(),
         _ if verb.starts_with("panel-height:") => {
             if let Ok(height) = verb.trim_start_matches("panel-height:").parse::<f64>() {
                 crate::app::fit_panel_height(height);
             }
         }
-        "retrust" => {
-            // The one place a dialog may appear: user-initiated, off-thread.
-            std::thread::spawn(|| {
-                let _ = tower_keychain::seats::read_seats(true);
-            });
-        }
+        "retrust" => crate::app::retrust_and_refresh(),
         "connect-cursor" => {
             // The PKCE browser flow, off-thread: it polls for up to five
             // minutes while the person signs in. The keychain write lands
             // where the Swift app keeps the pair, and the next refresh
             // picks the seat up.
-            std::thread::spawn(|| {
-                match tower_providers::cursor_signin::connect() {
-                    Ok(msg) => eprintln!("tower: {msg}"),
-                    Err(why) => eprintln!("tower: cursor connect failed: {why}"),
-                }
+            let store = crate::app::store();
+            std::thread::spawn(move || {
+                let connected = match store {
+                    Some(store) => tower_providers::cursor_signin::connect(|t| tower_refresh::save_cursor_signin(&store, t)),
+                    None => Err("the panel is closing".to_string()),
+                };
+                crate::app::note("cursor", connected.err());
             });
         }
         "classic" => {}
@@ -181,12 +178,14 @@ pub fn push_feed_json(view: &WKWebView, json: &str) {
     }
 }
 
-/// Assemble the live feed from the store, the keychain login and the credit
+/// Assemble the live feed from the store, the last verified login and the credit
 /// preferences. Pure glue; every derivation lives in feed.rs.
 pub fn live_feed(store: &tower_store::Store) -> Feed {
     let now = tower_core::snapshot::apple_now();
-    let active_email = tower_keychain::login_account_name().unwrap_or_default();
-    feed_from_store(store, &active_email, read_credits(now), now)
+    let active_email = store.load_active_seat().map(|s| s.email).unwrap_or_default();
+    let mut feed = feed_from_store(store, &active_email, read_credits(now), now);
+    feed.attention.extend(crate::app::notes().iter().map(|(name, why)| crate::feed::problem(name, why, None)));
+    feed
 }
 
 /// The same feed with the login and the credit entries handed in, so a

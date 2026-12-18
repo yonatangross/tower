@@ -12,3 +12,7 @@ tower-keychain = { path = "../tower-keychain" }
 tower-providers = { path = "../tower-providers" }
 serde_json = { workspace = true }
 plist = { workspace = true }
+
+[dev-dependencies]
+base64 = "0.23"
+tower-keychain = { path = "../tower-keychain", features = ["fake-keychain"] }

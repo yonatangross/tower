@@ -10,12 +10,18 @@
 //! on the built binary, exactly how the Swift ad-hoc CI build works.
 
 use crate::ffi::*;
+use base64::Engine;
 use std::ffi::CString;
 
 /// Every Tower-owned seat item carries this service prefix; the account is the
 /// seat email and the label is the ownership marker.
 pub const OWNED_SERVICE_PREFIX: &str = "Tower-seat-";
 pub const OWNERSHIP_MARKER: &str = "Tower-owned Claude seat v1";
+
+/// The Swift app's store since its v2 migration: every remembered seat inside
+/// one item, account = a tag of the signer that wrote it.
+pub const BUNDLE_SERVICE: &str = "Tower-seats-v2";
+pub const BUNDLE_LABEL: &str = "Tower-owned Claude seat bundle v2";
 
 pub fn seat_service(email: &str) -> String {
     format!("{OWNED_SERVICE_PREFIX}{email}")
@@ -38,7 +44,13 @@ fn own_binary_path() -> Option<String> {
         let result = unsafe { _NSGetExecutablePath(buf.as_mut_ptr(), &mut cap) };
         if result == 0 {
             let cstr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
-            return Some(cstr.to_string_lossy().into_owned());
+            let path = cstr.to_string_lossy().into_owned();
+            // Started through the `tower` link, this is the link's path. An
+            // access list has to name the app itself, not a link that can move.
+            return Some(match std::fs::canonicalize(&path) {
+                Ok(real) => real.to_string_lossy().into_owned(),
+                Err(_) => path,
+            });
         }
         if cap as usize > 1 << 20 {
             return None;
@@ -148,8 +160,22 @@ unsafe fn seat_query(service: &str, account: &str, label: &str) -> Option<(CFObj
 /// the ACL when the item does not exist, retry the update once on a duplicate
 /// race. Returns None on success, the error text otherwise.
 pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Option<String> {
+    forget_cached_scan();
+    let seat = SeatRecord {
+        service: service.into(),
+        account: account.into(),
+        label: label.into(),
+        data: data.to_vec(),
+    };
+    with_os(|os| os.write(&seat))
+}
+
+/// None means done here, so a name the keychain cannot take must be said.
+const UNNAMED: &str = "the keychain cannot take this item's name";
+
+fn write_seat_system(service: &str, account: &str, label: &str, data: &[u8]) -> Option<String> {
     unsafe {
-        let (query, _keep) = seat_query(service, account, label)?;
+        let Some((query, _keep)) = seat_query(service, account, label) else { return Some(UNNAMED.into()) };
         let payload = cf_data(data);
         let data_key = k_sec_value_data();
         let update = cf_dictionary(&[(data_key as CFTypeRef, payload.0)]);
@@ -167,9 +193,9 @@ pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Opt
         let access_key = k_sec_attr_access();
         // The dictionary retains its keys and values (kCFType callbacks), so
         // these temporaries may drop once the add call returns.
-        let svc = cf_string(service)?;
-        let acct = cf_string(account)?;
-        let lbl = cf_string(label)?;
+        let (Some(svc), Some(acct), Some(lbl)) = (cf_string(service), cf_string(account), cf_string(label)) else {
+            return Some(UNNAMED.into());
+        };
         let add = cf_dictionary(&[
             (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
             (k_sec_attr_service() as CFTypeRef, svc.0),
@@ -193,8 +219,13 @@ pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Opt
 /// Delete one seat item. Missing is success: the fence semantics treat
 /// deletion as idempotent.
 pub fn remove_seat(service: &str, account: &str, label: &str) -> Option<String> {
+    forget_cached_scan();
+    with_os(|os| os.remove(service, account, label))
+}
+
+fn remove_seat_system(service: &str, account: &str, label: &str) -> Option<String> {
     unsafe {
-        let (query, _keep) = seat_query(service, account, label)?;
+        let Some((query, _keep)) = seat_query(service, account, label) else { return Some(UNNAMED.into()) };
         let status = SecItemDelete(query.0 as CFDictionaryRef);
         if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
             None
@@ -226,6 +257,16 @@ pub struct UnreadableSeat {
 pub struct SeatReadout {
     pub records: Vec<SeatRecord>,
     pub unreadable: Vec<UnreadableSeat>,
+    /// Seats copied from the Swift app's bundle; `tower_refresh::retrust`
+    /// fills it once their renewal hold is saved.
+    pub adopted: Vec<String>,
+    /// Seats in the Swift app's bundles that this build's own items do not
+    /// already match, every version found. Re-trust only; nothing is written
+    /// by the scan, and the caller decides which version is the newest.
+    pub pending: Vec<SeatRecord>,
+    /// What of the Swift app's bundles did not read, and why. Re-trust only. Any
+    /// entry here means `pending` may lack the live version of any seat.
+    pub bundle_errors: Vec<String>,
 }
 
 // MARK: Launch cache backoff
@@ -246,6 +287,13 @@ struct CacheEntry {
 }
 
 static LAUNCH_CACHE: std::sync::Mutex<Option<CacheEntry>> = std::sync::Mutex::new(None);
+
+/// A write or removal changes what a scan would find, so the cached one goes.
+fn forget_cached_scan() {
+    if let Ok(mut cache) = LAUNCH_CACHE.lock() {
+        *cache = None;
+    }
+}
 
 fn unix_now() -> f64 {
     std::time::SystemTime::now()
@@ -287,6 +335,12 @@ pub fn read_seats(interaction: bool) -> Result<SeatReadout, String> {
     outcome
 }
 
+/// A silent read that skips the launch cache. For a caller about to renew: a
+/// cached payload may hold a refresh token another process already spent.
+pub fn read_seats_now() -> Result<SeatReadout, String> {
+    scan_seats(false)
+}
+
 #[cfg(test)]
 mod backoff_tests {
     use super::*;
@@ -296,7 +350,7 @@ mod backoff_tests {
         assert!(is_signer_refusal(&Err("list failed (-25308)".to_string())));
         assert!(is_signer_refusal(&Err("list failed (-25293)".to_string())));
         assert!(!is_signer_refusal(&Err("list failed (-50)".to_string())));
-        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![] })));
+        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] })));
     }
 }
 
@@ -310,56 +364,281 @@ mod backoff_tests {
 /// always pass false. Callers almost always want read_seats, which applies
 /// the vault backoff.
 fn scan_seats(interaction: bool) -> Result<SeatReadout, String> {
-    unsafe {
-        // The gate is process-wide, so both directions are pinned explicitly:
-        // a background scan must never raise the dialog, and the operator's
-        // re-trust must be able to even if a scan ran earlier in this process.
-        SecKeychainSetUserInteractionAllowed(if interaction { 1 } else { 0 });
-        let label = cf_string(OWNERSHIP_MARKER).ok_or("marker string")?;
-        let limit_all = k_sec_match_limit_all();
-        let true_val = k_cf_boolean_true();
-        let listing = cf_dictionary(&[
-            (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
-            (k_sec_attr_label() as CFTypeRef, label.0),
-            (k_sec_match_limit() as CFTypeRef, limit_all as CFTypeRef),
-            (k_sec_return_attributes() as CFTypeRef, true_val),
-        ]);
-        let mut listed: CFTypeRef = std::ptr::null();
-        let status = SecItemCopyMatching(listing.0 as CFDictionaryRef, &mut listed);
-        if status == ERR_SEC_ITEM_NOT_FOUND {
-            return Ok(SeatReadout { records: vec![], unreadable: vec![] });
-        }
-        if status != ERR_SEC_SUCCESS || listed.is_null() {
-            return Err(os_err("list", status));
-        }
-        let list = CFObject(listed);
-        let count = CFArrayGetCount(list.0 as CFArrayRef);
-        let mut readout = SeatReadout { records: vec![], unreadable: vec![] };
-        for i in 0..count {
-            let row = CFArrayGetValueAtIndex(list.0 as CFArrayRef, i);
-            if row.is_null() {
-                continue;
-            }
-            let Some(service) = dict_string(row, k_sec_attr_service()) else { continue };
-            let Some(account) = dict_string(row, k_sec_attr_account()) else { continue };
-            let label_s = dict_string(row, k_sec_attr_label()).unwrap_or_default();
-            match read_one(&service, &account, &label_s) {
-                Ok(Some(data)) => readout.records.push(SeatRecord {
-                    service,
-                    account,
-                    label: label_s,
-                    data,
-                }),
-                Ok(None) => {}
-                Err(status) => readout.unreadable.push(UnreadableSeat {
-                    service,
-                    account,
-                    status,
-                }),
-            }
-        }
-        Ok(readout)
+    with_os(|os| scan_with(interaction, os))
+}
+
+/// Copy one seat from the Swift bundle into this build's own item.
+pub fn copy_seat(seat: &SeatRecord) -> Option<String> {
+    write_seat(&seat.service, &seat.account, &seat.label, &seat.data)
+}
+
+/// The keychain calls one scan makes. A trait so the whole scan, the flag it
+/// passes on included, runs in a test against an invented keychain.
+/// The operating system calls behind every seat read, copy and removal. A
+/// trait so a test can run the public functions against an invented keychain
+/// (the `fake-keychain` feature); a normal build has only the real one.
+pub trait SeatOs {
+    /// The dialog gate is process-wide, so every scan pins it both ways: a
+    /// background scan must never raise the dialog, and the operator's
+    /// re-trust must be able to even if a scan ran earlier in this process.
+    fn allow_dialog(&self, allowed: bool);
+    fn list(&self, label: &str) -> Result<Vec<ListedRow>, String>;
+    fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus>;
+    fn write(&self, seat: &SeatRecord) -> Option<String>;
+    fn remove(&self, service: &str, account: &str, label: &str) -> Option<String>;
+}
+
+struct SystemKeychain;
+
+#[cfg(feature = "fake-keychain")]
+thread_local! {
+    static FAKE_OS: std::cell::RefCell<Option<std::rc::Rc<dyn SeatOs>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The keychain this thread's seat calls go to: the real one, unless a test
+/// installed a fake.
+fn with_os<T>(work: impl FnOnce(&dyn SeatOs) -> T) -> T {
+    #[cfg(feature = "fake-keychain")]
+    if let Some(fake) = FAKE_OS.with(|f| f.borrow().clone()) {
+        return work(&*fake);
     }
+    work(&SystemKeychain)
+}
+
+/// Test support: an in-memory keychain of seat items, installed for the
+/// current thread until the returned guard drops.
+#[cfg(feature = "fake-keychain")]
+pub mod fake {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct MemoryKeychain {
+        pub items: std::cell::RefCell<Vec<SeatRecord>>,
+    }
+
+    impl SeatOs for MemoryKeychain {
+        fn allow_dialog(&self, _allowed: bool) {}
+        fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+            Ok(self
+                .items
+                .borrow()
+                .iter()
+                .filter(|i| i.label == label)
+                .map(|i| ListedRow { service: i.service.clone(), account: i.account.clone(), label: i.label.clone() })
+                .collect())
+        }
+        fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
+            Ok(self
+                .items
+                .borrow()
+                .iter()
+                .find(|i| i.service == row.service && i.account == row.account && i.label == row.label)
+                .map(|i| i.data.clone()))
+        }
+        fn write(&self, seat: &SeatRecord) -> Option<String> {
+            let mut items = self.items.borrow_mut();
+            items.retain(|i| !(i.service == seat.service && i.account == seat.account && i.label == seat.label));
+            items.push(seat.clone());
+            None
+        }
+        fn remove(&self, service: &str, account: &str, label: &str) -> Option<String> {
+            self.items
+                .borrow_mut()
+                .retain(|i| !(i.service == service && i.account == account && i.label == label));
+            None
+        }
+    }
+
+    /// The scan cache is process-wide and tests run on threads: one test at a
+    /// time has a keychain installed, and it starts with no cached scan.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub struct Installed {
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            FAKE_OS.with(|f| *f.borrow_mut() = None);
+            forget_cached_scan();
+        }
+    }
+
+    pub fn install(os: std::rc::Rc<dyn SeatOs>) -> Installed {
+        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        FAKE_OS.with(|f| *f.borrow_mut() = Some(os));
+        forget_cached_scan();
+        Installed { _turn: turn }
+    }
+}
+
+impl SeatOs for SystemKeychain {
+    fn write(&self, seat: &SeatRecord) -> Option<String> {
+        write_seat_system(&seat.service, &seat.account, &seat.label, &seat.data)
+    }
+    fn remove(&self, service: &str, account: &str, label: &str) -> Option<String> {
+        remove_seat_system(service, account, label)
+    }
+    fn allow_dialog(&self, allowed: bool) {
+        unsafe { SecKeychainSetUserInteractionAllowed(u8::from(allowed)) };
+    }
+    fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+        unsafe { list_by_label(label) }
+    }
+    fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
+        unsafe { read_one(&row.service, &row.account, &row.label) }
+    }
+}
+
+fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> {
+    io.allow_dialog(interaction);
+    let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
+    for row in io.list(OWNERSHIP_MARKER)? {
+        match io.read(&row) {
+            Ok(Some(data)) => readout.records.push(SeatRecord {
+                service: row.service,
+                account: row.account,
+                label: row.label,
+                data,
+            }),
+            Ok(None) => {}
+            Err(status) => readout.unreadable.push(UnreadableSeat {
+                service: row.service,
+                account: row.account,
+                status,
+            }),
+        }
+    }
+    Ok(finish_scan(readout, interaction, || read_bundles(io)))
+}
+
+/// The last step of every scan: only the operator's re-trust copies the
+/// Swift app's seats, a background scan never reads its bundle.
+fn finish_scan(
+    mut readout: SeatReadout,
+    interaction: bool,
+    bundles: impl FnOnce() -> (Vec<Vec<u8>>, Vec<String>),
+) -> SeatReadout {
+    if !interaction {
+        return readout;
+    }
+    let (bundles, errors) = bundles();
+    readout.bundle_errors = errors;
+    for bundle in bundles {
+        let seats = bundled_seats(&bundle).unwrap_or_else(|e| {
+            readout.bundle_errors.push(e);
+            vec![]
+        });
+        for seat in seats {
+            let listed = |p: &SeatRecord| p.account.eq_ignore_ascii_case(&seat.account) && p.data == seat.data;
+            if !readout.pending.iter().any(listed) {
+                readout.pending.push(seat);
+            }
+        }
+    }
+    readout
+}
+
+/// Every Swift bundle the keychain lets this read open. The bundle itself is
+/// never written or deleted: its access list must keep naming the Swift app
+/// alone, or that app ignores its own bundle and a switch back has no seats.
+/// A refused bundle is an error, not a row: its account is a signer tag, so a row
+/// would be a seat that does not exist, but it may hold the live version of one.
+///
+/// A copied seat shares its refresh token with the Swift app, so the caller
+/// holds its renewal until the operator makes the switch final.
+fn read_bundles(io: &dyn SeatOs) -> (Vec<Vec<u8>>, Vec<String>) {
+    let rows = match io.list(BUNDLE_LABEL) {
+        Ok(rows) => rows,
+        Err(e) => return (vec![], vec![e]),
+    };
+    let (mut bundles, mut errors) = (vec![], vec![]);
+    for row in rows.iter().filter(|r| r.service == BUNDLE_SERVICE) {
+        match io.read(row) {
+            Ok(data) => bundles.extend(data),
+            Err(status) => errors.push(os_err("read", status)),
+        }
+    }
+    (bundles, errors)
+}
+
+/// What a silent read of each Swift bundle answers: None when it opened, else the
+/// status. No dialog and no account, for telling the person what Re-trust will meet.
+pub fn bundle_statuses() -> Result<Vec<Option<OSStatus>>, String> {
+    with_os(statuses_with)
+}
+
+fn statuses_with(os: &dyn SeatOs) -> Result<Vec<Option<OSStatus>>, String> {
+    os.allow_dialog(false);
+    let rows = os.list(BUNDLE_LABEL)?;
+    Ok(rows.iter().filter(|r| r.service == BUNDLE_SERVICE).map(|r| os.read(r).err()).collect())
+}
+
+/// The bundle's seats, every one: also those this build already holds byte for
+/// byte, because another bundle may disagree, and those whose own item it cannot
+/// read, because the caller has to say that they were not replaced. The
+/// ownership rule is the Swift app's: label v1, and a service pinned to the
+/// account. Err when any part of it is malformed.
+fn bundled_seats(bundle: &[u8]) -> Result<Vec<SeatRecord>, String> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        service: String,
+        account: String,
+        label: String,
+        data: String,
+    }
+    // Not the parser's own words: they can quote the data.
+    let entries: Vec<Entry> = serde_json::from_slice(bundle).map_err(|_| "a bundle is malformed")?;
+    entries
+        .into_iter()
+        .filter(|e| e.label == OWNERSHIP_MARKER && e.service == seat_service(&e.account))
+        .map(|e| {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(&e.data)
+                .map_err(|_| "an entry in a bundle is malformed")?;
+            Ok(SeatRecord { service: e.service, account: e.account, label: e.label, data })
+        })
+        .collect()
+}
+
+/// An item's coordinates, never its payload: listing needs no access to the
+/// data, so it answers for items another signer wrote too.
+pub struct ListedRow {
+    pub service: String,
+    pub account: String,
+    pub label: String,
+}
+
+unsafe fn list_by_label(wanted: &str) -> Result<Vec<ListedRow>, String> {
+    let label = cf_string(wanted).ok_or("label string")?;
+    let limit_all = k_sec_match_limit_all();
+    let listing = cf_dictionary(&[
+        (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
+        (k_sec_attr_label() as CFTypeRef, label.0),
+        (k_sec_match_limit() as CFTypeRef, limit_all as CFTypeRef),
+        (k_sec_return_attributes() as CFTypeRef, k_cf_boolean_true()),
+    ]);
+    let mut listed: CFTypeRef = std::ptr::null();
+    let status = SecItemCopyMatching(listing.0 as CFDictionaryRef, &mut listed);
+    if status == ERR_SEC_ITEM_NOT_FOUND {
+        return Ok(vec![]);
+    }
+    if status != ERR_SEC_SUCCESS || listed.is_null() {
+        return Err(os_err("list", status));
+    }
+    let list = CFObject(listed);
+    let mut rows = Vec::new();
+    for i in 0..CFArrayGetCount(list.0 as CFArrayRef) {
+        let row = CFArrayGetValueAtIndex(list.0 as CFArrayRef, i);
+        if row.is_null() {
+            continue;
+        }
+        let Some(service) = dict_string(row, k_sec_attr_service()) else { continue };
+        let Some(account) = dict_string(row, k_sec_attr_account()) else { continue };
+        let label = dict_string(row, k_sec_attr_label()).unwrap_or_default();
+        rows.push(ListedRow { service, account, label });
+    }
+    Ok(rows)
 }
 
 /// Extract a CFString value from a CFDictionary row returned by the listing.
@@ -485,6 +764,103 @@ mod tests {
             let err = make_access(OWNERSHIP_MARKER).unwrap_err();
             assert!(err.contains("signed"), "fail-closed reason: {err}");
         }
+    }
+
+    #[test]
+    fn a_bundle_gives_every_owned_seat() {
+        let entry = |account: &str, service: String, label: &str| {
+            serde_json::json!({"service": service, "account": account, "label": label, "data": "cGF5bG9hZA=="})
+        };
+        let bundle = serde_json::to_vec(&serde_json::json!([
+            entry("new@example.com", seat_service("new@example.com"), OWNERSHIP_MARKER),
+            entry("held@example.com", seat_service("held@example.com"), OWNERSHIP_MARKER),
+            entry("same@example.com", seat_service("same@example.com"), OWNERSHIP_MARKER),
+            entry("locked@example.com", seat_service("locked@example.com"), OWNERSHIP_MARKER),
+            entry("posing@example.com", "Some-other-item".to_string(), OWNERSHIP_MARKER),
+            entry("foreign@example.com", seat_service("foreign@example.com"), "not ours"),
+        ]))
+        .unwrap();
+        let own = |account: &str, data: &[u8]| SeatRecord {
+            service: seat_service(account),
+            account: account.to_string(),
+            label: OWNERSHIP_MARKER.to_string(),
+            data: data.to_vec(),
+        };
+        let readout = SeatReadout {
+            records: vec![own("held@example.com", b"another version"), own("same@example.com", b"payload")],
+            unreadable: vec![UnreadableSeat {
+                service: seat_service("locked@example.com"),
+                account: "locked@example.com".to_string(),
+                status: -25308,
+            }],
+            adopted: vec![],
+            pending: vec![],
+            bundle_errors: vec![],
+        };
+        let accounts = |seats: &[SeatRecord]| seats.iter().map(|s| s.account.clone()).collect::<Vec<_>>();
+        let expected = vec!["new@example.com", "held@example.com", "same@example.com", "locked@example.com"];
+        assert_eq!(accounts(&bundled_seats(&bundle).unwrap()), expected, "posing and foreign stay out");
+
+        // A background scan never opens the bundle; re-trust lists the seat
+        // as pending and writes nothing itself.
+        let quiet = finish_scan(readout.clone(), false, || panic!("background read a bundle"));
+        assert!(quiet.pending.is_empty());
+        let retrust = finish_scan(readout.clone(), true, || (vec![bundle.clone(), bundle.clone()], vec![]));
+        assert_eq!(accounts(&retrust.pending), expected, "one version in two bundles is listed once");
+        assert!(retrust.adopted.is_empty() && retrust.records.len() == 2);
+    }
+
+    /// An invented keychain: one seat of this build, one Swift bundle.
+    struct FakeKeychain {
+        bundle: Vec<u8>,
+        dialog: std::cell::Cell<Option<bool>>,
+    }
+
+    impl SeatOs for FakeKeychain {
+        fn write(&self, _seat: &SeatRecord) -> Option<String> {
+            panic!("a scan wrote")
+        }
+        fn remove(&self, _service: &str, _account: &str, _label: &str) -> Option<String> {
+            panic!("a scan removed")
+        }
+        fn allow_dialog(&self, allowed: bool) {
+            self.dialog.set(Some(allowed));
+        }
+        fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+            let row = |service: String, account: &str| ListedRow { service, account: account.into(), label: label.into() };
+            Ok(match label {
+                OWNERSHIP_MARKER => vec![row(seat_service("held@example.com"), "held@example.com")],
+                BUNDLE_LABEL => vec![row(BUNDLE_SERVICE.into(), "signer-tag")],
+                _ => vec![],
+            })
+        }
+        fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
+            Ok(Some(if row.service == BUNDLE_SERVICE { self.bundle.clone() } else { b"own".to_vec() }))
+        }
+    }
+
+    #[test]
+    fn the_outlook_for_retrust_shows_no_dialog() {
+        let io = FakeKeychain { bundle: vec![], dialog: Default::default() };
+        assert_eq!(statuses_with(&io).unwrap(), [None]);
+        assert_eq!(io.dialog.get(), Some(false));
+    }
+
+    #[test]
+    fn the_whole_scan_copies_only_on_retrust() {
+        let bundle = serde_json::to_vec(&serde_json::json!([
+            {"service": seat_service("new@example.com"), "account": "new@example.com",
+             "label": OWNERSHIP_MARKER, "data": "cGF5bG9hZA=="},
+        ]))
+        .unwrap();
+        let io = FakeKeychain { bundle, dialog: Default::default() };
+        let quiet = scan_with(false, &io).unwrap();
+        assert_eq!(io.dialog.get(), Some(false), "a background scan shuts the dialog off");
+        assert!(quiet.pending.is_empty(), "a background scan copies nothing");
+        let retrust = scan_with(true, &io).unwrap();
+        assert_eq!(io.dialog.get(), Some(true), "re-trust may show it");
+        assert_eq!(retrust.pending.iter().map(|p| p.account.as_str()).collect::<Vec<_>>(), vec!["new@example.com"]);
+        assert_eq!(retrust.records.len(), 1, "a pending seat is not a record until it is copied");
     }
 
     #[test]

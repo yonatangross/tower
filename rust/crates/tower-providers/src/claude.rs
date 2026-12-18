@@ -73,55 +73,59 @@ impl ProfileResponse {
 
 /// Values look like "2026-07-24T23:10:00.499475+00:00" (6 fractional digits).
 /// Returns Apple-time seconds (since 2001-01-01), the store's epoch.
+///
+/// Strict: the exact separators, a real date and time, and an offset. Anything
+/// else is None, because a time read wrong is worse than a time not read. A leap
+/// second is refused too: no provider sends one, and Unix time has no place for it.
 pub fn parse_iso_date(s: &str) -> Option<AppleTime> {
-    let s = s.trim();
-    if s.is_empty() {
-        return None;
-    }
-    // Split into "YYYY-MM-DDTHH:MM:SS", optional ".ffffff", and zone "Z|+HH:MM".
     let bytes = s.as_bytes();
-    if bytes.len() < 19 {
+    let head = bytes.get(..19)?;
+    let shape = head.iter().enumerate().all(|(i, b)| match i {
+        4 | 7 => *b == b'-',
+        10 => *b == b'T',
+        13 | 16 => *b == b':',
+        _ => b.is_ascii_digit(),
+    });
+    if !shape {
         return None;
     }
-    let year: i64 = s.get(0..4)?.parse().ok()?;
-    let month: u32 = s.get(5..7)?.parse().ok()?;
-    let day: u32 = s.get(8..10)?.parse().ok()?;
-    let hour: i64 = s.get(11..13)?.parse().ok()?;
-    let min: i64 = s.get(14..16)?.parse().ok()?;
-    let sec: i64 = s.get(17..19)?.parse().ok()?;
-    let mut unix = days_from_civil(year, month, day) * 86_400 + hour * 3600 + min * 60 + sec;
+    let number = |digits: &[u8]| digits.iter().fold(0i64, |n, d| n * 10 + i64::from(d - b'0'));
+    let (year, month, day) = (number(&head[..4]), number(&head[5..7]) as u32, number(&head[8..10]) as u32);
+    let (hour, min, sec) = (number(&head[11..13]), number(&head[14..16]), number(&head[17..19]));
+    // 31 February is no date: the arithmetic below would read it as 3 March.
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let last_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=last_day).contains(&day) || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
 
-    let rest = &s[19..];
-    let mut idx = 0;
-    let rb = rest.as_bytes();
-    if rb.first() == Some(&b'.') {
-        idx += 1;
-        let start = idx;
-        while idx < rb.len() && rb[idx].is_ascii_digit() {
-            idx += 1;
-        }
-        // Fractional seconds: the value is sub-second precision; converting to
-        // integer nanoseconds is unnecessary noise at the resolution Tower
-        // cares about, so the fraction only has to parse, not count.
-        if idx == start {
+    let mut zone = &bytes[19..];
+    if let Some(fraction) = zone.strip_prefix(b".") {
+        // Below the resolution Tower cares about: it has to be digits, not count.
+        let digits = fraction.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 {
             return None;
         }
+        zone = &fraction[digits..];
     }
-    match rb.get(idx) {
-        Some(b'Z') | None => {}
-        Some(b'+') | Some(b'-') => {
-            let sign: i64 = if rb[idx] == b'+' { 1 } else { -1 };
-            let zone = &rest[idx + 1..];
-            let zdigits: String = zone.chars().filter(|c| c.is_ascii_digit()).collect();
-            if zdigits.len() < 4 {
+    let offset = match *zone {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] if [h1, h2, m1, m2].iter().all(u8::is_ascii_digit) => {
+            let (hours, minutes) = (number(&[h1, h2]), number(&[m1, m2]));
+            if hours > 23 || minutes > 59 {
                 return None;
             }
-            let tzh: i64 = zdigits[0..2].parse().ok()?;
-            let tzm: i64 = zdigits[2..4].parse().ok()?;
-            unix -= sign * (tzh * 3600 + tzm * 60);
+            (hours * 3600 + minutes * 60) * if sign == b'+' { 1 } else { -1 }
         }
         _ => return None,
-    }
+    };
+    let unix = days_from_civil(year, month, day) * 86_400 + hour * 3600 + min * 60 + sec - offset;
     Some(unix as f64 - tower_core::APPLE_EPOCH_OFFSET)
 }
 
@@ -342,6 +346,20 @@ pub enum RenewalOutcome {
     Unavailable(String),
 }
 
+/// The error code as one of RFC 6749's own words. The server's text is never
+/// passed on: it ends up on the row and in logs, and could hold anything.
+fn known_error(code: &str) -> &'static str {
+    const CODES: [&str; 6] = [
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+    ];
+    CODES.into_iter().find(|c| *c == code).unwrap_or("unknown error code")
+}
+
 /// Parse one token-endpoint answer. Pure so tests never need a socket; the
 /// network shell below is the only part that can fail offline.
 pub fn parse_token_reply(status: u16, data: &[u8], now_unix: f64, prior_refresh: &str, prior_scopes: &[String]) -> RenewalOutcome {
@@ -352,10 +370,10 @@ pub fn parse_token_reply(status: u16, data: &[u8], now_unix: f64, prior_refresh:
         if status == 400 {
             let code = serde_json::from_slice::<serde_json::Value>(data)
                 .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-                .unwrap_or_else(|| "no error code".to_string());
+                .and_then(|v| v.get("error")?.as_str().map(known_error))
+                .unwrap_or("no error code");
             if code == "invalid_grant" {
-                return RenewalOutcome::Rejected(code);
+                return RenewalOutcome::Rejected(code.to_string());
             }
             return RenewalOutcome::Unavailable(format!("HTTP 400 {code}"));
         }
@@ -454,6 +472,53 @@ mod tests {
             limits[0].scope.as_ref().unwrap().model.as_ref().unwrap().display_name.as_deref(),
             Some("Fable")
         );
+    }
+
+    /// The row and the log show this text, so it is ours, never the server's.
+    #[test]
+    fn a_provider_error_is_named_only_from_a_known_list() {
+        let said = |body: &str| match parse_token_reply(400, body.as_bytes(), 0.0, "r", &[]) {
+            RenewalOutcome::Unavailable(m) | RenewalOutcome::Rejected(m) => m,
+            RenewalOutcome::Renewed { .. } => panic!("renewed"),
+        };
+        for text in ["sk-secret-token", "<b>invalid_request</b>", "invalid_request for someone@example.com", ""] {
+            let said = said(&serde_json::json!({"error": text}).to_string());
+            assert_eq!(said, "HTTP 400 unknown error code", "passed on: {text}");
+        }
+        assert_eq!(said(r#"{"error":"invalid_request"}"#), "HTTP 400 invalid_request");
+        assert_eq!(said(r#"{"error":"invalid_grant"}"#), "invalid_grant");
+        assert_eq!(said("not json"), "HTTP 400 no error code");
+    }
+
+    #[test]
+    fn a_timestamp_is_exact_or_it_is_none() {
+        let accepted: Vec<&str> = [
+            "2026/07/24T23:10:00Z",
+            "2026-07-24 23:10:00Z",
+            "2026-07-24T23.10.00Z",
+            "2026-07-24T23:10:00",
+            "2026-07-24T23:10:00Zjunk",
+            "2026-07-24T23:10:00Z ",
+            "2026-07-24T23:10:00+00:00x",
+            "2026-07-24T23:10:00+0000",
+            "2026-07-24T23:10:00+1:2:3:4",
+            "2026-07-24T23:10:00+24:00",
+            "2026-07-24T23:10:00+00:60",
+            "2026-07-24T23:59:60Z",
+            "2026-07-24T23:10:00.Z",
+            "2026-07-+4T23:10:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-07-24T24:00:00Z",
+            "2026-07-24T23:10:0\u{e9}Z",
+        ]
+        .into_iter()
+        .filter(|s| parse_iso_date(s).is_some())
+        .collect();
+        assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+        for good in ["2028-02-29T00:00:00Z", "2026-07-24T23:10:00.5Z", "2026-07-24T23:10:00-05:30"] {
+            assert!(parse_iso_date(good).is_some(), "refused: {good}");
+        }
     }
 
     #[test]

@@ -70,12 +70,53 @@ pub struct ItemRef {
 /// The caller decides whether user interaction is allowed; the Swift app gates
 /// it process-wide with SecKeychainSetUserInteractionAllowed, which is deprecated
 /// but still the only switch. Reads in this crate are always silent.
+///
+/// Why a subprocess at all: Claude Code writes its credential through this
+/// binary, so the item trusts it and the read is silent. Read in-process, the
+/// item would refuse every Tower build. The gate above cannot reach another
+/// process, so a credential whose access list was changed by hand can still
+/// raise the dialog here. That read is bounded: a dialog nobody answers ends
+/// with the subprocess after SECURITY_TIMEOUT and reads as no credential, so a
+/// poll that holds the seat lock is never stuck behind it.
 pub fn security(args: &[&str]) -> Option<String> {
-    let out = Command::new("/usr/bin/security").args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
+    bounded("/usr/bin/security", args, SECURITY_TIMEOUT)
+}
+
+const SECURITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn bounded(program: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        let _ = tx.send(text);
+    });
+    // One deadline for the output and the exit: a child can close its output
+    // and still keep running.
+    let deadline = std::time::Instant::now() + timeout;
+    let text = rx.recv_timeout(timeout).ok();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return text.filter(|_| status.success()),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 /// One item of `service`, narrowed to `account` when given. The `-a` is not
@@ -344,6 +385,23 @@ impl ClaudeCredential {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bound_covers_a_child_that_closed_its_output() {
+        let start = std::time::Instant::now();
+        let got = bounded("/bin/sh", &["-c", "exec >&-; sleep 30"], std::time::Duration::from_millis(100));
+        assert_eq!(got, None);
+        assert!(start.elapsed() < std::time::Duration::from_millis(900), "waited {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_read_nobody_answers_ends_at_its_bound() {
+        let start = std::time::Instant::now();
+        assert_eq!(bounded("/bin/sleep", &["30"], std::time::Duration::from_secs(1)), None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(bounded("/bin/echo", &["ok"], std::time::Duration::from_secs(5)).as_deref(), Some("ok\n"));
+        assert_eq!(bounded("/usr/bin/false", &[], std::time::Duration::from_secs(5)), None);
+    }
 
     const DUMP: &str = r#"keychain: "/Users/x/Library/Keychains/login.keychain-db"
 class: "genp"
