@@ -170,9 +170,12 @@ pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Opt
     with_os(|os| os.write(&seat))
 }
 
+/// None means done here, so a name the keychain cannot take must be said.
+const UNNAMED: &str = "the keychain cannot take this item's name";
+
 fn write_seat_system(service: &str, account: &str, label: &str, data: &[u8]) -> Option<String> {
     unsafe {
-        let (query, _keep) = seat_query(service, account, label)?;
+        let Some((query, _keep)) = seat_query(service, account, label) else { return Some(UNNAMED.into()) };
         let payload = cf_data(data);
         let data_key = k_sec_value_data();
         let update = cf_dictionary(&[(data_key as CFTypeRef, payload.0)]);
@@ -190,9 +193,9 @@ fn write_seat_system(service: &str, account: &str, label: &str, data: &[u8]) -> 
         let access_key = k_sec_attr_access();
         // The dictionary retains its keys and values (kCFType callbacks), so
         // these temporaries may drop once the add call returns.
-        let svc = cf_string(service)?;
-        let acct = cf_string(account)?;
-        let lbl = cf_string(label)?;
+        let (Some(svc), Some(acct), Some(lbl)) = (cf_string(service), cf_string(account), cf_string(label)) else {
+            return Some(UNNAMED.into());
+        };
         let add = cf_dictionary(&[
             (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
             (k_sec_attr_service() as CFTypeRef, svc.0),
@@ -222,7 +225,7 @@ pub fn remove_seat(service: &str, account: &str, label: &str) -> Option<String> 
 
 fn remove_seat_system(service: &str, account: &str, label: &str) -> Option<String> {
     unsafe {
-        let (query, _keep) = seat_query(service, account, label)?;
+        let Some((query, _keep)) = seat_query(service, account, label) else { return Some(UNNAMED.into()) };
         let status = SecItemDelete(query.0 as CFDictionaryRef);
         if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
             None

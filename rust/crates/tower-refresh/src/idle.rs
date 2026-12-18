@@ -88,10 +88,12 @@ pub fn swift_renewal_idle(answer: &str, spare_secs: f64, now_unix: f64) -> Resul
 
 /// One tool's structured answer, or None when it is missing or an error.
 fn reply(answer: &str, id: u64) -> Option<Value> {
-    let mut reply = answer
+    let mut replies = answer
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v["id"] == id)?;
+        .filter(|v| v["id"] == id);
+    // Two answers to one question: neither can be believed.
+    let (mut reply, None) = (replies.next()?, replies.next()) else { return None };
     if reply["result"]["isError"] == true || !reply["result"]["structuredContent"].is_object() {
         return None;
     }
@@ -371,6 +373,10 @@ mod tests {
             assert!(check_accounts(|a| *a = broken.clone()).is_err(), "accepted: {broken}");
         }
         let all = answer(&two_seats(), &two_accounts());
+        for line in all.lines().skip(1) {
+            let twice = format!("{all}{line}\n");
+            assert!(swift_renewal_idle(&twice, SPARE, NOW).is_err(), "accepted: the same question answered twice");
+        }
         let no_accounts = all.lines().take(2).collect::<Vec<_>>().join("\n");
         assert!(swift_renewal_idle(&no_accounts, SPARE, NOW).is_err(), "accepted: no account list");
     }

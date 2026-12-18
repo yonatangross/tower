@@ -281,8 +281,10 @@ pub fn build_feed(
             kind: "act".to_string(),
             text: "<b>cursor</b> never connected".to_string(),
             dim: "no live read until you do".to_string(),
-            action: Some(FeedAction { verb: "connect-cursor".to_string(), label: "connect".to_string() }),
+            action: Some(connect_cursor()),
         });
+    } else if let Some(why) = accounts.iter().find_map(cursor_problem) {
+        attention.push(problem("cursor", why, Some(connect_cursor())));
     }
     for c in &credits {
         if c.as_of.contains("stale") {
@@ -327,6 +329,32 @@ pub fn build_feed(
     }
 }
 
+/// Something only the person can mend, for the attention strip. `why` is shown as
+/// text: the page would read it as markup.
+pub fn problem(name: &str, why: &str, action: Option<FeedAction>) -> FeedAttention {
+    FeedAttention {
+        kind: "act".to_string(),
+        text: format!("<b>{name}</b> needs you"),
+        dim: as_text(why),
+        action,
+    }
+}
+
+fn as_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn connect_cursor() -> FeedAction {
+    FeedAction { verb: "connect-cursor".to_string(), label: "connect".to_string() }
+}
+
+/// Why Cursor has to be connected again, also while an earlier reading still
+/// makes it look connected.
+fn cursor_problem(a: &AccountSnapshot) -> Option<&str> {
+    let why = a.last_error.as_deref().filter(|_| a.kind() == Provider::Cursor);
+    why.filter(|w| tower_providers::cursor::needs_connect(Some(w)))
+}
+
 fn provider_key(a: &AccountSnapshot) -> String {
     match a.kind() {
         Provider::Codex => "codex",
@@ -367,7 +395,10 @@ fn build_providers(accounts: &[AccountSnapshot], cursor_connected: bool, now: Ap
             Some(acc.map(|x| x.max(r)).unwrap_or(r))
         });
         let model = rows.iter().find_map(|a| a.model.clone());
-        let line = if full == count && count > 0 {
+        let trouble = rows.iter().find_map(|a| cursor_problem(a));
+        let line = if let Some(why) = trouble {
+            as_text(why)
+        } else if full == count && count > 0 {
             let back = rows.iter().filter_map(|a| a.weekly_resets_at).filter(|t| *t > now).min_by(|x, y| {
                 x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
             });
@@ -398,8 +429,8 @@ fn build_providers(accounts: &[AccountSnapshot], cursor_connected: bool, now: Ap
             "typesafe" => "vendor for the decision-model credits",
             _ => "",
         };
-        let action = if key == "cursor" && !cursor_connected {
-            Some(FeedAction { verb: "connect-cursor".to_string(), label: "connect".to_string() })
+        let action = if key == "cursor" && (!cursor_connected || trouble.is_some()) {
+            Some(connect_cursor())
         } else {
             None
         };
@@ -489,6 +520,29 @@ mod tests {
         let json = serde_json::to_string(&feed).unwrap();
         assert!(!json.contains("\"roomPct\":0"), "zero room must not appear: {}", json);
         assert!(feed.active.as_ref().unwrap().room_pct.is_none());
+    }
+
+    /// A reading from before the failure keeps the row looking connected, so the
+    /// error has to show on its own, in the strip and on the row.
+    #[test]
+    fn a_cursor_sign_in_that_did_not_save_shows_in_the_panel() {
+        let now = 1_000_000.0;
+        let mut row = seat("cursor@tower.local", "cursor", Some(20.0), 86_400.0, now);
+        row.provider = Some(Provider::Cursor);
+        row.last_error = Some("Cursor's new sign-in did not save (<-25293>). Connect Cursor in Tower again.".into());
+        let feed = build_feed(&[row.clone()], "", &[], None, true, vec![], now);
+        let shown: Vec<_> = feed.attention.iter().filter(|a| a.dim.contains("did not save")).collect();
+        assert_eq!(shown.len(), 1, "the strip is silent");
+        assert!(shown[0].dim.contains("&lt;-25293&gt;"), "the page gets text, not markup");
+        assert_eq!(shown[0].action.as_ref().unwrap().verb, "connect-cursor");
+        let provider = feed.providers.iter().find(|p| p.key == "cursor").unwrap();
+        assert!(provider.line.contains("did not save"), "{}", provider.line);
+        assert_eq!(provider.action.as_ref().unwrap().verb, "connect-cursor");
+
+        // A failure that a retry mends asks for nothing.
+        row.last_error = Some("network down".into());
+        let feed = build_feed(&[row], "", &[], None, true, vec![], now);
+        assert!(feed.attention.is_empty());
     }
 
     #[test]

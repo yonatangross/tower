@@ -162,6 +162,19 @@ impl SupportDir {
         self.root.join(ACCOUNTS_FILE)
     }
 
+    /// Where the seat lock and the renewal hold live. They guard this user's
+    /// keychain items, which are the same whatever `TOWER_SUPPORT_DIR` says, so
+    /// every live process must meet at one place: the default folder, where the
+    /// Swift app keeps its seat lock too. A demo keeps them to itself. None when
+    /// there is no home to look in: then no seat work runs.
+    fn seats_root(&self, getenv: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+        if self.demo {
+            return Some(self.root.clone());
+        }
+        let home = getenv("HOME").filter(|h| !h.is_empty())?;
+        Some(PathBuf::from(home).join("Library/Application Support/Tower"))
+    }
+
     /// Where the hooks' copy of this store lives: `$CLAUDE_CONFIG_DIR` or
     /// `~/.claude` for the real store. A demo store, or any store named by
     /// `TOWER_SUPPORT_DIR`, keeps its copy beside itself: its rows must never
@@ -197,6 +210,7 @@ pub struct LoadOutcome {
 pub struct Store {
     pub dir: SupportDir,
     mirror: Option<PathBuf>,
+    seats_root: Option<PathBuf>,
 }
 
 /// Held for one load-modify-save; the lock goes with the file handle.
@@ -211,16 +225,36 @@ pub enum GuiClaim {
     Failed(String),
 }
 
+fn open_sidecar(path: &Path) -> IoResult<fs::File> {
+    fs::File::options().create(true).truncate(false).write(true).open(path)
+}
+
 impl Store {
-    /// A store with no mirror, so a test can never write the real hooks' file.
+    /// A store that keeps to its own folder: no mirror, its own seat lock and
+    /// hold. So a test can never write the real hooks' file or wait on real seats.
     pub fn new(dir: SupportDir) -> Self {
-        Store { dir, mirror: None }
+        let seats_root = Some(dir.root.clone());
+        Store { dir, mirror: None, seats_root }
     }
 
     /// The store the binary runs on: every save also writes the hooks' mirror.
     pub fn live(dir: SupportDir) -> Self {
-        let mirror = dir.mirror_path(|k| std::env::var(k).ok());
-        Store { dir, mirror }
+        Self::live_in(dir, |k| std::env::var(k).ok())
+    }
+
+    fn live_in(dir: SupportDir, getenv: impl Fn(&str) -> Option<String>) -> Self {
+        let mirror = dir.mirror_path(&getenv);
+        let seats_root = dir.seats_root(&getenv);
+        Store { dir, mirror, seats_root }
+    }
+
+    fn seats_file(&self, name: &str) -> IoResult<PathBuf> {
+        let root = self
+            .seats_root
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set, so the seat lock has no place"))?;
+        fs::create_dir_all(root)?;
+        Ok(root.join(name))
     }
 
     /// The app, the CLI and the MCP server are separate processes, so only a
@@ -239,10 +273,8 @@ impl Store {
     /// is no going on without it: a seat read, copy or renewal outside it can
     /// spend a refresh token another process holds.
     pub fn lock_seats(&self) -> Result<StoreLock, String> {
-        let path = self.dir.root.join(SEATS_LOCK_FILE);
-        let file = self
-            .sidecar(SEATS_LOCK_FILE)
-            .ok_or_else(|| format!("the seat lock {} would not open", path.display()))?;
+        let path = self.seats_file(SEATS_LOCK_FILE).map_err(|e| format!("the seat lock would not open: {e}"))?;
+        let file = open_sidecar(&path).map_err(|e| format!("the seat lock {} would not open: {e}", path.display()))?;
         file.lock().map_err(|e| format!("the seat lock {} would not lock: {e}", path.display()))?;
         Ok(StoreLock(file))
     }
@@ -267,7 +299,7 @@ impl Store {
     /// is there but will not read is an error, never an empty hold: callers
     /// then hold every seat.
     pub fn held_renewals(&self) -> Result<Vec<String>, String> {
-        let path = self.dir.root.join(RENEWAL_HELD_FILE);
+        let path = self.seats_file(RENEWAL_HELD_FILE).map_err(|e| e.to_string())?;
         let data = match fs::read(&path) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
@@ -289,14 +321,14 @@ impl Store {
         }
         let data = serde_json::to_vec(&held)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        atomic_write(&self.dir.root.join(RENEWAL_HELD_FILE), &data)
+        atomic_write(&self.seats_file(RENEWAL_HELD_FILE)?, &data)
     }
 
     /// The operator's word that the switch is final: this app renews every
     /// seat from now on. Returns how many seats were held.
     pub fn release_renewals(&self) -> IoResult<usize> {
         let count = self.held_renewals().map(|h| h.len()).unwrap_or(0);
-        match fs::remove_file(self.dir.root.join(RENEWAL_HELD_FILE)) {
+        match fs::remove_file(self.seats_file(RENEWAL_HELD_FILE)?) {
             Ok(()) => Ok(count),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
             Err(e) => Err(e),
@@ -304,12 +336,7 @@ impl Store {
     }
 
     fn sidecar(&self, name: &str) -> Option<fs::File> {
-        fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.dir.root.join(name))
-            .ok()
+        open_sidecar(&self.dir.root.join(name)).ok()
     }
 
     /// The operator switches with `/login` inside Claude Code and then signs in
@@ -523,6 +550,36 @@ mod tests {
     fn demo_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/demo-store")
+    }
+
+    /// Two live processes with two support folders still renew the same keychain
+    /// items, so they must share one seat lock and one hold.
+    #[test]
+    fn live_stores_share_one_seat_lock_whatever_their_folder() {
+        let home = std::env::temp_dir().join(format!("tower-seats-root-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("override")).unwrap();
+        let getenv = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
+        let default_root = home.join("Library/Application Support/Tower");
+        let live = |root: PathBuf| Store::live_in(SupportDir { root, demo: false }, getenv);
+        let (installed, overridden) = (live(default_root.clone()), live(home.join("override")));
+
+        let held = overridden.lock_seats().unwrap();
+        let other = fs::File::open(default_root.join(SEATS_LOCK_FILE)).unwrap();
+        assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)), "two locks for one set of seats");
+        drop(held);
+        installed.hold_renewals(&["seat@example.com".to_string()]).unwrap();
+        assert_eq!(overridden.held_renewals().unwrap(), ["seat@example.com"]);
+        assert_eq!(overridden.release_renewals().unwrap(), 1);
+        assert!(installed.held_renewals().unwrap().is_empty());
+
+        // A demo keeps its own, and no home means no seat work at all.
+        let demo = Store::live_in(SupportDir { root: home.join("override"), demo: true }, getenv);
+        demo.hold_renewals(&["demo@example.com".to_string()]).unwrap();
+        assert!(installed.held_renewals().unwrap().is_empty());
+        let homeless = Store::live_in(SupportDir { root: home.join("override"), demo: false }, |_| None);
+        assert!(homeless.lock_seats().is_err() && homeless.held_renewals().is_err());
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

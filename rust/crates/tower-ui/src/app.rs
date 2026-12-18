@@ -54,7 +54,7 @@ fn with_state<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
 /// Quit, but not in the middle of a seat renewal. Off the main thread: the
 /// wait is as long as the one renewal that is under way.
 pub fn quit_when_idle() {
-    std::thread::spawn(|| tower_refresh::exit_when_idle());
+    std::thread::spawn(|| tower_refresh::exit_when_idle(0));
 }
 
 /// User-initiated Keychain re-trust, followed by one immediate refresh when
@@ -64,10 +64,33 @@ pub fn retrust_and_refresh() {
     let store = with_state(|state| state.store.clone());
     std::thread::spawn(move || {
         let Some(store) = store else { return };
-        if tower_refresh::retrust(&store).is_ok() {
+        let trusted = tower_refresh::retrust(&store).map(|_| ());
+        if trusted.is_ok() {
             let _ = tower_refresh::refresh_active(&store);
         }
+        note("re-trust", trusted.err());
     });
+}
+
+/// What a button the person pressed could not do, by name, until it works. Shown
+/// in the attention strip: stderr is nowhere for a menu bar app.
+static NOTES: std::sync::Mutex<Vec<(&str, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn note(name: &'static str, why: Option<String>) {
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    notes.retain(|(n, _)| *n != name);
+    if let Some(why) = why {
+        eprintln!("tower: {name}: {why}");
+        notes.push((name, why));
+    }
+}
+
+pub fn notes() -> Vec<(&'static str, String)> {
+    NOTES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn store() -> Option<Store> {
+    with_state(|state| state.store.clone())
 }
 
 // The click target for the status item and panel buttons. All state lives

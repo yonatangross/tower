@@ -64,7 +64,7 @@ fn main() {
         }
         "mcp" => {
             let store = Store::live(dir);
-            stop::when_idle();
+            stop::when_idle(0);
             let service = tower_mcp::surface::Service {
                 store,
                 now: apple_now,
@@ -77,7 +77,7 @@ fn main() {
             // mockup with invented data; it reads no keychain either way
             // beyond the account-name lookup the title needs.
             let store = Store::live(dir);
-            stop::when_idle();
+            stop::when_idle(0);
             match tower_ui::run(store) {
                 Ok(()) => exit(0),
                 Err(e) => {
@@ -88,6 +88,7 @@ fn main() {
         }
         "refresh" => {
             let store = Store::live(dir);
+            stop::when_idle(1);
             let report = tower_refresh::refresh_active(&store);
             for line in &report.lines {
                 println!("{line}");

@@ -346,6 +346,20 @@ pub enum RenewalOutcome {
     Unavailable(String),
 }
 
+/// The error code as one of RFC 6749's own words. The server's text is never
+/// passed on: it ends up on the row and in logs, and could hold anything.
+fn known_error(code: &str) -> &'static str {
+    const CODES: [&str; 6] = [
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+    ];
+    CODES.into_iter().find(|c| *c == code).unwrap_or("unknown error code")
+}
+
 /// Parse one token-endpoint answer. Pure so tests never need a socket; the
 /// network shell below is the only part that can fail offline.
 pub fn parse_token_reply(status: u16, data: &[u8], now_unix: f64, prior_refresh: &str, prior_scopes: &[String]) -> RenewalOutcome {
@@ -356,10 +370,10 @@ pub fn parse_token_reply(status: u16, data: &[u8], now_unix: f64, prior_refresh:
         if status == 400 {
             let code = serde_json::from_slice::<serde_json::Value>(data)
                 .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-                .unwrap_or_else(|| "no error code".to_string());
+                .and_then(|v| v.get("error")?.as_str().map(known_error))
+                .unwrap_or("no error code");
             if code == "invalid_grant" {
-                return RenewalOutcome::Rejected(code);
+                return RenewalOutcome::Rejected(code.to_string());
             }
             return RenewalOutcome::Unavailable(format!("HTTP 400 {code}"));
         }
@@ -458,6 +472,22 @@ mod tests {
             limits[0].scope.as_ref().unwrap().model.as_ref().unwrap().display_name.as_deref(),
             Some("Fable")
         );
+    }
+
+    /// The row and the log show this text, so it is ours, never the server's.
+    #[test]
+    fn a_provider_error_is_named_only_from_a_known_list() {
+        let said = |body: &str| match parse_token_reply(400, body.as_bytes(), 0.0, "r", &[]) {
+            RenewalOutcome::Unavailable(m) | RenewalOutcome::Rejected(m) => m,
+            RenewalOutcome::Renewed { .. } => panic!("renewed"),
+        };
+        for text in ["sk-secret-token", "<b>invalid_request</b>", "invalid_request for someone@example.com", ""] {
+            let said = said(&serde_json::json!({"error": text}).to_string());
+            assert_eq!(said, "HTTP 400 unknown error code", "passed on: {text}");
+        }
+        assert_eq!(said(r#"{"error":"invalid_request"}"#), "HTTP 400 invalid_request");
+        assert_eq!(said(r#"{"error":"invalid_grant"}"#), "invalid_grant");
+        assert_eq!(said("not json"), "HTTP 400 no error code");
     }
 
     #[test]

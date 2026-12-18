@@ -444,6 +444,11 @@ static UNBROKEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Held by work this process must not end in the middle of: from asking for a
 /// new token to having it saved, and any change to a seat's item. Short on
 /// purpose, one seat at a time, because a stop waits for it.
+///
+/// Known limit: a SIGKILL, a crash or a power loss between the provider's answer
+/// and the save still loses that one token, and that seat needs a sign-in. The
+/// provider has spent the old token by then and keeps no copy to ask for. Nothing
+/// but the save stands between the two.
 fn unbroken() -> std::sync::MutexGuard<'static, ()> {
     // A panic in that work already happened; there is nothing left to protect.
     UNBROKEN.lock().unwrap_or_else(|e| e.into_inner())
@@ -452,9 +457,9 @@ fn unbroken() -> std::sync::MutexGuard<'static, ()> {
 /// End this process, but not in the middle of a renewal, and let none begin.
 /// This needs no lock file: what another process renews does not end with this
 /// one, so nothing here can fail open.
-pub fn exit_when_idle() -> ! {
+pub fn exit_when_idle(code: i32) -> ! {
     let _unbroken = unbroken();
-    std::process::exit(0)
+    std::process::exit(code)
 }
 
 /// Delete every Tower-owned seat item: the panel's Forget and the MCP tool.
@@ -884,15 +889,14 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
     let now_apple = apple_now();
     if tower_providers::cursor::needs_renewal(&tokens, now_apple) {
         use tower_providers::cursor::{SIGNIN_ACCOUNT, SIGNIN_SERVICE};
-        const LABEL: &str = "Tower Cursor sign-in";
         let renewed = renew_cursor(
             store,
             tokens,
             now_apple,
             || tower_keychain::seats::read_owned_item(SIGNIN_SERVICE, SIGNIN_ACCOUNT),
             tower_providers::cursor::renew,
-            |data| tower_keychain::seats::write_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, LABEL, data),
-            || tower_keychain::seats::remove_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, LABEL),
+            |data| tower_keychain::seats::write_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, CURSOR_LABEL, data),
+            || tower_keychain::seats::remove_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, CURSOR_LABEL),
         );
         tokens = match renewed {
             Ok(t) => t,
@@ -947,6 +951,23 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
             "cursor usage unavailable".to_string(),
         ),
     }
+}
+
+const CURSOR_LABEL: &str = "Tower Cursor sign-in";
+
+/// Store a new Cursor sign-in, the same bytes the Swift app writes, so either app
+/// reads the other's. Under the seat lock: a renewal of the old sign-in that is
+/// under way would otherwise write over it, or delete it.
+pub fn save_cursor_signin(store: &Store, tokens: &tower_providers::cursor_signin::Tokens) -> Result<(), String> {
+    use tower_providers::cursor_signin::{KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
+    let data = serde_json::to_vec(tokens).map_err(|e| e.to_string())?;
+    with_seat_lock(store, || {
+        let _unbroken = unbroken();
+        match tower_keychain::seats::write_seat(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, CURSOR_LABEL, &data) {
+            None => Ok(()),
+            Some(why) => Err(why),
+        }
+    })?
 }
 
 /// Renew Tower's own Cursor sign-in under the same lock as the seats, or keep the
@@ -1774,7 +1795,7 @@ mod tests {
                 roster::collect_holding(&[cli, seat], NOW, &fetch, &renew, &save, &[]);
             });
             wait.recv().unwrap();
-            exit_when_idle();
+            exit_when_idle(0);
         }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "--nocapture", "tests::a_stop_waits_for_the_renewal_under_way_and_for_nothing_else"])
@@ -1785,6 +1806,47 @@ mod tests {
         assert!(out.status.success(), "{said}");
         assert!(said.contains("SAVED"), "it ended with an unsaved token: {said}");
         assert!(!said.contains("WAITED FOR THE ROSTER"), "{said}");
+    }
+
+    #[test]
+    fn a_new_cursor_sign_in_is_saved_under_the_seat_lock_and_a_failure_is_said() {
+        use tower_keychain::seats::{fake, ListedRow, SeatOs, SeatRecord};
+        struct Keychain {
+            lock: std::path::PathBuf,
+            answer: Option<String>,
+            saved: std::cell::RefCell<Vec<SeatRecord>>,
+        }
+        impl SeatOs for Keychain {
+            fn allow_dialog(&self, _: bool) {}
+            fn list(&self, _: &str) -> Result<Vec<ListedRow>, String> {
+                Ok(vec![])
+            }
+            fn read(&self, _: &ListedRow) -> Result<Option<Vec<u8>>, i32> {
+                Ok(None)
+            }
+            fn write(&self, seat: &SeatRecord) -> Option<String> {
+                let other = std::fs::File::open(&self.lock).unwrap();
+                assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "saved outside the lock");
+                self.saved.borrow_mut().push(seat.clone());
+                self.answer.clone()
+            }
+            fn remove(&self, _: &str, _: &str, _: &str) -> Option<String> {
+                panic!("removed")
+            }
+        }
+        let store = scratch_store("cursor-save");
+        let pair = tower_providers::cursor_signin::Tokens { access_token: "a".into(), refresh_token: "r".into() };
+        for answer in [None, Some("write failed (-25293)".to_string())] {
+            let keychain = std::rc::Rc::new(Keychain {
+                lock: store.dir.root.join(tower_store::SEATS_LOCK_FILE),
+                answer: answer.clone(),
+                saved: Default::default(),
+            });
+            let _installed = fake::install(keychain.clone());
+            assert_eq!(save_cursor_signin(&store, &pair).err(), answer);
+            assert_eq!(keychain.saved.borrow()[0].service, tower_providers::cursor::SIGNIN_SERVICE);
+        }
+        assert!(save_cursor_signin(&demo_store("cursor-demo"), &pair).is_err(), "a demo wrote the real keychain");
     }
 
     /// A Cursor sign-in that expires `secs` from NOW.

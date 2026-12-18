@@ -86,11 +86,13 @@ fn handle_verb(verb: &str) {
             // minutes while the person signs in. The keychain write lands
             // where the Swift app keeps the pair, and the next refresh
             // picks the seat up.
-            std::thread::spawn(|| {
-                match tower_providers::cursor_signin::connect() {
-                    Ok(msg) => eprintln!("tower: {msg}"),
-                    Err(why) => eprintln!("tower: cursor connect failed: {why}"),
-                }
+            let store = crate::app::store();
+            std::thread::spawn(move || {
+                let connected = match store {
+                    Some(store) => tower_providers::cursor_signin::connect(|t| tower_refresh::save_cursor_signin(&store, t)),
+                    None => Err("the panel is closing".to_string()),
+                };
+                crate::app::note("cursor", connected.err());
             });
         }
         "classic" => {}
@@ -181,7 +183,9 @@ pub fn push_feed_json(view: &WKWebView, json: &str) {
 pub fn live_feed(store: &tower_store::Store) -> Feed {
     let now = tower_core::snapshot::apple_now();
     let active_email = store.load_active_seat().map(|s| s.email).unwrap_or_default();
-    feed_from_store(store, &active_email, read_credits(now), now)
+    let mut feed = feed_from_store(store, &active_email, read_credits(now), now);
+    feed.attention.extend(crate::app::notes().iter().map(|(name, why)| crate::feed::problem(name, why, None)));
+    feed
 }
 
 /// The same feed with the login and the credit entries handed in, so a

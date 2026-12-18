@@ -154,7 +154,9 @@ fn a_stop_signal_is_a_clean_end_whatever_the_seat_lock_is() {
 #[test]
 fn switch_final_refuses_while_something_runs_the_swift_app() {
     let store = demo_store("final");
-    let hold = store.join("renewal-held.json");
+    let live = store.join("Library/Application Support/Tower");
+    std::fs::create_dir_all(&live).unwrap();
+    let hold = live.join("renewal-held.json");
     std::fs::write(&hold, r#"["seat@example.com"]"#).unwrap();
     // Any program at that path will do: this one waits on its input.
     let swift = store.join("Old limits.app/Contents/MacOS/Tower");
@@ -212,4 +214,37 @@ fn the_live_support_folder_is_refused_as_a_demo() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("not a demo store"));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `tower-rs refresh` renews seats too, so a stop or a Ctrl-C must end it between
+/// renewals, not on the spot. Its seat work waits on a lock this test holds in a
+/// scratch home, so it never gets as far as the keychain or the network.
+#[test]
+fn a_stopped_refresh_ends_by_itself() {
+    for signal in ["-TERM", "-INT", "-HUP"] {
+        let home = demo_store(&format!("refresh{signal}"));
+        let live = home.join("Library/Application Support/Tower");
+        std::fs::create_dir_all(&live).unwrap();
+        let lock = std::fs::File::create(live.join(".seat-keychain.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut child = tower(&home)
+            .env_remove("TOWER_DEMO")
+            .env_remove("TOWER_SUPPORT_DIR")
+            .arg("refresh")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let waiting = child.try_wait().unwrap().is_none();
+        let _ = Command::new("/bin/kill")
+            .args([signal, &child.id().to_string()])
+            .status();
+        let out = finish(child, Duration::from_secs(5));
+        drop(lock);
+        assert!(waiting, "it did not wait for the lock");
+        // A death by signal has no code; an unfinished refresh is no success.
+        let code = out.expect("it ends").status.code();
+        assert!(code.is_some_and(|c| c != 0), "{signal}: {code:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

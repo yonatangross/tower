@@ -147,37 +147,25 @@ pub fn poll(uuid: &str, verifier: &str) -> SignInResult {
     SignInResult::TimedOut
 }
 
-/// Persist the pair in Tower's own keychain item, the same bytes the Swift
-/// app writes, so either app reads the other's sign-in.
-pub fn save_tokens(tokens: &Tokens) -> bool {
-    let data = match serde_json::to_vec(tokens) {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-    tower_keychain::seats::write_seat(
-        KEYCHAIN_SERVICE,
-        KEYCHAIN_ACCOUNT,
-        "Tower Cursor sign-in",
-        &data,
-    )
-    .is_some()
-}
-
 /// The whole flow: draw the pair, open the browser, poll, persist. Returns a
 /// human sentence either way; the caller surfaces it or logs it. Opens the
 /// browser first so the poll covers the whole signing window.
-pub fn connect() -> Result<String, String> {
+///
+/// `save` stores the pair or says why not. It is the caller's, because only the
+/// caller has the lock a renewal of the same item holds.
+pub fn connect(save: impl FnOnce(&Tokens) -> Result<(), String>) -> Result<String, String> {
     let pkce = new_pkce().ok_or("the system random source failed")?;
     let url = authorize_url(&pkce.challenge, &pkce.uuid);
     let _ = std::process::Command::new("open").arg(&url).spawn();
-    match poll(&pkce.uuid, &pkce.verifier) {
-        SignInResult::SignedIn(tokens) => {
-            if save_tokens(&tokens) {
-                Ok("Cursor connected. The next refresh reads it.".to_string())
-            } else {
-                Err("Cursor signed in, but the keychain write failed.".to_string())
-            }
-        }
+    settle(poll(&pkce.uuid, &pkce.verifier), save)
+}
+
+fn settle(result: SignInResult, save: impl FnOnce(&Tokens) -> Result<(), String>) -> Result<String, String> {
+    match result {
+        SignInResult::SignedIn(tokens) => match save(&tokens) {
+            Ok(()) => Ok("Cursor connected. The next refresh reads it.".to_string()),
+            Err(why) => Err(format!("Cursor signed in, but that did not save ({why}). Connect Cursor in Tower again.")),
+        },
         SignInResult::Failed(why) => Err(why),
         SignInResult::TimedOut => {
             Err("Cursor sign-in timed out; the browser flow never finished.".to_string())
@@ -188,6 +176,15 @@ pub fn connect() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connected_means_saved() {
+        let pair = || SignInResult::SignedIn(Tokens { access_token: "a".into(), refresh_token: "r".into() });
+        assert!(settle(pair(), |t| (t.refresh_token == "r").then_some(()).ok_or("wrong pair".into())).is_ok());
+        let failed = settle(pair(), |_| Err("-25293".into())).unwrap_err();
+        assert!(failed.contains("did not save (-25293)"), "{failed}");
+        assert!(settle(SignInResult::TimedOut, |_| panic!("nothing to save")).is_err());
+    }
 
     #[test]
     fn challenge_is_s256_base64url() {
