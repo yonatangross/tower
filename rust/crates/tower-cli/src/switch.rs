@@ -6,6 +6,7 @@
 //! Swift app's until `switch-final`.
 
 use crate::apps::{App, Running, RUST, SWIFT};
+use crate::login_item;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -309,9 +310,9 @@ pub fn to_swift(mac: &Mac) -> Result<String, String> {
 
 /// What has to hold before `switch-final` lets this app renew the seats: nothing
 /// runs the Swift app, and nothing this can read would start it again.
-pub fn swift_is_gone(mac: &Mac) -> Result<(), String> {
+pub fn swift_is_gone(mac: &Mac, me: &Path) -> Result<(), String> {
     (mac.running)(&SWIFT)?.none(&SWIFT)?;
-    no_agent_starts(mac, &SWIFT, true)?;
+    no_agent_mentions_tower(mac, Some(me))?;
     let link = mac.link();
     let leads_to = match link.canonicalize() {
         Ok(to) => to,
@@ -334,7 +335,7 @@ fn turn(mac: &Mac, from: &App, to: &App, target: &Path) -> Result<(String, usize
     runs(target)?;
     let running = (mac.running)(from)?;
     running.only_servers(from)?;
-    no_agent_starts(mac, from, false)?;
+    no_agent_mentions_tower(mac, (to.name == RUST.name).then_some(target))?;
 
     let link = mac.link();
     let old = read_link(&link)?;
@@ -392,10 +393,11 @@ fn relink(link: &Path, old: &Path, target: &Path, at: &dyn Fn(&str) -> Result<()
     Ok(())
 }
 
-/// No LaunchAgent may start the app at the next login. The seats are the Swift app's
-/// until the end, so until then one that only serves `tower mcp` is none of this. Only a file that is not
-/// there, or macOS saying that the person turned it off, counts as no.
-fn no_agent_starts(mac: &Mac, app: &App, servers_too: bool) -> Result<(), String> {
+/// No LaunchAgent may bring Tower up behind the person's back. This does not try to
+/// understand what an agent does: one that mentions Tower anywhere, or whose program is
+/// a Tower by its content, refuses until it is off. `ours` is the installed Rust app
+/// whose own agent is let through, and only letter for letter as it writes it.
+fn no_agent_mentions_tower(mac: &Mac, ours: Option<&Path>) -> Result<(), String> {
     for folder in &mac.agent_folders {
         let unread = |e: std::io::Error| format!("could not read the folder {}: {e}", folder.display());
         let entries = match std::fs::read_dir(folder) {
@@ -408,8 +410,11 @@ fn no_agent_starts(mac: &Mac, app: &App, servers_too: bool) -> Result<(), String
             if file.extension().is_none_or(|x| x != "plist") {
                 continue;
             }
-            let job = plist::Value::from_file(&file).map_err(|_| format!("could not read {}", file.display()))?;
-            if !starts(&job, app, servers_too, &mac.home).map_err(|why| format!("could not read {}: {why}", file.display()))? {
+            let unread = |why: String| format!("could not read {}: {why}", file.display());
+            let raw = std::fs::read(&file).map_err(|e| unread(e.to_string()))?;
+            let known = |app: &Path| file == login_item::agent_path(&mac.home) && raw == login_item::agent_plist(app).as_bytes();
+            let job = plist::Value::from_reader(std::io::Cursor::new(&raw)).map_err(|_| unread("it is no job description".into()))?;
+            if ours.is_some_and(known) || !mentions_tower(&job).map_err(unread)? {
                 continue;
             }
             let says = match (mac.agent_state)(&file) {
@@ -418,99 +423,45 @@ fn no_agent_starts(mac: &Mac, app: &App, servers_too: bool) -> Result<(), String
                 AgentState::NoAnswer => "macOS does not say whether it is off",
             };
             return Err(format!(
-                "{} starts {}, and {says}. Turn it off in {SETTINGS}. If this still refuses then, \
-                 move that file out of its folder and keep it for the way back",
-                file.display(),
-                app.name
+                "{} mentions Tower, and {says}. Turn it off in {SETTINGS}, or move that file out of its folder \
+                 and keep it: it can go back when the switch is done",
+                file.display()
             ));
         }
     }
     Ok(())
 }
 
-/// Does this job start the app? One that names it as `tower mcp`, the app and right
-/// after it that word, starts a server: that counts only with `servers_too`. The
-/// word anywhere else says nothing.
-fn starts(job: &plist::Value, app: &App, servers_too: bool, home: &Path) -> Result<bool, String> {
-    let job = job.as_dictionary().ok_or("it is no job description")?;
-    let text = |v: &plist::Value| v.as_string().map(str::to_string).ok_or("its command is no text");
-    let program = job.get("Program").map(text).transpose()?;
-    let mut words: Vec<String> = match job.get("ProgramArguments") {
-        Some(list) => list.as_array().ok_or("its command is no list")?.iter().map(text).collect::<Result<_, _>>()?,
-        None => vec![],
+fn mentions_tower(value: &plist::Value) -> Result<bool, String> {
+    let text = |t: &str| -> Result<bool, String> {
+        if t.to_lowercase().contains("tower") {
+            return Ok(true);
+        }
+        // A renamed app has no such name, but it is still the file.
+        match Path::new(t).canonicalize() {
+            Ok(file) if t.starts_with('/') && file.is_file() => {
+                let file = file.to_string_lossy();
+                Ok(SWIFT.is(&file)? || RUST.is(&file)?)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(format!("{t} does not read ({e})")),
+            _ => Ok(false),
+        }
     };
-    // With a program of its own, the first argument is only the name it is told.
-    if let Some(program) = program {
-        words.splice(..words.len().min(1), [program]);
+    match value {
+        plist::Value::String(t) => text(t),
+        plist::Value::Array(list) => any(list.iter().map(mentions_tower)),
+        plist::Value::Dictionary(d) => any(d.iter().map(|(key, v)| Ok(text(key)? || mentions_tower(v)?))),
+        _ => Ok(false),
     }
-    // A shell's whole command is one word, so look inside each as well, unless it is
-    // the path of something: that may have spaces of its own.
-    let parts: Vec<String> =
-        words.iter().flat_map(|w| if Path::new(w).exists() { vec![w.clone()] } else { shell_words(w, home) }).collect();
-    for list in [&words, &parts] {
-        for (n, word) in list.iter().enumerate() {
-            let server = list.get(n + 1).is_some_and(|w| w == "mcp") && word.contains('/');
-            if (servers_too || !server) && is_program(word, app)? {
-                return Ok(true);
-            }
-        }
-    }
-    // macOS starts an app by its plain name or its id, through one of these.
-    let opens = parts.iter().any(|p| matches!(p.rsplit('/').next(), Some("open" | "osascript")));
-    let stem = app.bundle.trim_end_matches(".app");
-    Ok(opens && parts.iter().any(|p| p.eq_ignore_ascii_case(stem) || app.ids.iter().any(|id| p.eq_ignore_ascii_case(id))))
 }
 
-/// The words of a shell command, as far as they can be told without running it:
-/// quotes and backslashes taken off, the home folder filled in. Any other variable
-/// stays as it is written.
-fn shell_words(command: &str, home: &Path) -> Vec<String> {
-    let home = home.to_string_lossy();
-    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
-    let mut rest = command;
-    while let Some(c) = rest.chars().next() {
-        let starts_word = word.is_empty() && quote.is_none();
-        let named = ["${HOME}", "$HOME"].into_iter().find(|n| quote != Some('\'') && rest.starts_with(n));
-        rest = &rest[named.map_or(c.len_utf8(), str::len)..];
-        match c {
-            _ if named.is_some() => word.push_str(&home),
-            '\'' | '"' if quote.is_none() => quote = Some(c),
-            _ if quote == Some(c) => quote = None,
-            '\\' if quote != Some('\'') => {
-                let Some(next) = rest.chars().next() else { break };
-                word.push(next);
-                rest = &rest[next.len_utf8()..];
-            }
-            '~' if starts_word && rest.starts_with('/') => word.push_str(&home),
-            _ if quote.is_none() && (c.is_whitespace() || ";&|()<>`".contains(c)) => words.push(std::mem::take(&mut word)),
-            _ => word.push(c),
+fn any(found: impl Iterator<Item = Result<bool, String>>) -> Result<bool, String> {
+    for one in found {
+        if one? {
+            return Ok(true);
         }
     }
-    words.push(word);
-    words.retain(|w| !w.is_empty());
-    words
-}
-
-/// Does this word name the app's bundle, or a file that is the app? A link counts as
-/// what it leads to now.
-fn is_program(word: &str, app: &App) -> Result<bool, String> {
-    if word.to_lowercase().contains(&app.bundle.to_lowercase()) {
-        return Ok(true);
-    }
-    // A variable in it: where it leads cannot be told, so its name has to do.
-    if word.contains('$') {
-        return Ok(word.contains('/') && word.rsplit('/').next().is_some_and(|f| f.eq_ignore_ascii_case(app.file)));
-    }
-    if !word.starts_with('/') {
-        return Ok(false);
-    }
-    match Path::new(word).canonicalize() {
-        Ok(file) if file.is_file() => app.is(&file.to_string_lossy()),
-        Ok(_) => Ok(false),
-        // A program that is gone starts nothing.
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(false),
-        Err(e) => Err(format!("what it starts does not read ({e})")),
-    }
+    Ok(false)
 }
 
 // ---- the real Mac ----------------------------------------------------------------

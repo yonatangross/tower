@@ -408,12 +408,13 @@ pub fn decode_seat_payload(data: &[u8]) -> Option<RosterCredential> {
     })
 }
 
-/// The seat in one keychain item, if it is the one the item names. The renewal hold
-/// goes by the name and a renewal by the content, so an item where they differ is no
-/// seat at all.
+/// The seat in one keychain item, if it is exactly the one the item names, service
+/// and account, letter for letter. The renewal hold goes by the name, a renewal by the
+/// content, and the save by the service: where they differ a token would be spent and
+/// then have nowhere to go.
 pub fn seat_in(item: &tower_keychain::seats::SeatRecord) -> Option<RosterCredential> {
     decode_seat_payload(&item.data)
-        .filter(|seat| seat.email_hint.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&item.account)))
+        .filter(|seat| seat.email_hint.as_deref() == Some(&item.account) && seat.service == item.service)
 }
 
 /// Rewrite one seat payload after a renewal, preserving the metadata the

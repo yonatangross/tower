@@ -269,7 +269,7 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
 /// Entry point. Boots the application, installs the status item, starts the
 /// store-watch timer and the background refresh loop, then runs forever.
 /// The Swift app's bundle ids: the private build's and the public one's.
-pub const SWIFT_BUNDLE_IDS: [&str; 2] = ["ai.yonatan-hq.claude-limits", "ai.yonyon.tower"];
+const SWIFT_BUNDLE_IDS: [&str; 2] = ["ai.yonatan-hq.claude-limits", "ai.yonyon.tower"];
 
 /// Which Swift Tower runs now, by bundle id. The Swift build installed here
 /// also flocks `.gui-instance.lock`, which `claim_gui` takes; an older Swift

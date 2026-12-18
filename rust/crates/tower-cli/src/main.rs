@@ -50,14 +50,16 @@ fn the_mac<T>(demo: bool, act: impl FnOnce(&switch::Mac) -> Result<T, String>) -
     })
 }
 
+fn this_app() -> Result<std::path::PathBuf, String> {
+    let me = std::env::current_exe().and_then(|p| p.canonicalize());
+    me.map_err(|e| format!("could not read where this app is: {e}"))
+}
+
 fn switch_verb(words: &[&str], demo: bool) -> Result<String, String> {
     the_mac(demo, |mac| match words {
         ["check"] => switch::check(mac, tower_keychain::seats::bundle_statuses(), || apple_now() + tower_core::APPLE_EPOCH_OFFSET),
         ["back"] => switch::to_swift(mac),
-        _ => {
-            let me = std::env::current_exe().and_then(|p| p.canonicalize());
-            switch::to_rust(mac, &me.map_err(|e| format!("could not read where this app is: {e}"))?)
-        }
+        _ => switch::to_rust(mac, &this_app()?),
     })
 }
 
@@ -189,7 +191,7 @@ fn main() {
             // copied seats may now be renewed here, which ends them there.
             // Both must never renew the same seat, so nothing may still run it.
             let demo = dir.demo;
-            let finished = the_mac(demo, switch::swift_is_gone).and_then(|()| tower_refresh::finish_switch(&Store::live(dir)));
+            let finished = the_mac(demo, |mac| switch::swift_is_gone(mac, &this_app()?)).and_then(|()| tower_refresh::finish_switch(&Store::live(dir)));
             match finished {
                 Ok(0) => println!("switch-final: no seat was held. If the Swift app remembered seats, run tower-rs retrust first and then this again"),
                 Ok(n) => println!("switch-final: this app now renews {n} seat(s) copied from the Swift app; the Swift app would need a sign-in for each"),

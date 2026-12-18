@@ -109,7 +109,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 256 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 258 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
@@ -162,17 +162,14 @@ cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.
    the Swift app. The Rust app comes back, and if Tower does not, that is the proof that
    its login item is off: nothing else can see it.
 
-5. Copy the seats. Choose Allow, not Always Allow, and run it again if it says that a seat
-   was not copied:
+5. Copy the seats. Choose Allow, not Always Allow:
 
    ```bash
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs retrust
    ```
 
-   If it says that two saved versions disagree, two builds of the Swift app each kept their
-   own. Quit Tower-rs, open `Tower.app` and press **Re-trust** there: it merges them and
-   keeps one. Quit it and run this step again. Do not press Forget in Tower-rs for this: it
-   deletes the seats only the Rust app has and changes nothing in the Swift app.
+   If it says that a seat was not copied, run it again. If it says "Nothing was changed.
+   Keep using the Swift app", stop here and take the way back below.
 
 6. When you are sure you will not go back, let the Rust app renew the seats. It refuses
    while anything runs the Swift app or could start it, and after a Re-trust that did not
@@ -182,8 +179,11 @@ cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch-final
    ```
 
-If macOS does not say whether Tower's LaunchAgent may start, step 3 names its file. Move it
-out of `~/Library/LaunchAgents` to a folder you will find again: the way back needs it.
+Steps 3 and 6, and the way back, refuse while any enabled LaunchAgent **mentions Tower**,
+whatever it does, and print its path. Only the file that `login-item on` writes is let
+through. A shared `tower mcp` server started by a LaunchAgent counts too. Turn it off, or
+move the file out of `~/Library/LaunchAgents` to a folder you will find again, and put it
+back after the last step.
 
 **The way back**, from any step:
 
@@ -216,6 +216,13 @@ Before `switch-final` this costs no sign-in. After it, each remembered seat need
   provider rejects its token early, and nothing outside it can see that.
 - A forced end (SIGKILL, a crash, a power loss) of either app between the provider's
   answer and the save of the new token.
+
+**Known limit: some Macs cannot be switched.** Re-trust changes nothing and says to keep
+using the Swift app when two builds of the Swift app saved different versions of a seat,
+when one of their saved bundles does not read, or when a seat item here is not exactly the
+account it names. Nothing outside the two apps can tell which version is live, so there is
+no repair to try. In particular, do not press Re-trust in the Swift app or Forget in
+either app to get past it: each can delete the live seat.
 
 ## Golden fixtures
 
