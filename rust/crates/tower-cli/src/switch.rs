@@ -295,15 +295,26 @@ pub fn to_rust(mac: &Mac, me: &Path) -> Result<String, String> {
     ))
 }
 
+/// The way back waits for every Rust process, servers included: a Rust server left
+/// running would renew the same seats as the Swift app.
 pub fn to_swift(mac: &Mac) -> Result<String, String> {
     let program = swift_program(mac)?;
-    let (moved, servers) = turn(mac, &RUST, &SWIFT, &program)?;
+    let running = (mac.running)(&RUST)?;
+    running.only_servers(&RUST)?;
+    if running.servers > 0 {
+        // Logging out does not end them here: the link still starts the Rust app.
+        return Err(format!(
+            "{} `tower mcp` server(s) still run the Rust app, and each could renew a seat beside the Swift app. \
+             Close every Claude Code, Codex and Cursor session that uses Tower, then run this from a plain terminal",
+            running.servers
+        ));
+    }
+    let (moved, _) = turn(mac, &RUST, &SWIFT, &program)?;
     Ok(format!(
         "{moved}\n\n\
-         Not established: whether Tower starts at login. If you moved its LaunchAgent file out, move it back;\n\
+         Not established: whether Tower starts at login. Put back only an agent file that runs the Swift app itself,\n\
          turn Tower on in {SETTINGS}, and open Tower.app.\n\
-         {servers} `tower mcp` server(s) still run the Rust app now.\n\
-         Log out and in once. That ends those servers, and if Tower comes back, that is the proof.\n\n\
+         Log out and in once. If Tower comes back, that is the proof.\n\n\
          If you had run switch-final, each remembered seat needs one sign-in. If not, none does."
     ))
 }
@@ -434,7 +445,9 @@ fn no_agent_mentions_tower(mac: &Mac, ours: Option<&Path>) -> Result<(), String>
 
 fn mentions_tower(value: &plist::Value) -> Result<bool, String> {
     let text = |t: &str| -> Result<bool, String> {
-        if t.to_lowercase().contains("tower") {
+        // The Swift app's first name lives on in its bundle id, with no "tower" in it.
+        let low = t.to_lowercase();
+        if low.contains("tower") || low.contains("claude-limits") {
             return Ok(true);
         }
         // A renamed app has no such name, but it is still the file.

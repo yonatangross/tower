@@ -140,6 +140,11 @@ fn the_switch_and_the_way_back_change_one_link() {
     honest(&said);
     assert!(home.switch().unwrap().contains("already points at the Rust app. Nothing was changed"));
 
+    // The way back waits for every Rust process, servers too: a server left running
+    // would renew the same seat as the Swift app.
+    assert!(home.back().unwrap_err().contains("still run the Rust app"));
+    assert_eq!(home.points_at(), home.rust());
+    *home.running.borrow_mut() = Ok(Running::default());
     let said = home.back().unwrap();
     assert_eq!(home.points_at(), home.swift());
     assert!(said.contains("now points at the Swift app"), "{said}");
@@ -176,6 +181,7 @@ fn an_agent_that_mentions_tower_refuses_until_it_is_off() {
         vec!["/usr/bin/env", "--name", "tower", "--", "node"],
         vec!["/usr/bin/open", "-a", "Tower"],
         vec!["/usr/bin/open", "-b", "ai.yonyon.tower"],
+        vec!["/usr/bin/open", "-b", "ai.yonatan-hq.claude-limits"],
         vec!["/usr/bin/osascript", "-e", "tell application \"Tower\" to activate"],
         vec!["/bin/sh", "-c", "osascript -e 'tell application \"Tower\" to activate'"],
         vec!["/bin/sh", "-c", "exec '/Applications/Tower Beta.app/Contents/MacOS/Tower' mcp"],

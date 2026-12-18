@@ -204,11 +204,20 @@ fn collect_cycle(
 ) -> roster::Observation {
     // A hold that cannot be read holds every seat: guessing it empty could
     // spend a token the Swift app still relies on.
-    let held = store.held_renewals().unwrap_or_else(|e| {
+    let held = renewals_held(store).unwrap_or_else(|e| {
         eprintln!("tower: renewing nothing this cycle: {e}");
         credentials.iter().filter_map(|c| c.email_hint.clone()).collect()
     });
     roster::collect_holding(credentials, now_unix, fetch, renew, save, &held)
+}
+
+/// The seats this app may not renew now. A Re-trust that did not end can have left
+/// any seat half done, so until one ends every seat counts as held.
+fn renewals_held(store: &Store) -> Result<Vec<String>, String> {
+    if store.retrust_unfinished()? {
+        return Err("the last Re-trust did not end; run tower-rs retrust until it does".into());
+    }
+    store.held_renewals()
 }
 
 type SeatWrite<'a> = &'a dyn Fn(&str, &str, &[u8]) -> Option<String>;
@@ -451,12 +460,9 @@ fn cannot_copy(
     if here.unreadable.iter().any(|u| is_held(&u.account) || found.iter().any(|p| same(&p.account, &u.account))) {
         return Some("a seat item here does not read, so the Swift app's version cannot replace it. If macOS asked, choose Allow next time".into());
     }
-    // Two versions, of a seat only the Swift app has renewed: nothing says which is
-    // live. Its expiry does not, because the provider picks its length.
-    let disagree = |p: &tower_keychain::seats::SeatRecord| {
-        found.iter().any(|o| same(&o.account, &p.account) && o.data != p.data)
-            && (is_held(&p.account) || !here.records.iter().any(|r| same(&r.account, &p.account)))
-    };
+    // Two versions of any seat: nothing says which is live, and its expiry does not,
+    // because the provider picks its length. No seat is an exception.
+    let disagree = |p: &tower_keychain::seats::SeatRecord| found.iter().any(|o| same(&o.account, &p.account) && o.data != p.data);
     found.iter().any(disagree).then(|| "the Swift app has two saved versions of a seat that disagree".into())
 }
 
@@ -1195,7 +1201,7 @@ fn renew_seat_locked(store: &Store, email: &str) -> RenewReport {
         );
     }
 
-    match store.held_renewals() {
+    match renewals_held(store) {
         Ok(held) if !held.iter().any(|h| h.eq_ignore_ascii_case(email)) => {}
         Ok(_) => return RenewReport::Refused("RenewalHeld", roster::HELD_NOTE.to_string()),
         Err(e) => return RenewReport::Refused("RenewalHeld", format!("the renewal hold does not read, so nothing renews: {e}")),
@@ -1515,6 +1521,48 @@ mod tests {
         assert!(matches!(renew_seat_now(&store, "seat@example.com"), RenewReport::Refused("RenewalHeld", _)));
     }
 
+    /// A Re-trust that did not end can have left any seat half done, a seat that an
+    /// earlier switch-final released included. Until one ends, nothing renews.
+    #[test]
+    fn an_unfinished_re_trust_holds_every_seat() {
+        let store = scratch_store("unfinished-holds");
+        store.set_retrust_unfinished(true).unwrap();
+        let seat = roster::RosterCredential {
+            service: tower_keychain::seats::seat_service("seat@example.com"),
+            access_token: "a".into(),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(NOW + 60.0),
+            email_hint: Some("seat@example.com".into()),
+            refresh_token: Some("r".into()),
+            scopes: vec![],
+            is_cli: false,
+        };
+        let cli = roster::RosterCredential {
+            service: "cli".into(),
+            access_token: "c".into(),
+            email_hint: Some("live@example.com".into()),
+            refresh_token: None,
+            expires_at_unix: Some(NOW + 3600.0),
+            is_cli: true,
+            ..seat.clone()
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        let fetch = |c: &roster::RosterCredential| Ok((c.email_hint.clone().unwrap(), usage.clone()));
+        let renewed = std::cell::Cell::new(0);
+        let renew = |_: &roster::RosterCredential| {
+            renewed.set(renewed.get() + 1);
+            roster::RenewReply::Unavailable("offline".into())
+        };
+        collect_cycle(&store, &[cli.clone(), seat.clone()], NOW, &fetch, &renew, &|_| None);
+        assert_eq!(renewed.get(), 0, "the poll renewed while Re-trust was unfinished");
+        assert!(matches!(renew_seat_now(&store, "seat@example.com"), RenewReport::Refused("RenewalHeld", _)));
+        // The control: once a Re-trust ends, the same seat renews.
+        store.set_retrust_unfinished(false).unwrap();
+        collect_cycle(&store, &[cli, seat], NOW, &fetch, &renew, &|_| None);
+        assert_eq!(renewed.get(), 1);
+    }
+
     #[test]
     fn no_text_promises_a_seat_from_a_sign_in() {
         let code = include_str!("lib.rs").split("mod tests").next().unwrap();
@@ -1682,6 +1730,18 @@ mod tests {
         assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"));
         assert!(readout.adopted.is_empty());
         assert!(store.held_renewals().unwrap().is_empty(), "a seat that was kept is not held again");
+
+        // Not held, two bundles disagree, and a new seat beside it: any disagreement
+        // stops Re-trust before any copy, and the end with it.
+        let new_seat = "new@example.com";
+        keychain.items.borrow_mut().push(swift_bundle(
+            "signer-b",
+            &[(seat, dated_payload(seat, "another", 5_000)), (new_seat, dated_payload(new_seat, "fresh", 5_000))],
+        ));
+        assert!(retrust(&store).map(|_| ()).unwrap_err().contains("disagree"));
+        assert_eq!(own_token(&keychain, new_seat), None, "a seat was copied beside a disagreement");
+        assert!(finish_switch(&store).is_err(), "the end passed an unfinished Re-trust");
+        keychain.items.borrow_mut().pop();
 
         // Held, but two bundles disagree: nothing says which one is live.
         store.hold_renewals(&[seat.to_string()]).unwrap();

@@ -72,7 +72,7 @@ Checked on 2026-12-17. Re-check before quoting it.
 | Store load/save, atomic writes, row-by-row decode | ported, tested |
 | Provider probes: Claude, Codex (live app-server), Cursor, OpenRouter | working |
 | Renewal of remembered seats from the refresh token, one process at a time | working |
-| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written. A seat already here is replaced only while its renewal hold is on, when the Swift app's version must be the live one; once this app may have renewed it, or when two bundles disagree, the seat here stays (a later expiry does not prove a later token). A copied seat is not renewed until `tower-rs switch-final`: until then the Swift app still holds a working refresh token for it. Re-trust saves the hold before it copies any seat, under the seat lock; without that lock no seat is read, copied, renewed or removed; Forget reads the keychain fresh, never the scan cache. A demo store does no seat work at all. A hold file that will not read holds every seat |
+| Seats the Swift app remembers (its v2 bundle) | copied into this app's own items, only on Re-trust; the bundle is never written. A seat already here is replaced only while its renewal hold is on, when the Swift app's version must be the live one; once this app may have renewed it, the seat here stays (a later expiry does not prove a later token). When two bundles disagree on any seat, Re-trust copies nothing. While a Re-trust has not ended, no seat renews. A copied seat is not renewed until `tower-rs switch-final`: until then the Swift app still holds a working refresh token for it. Re-trust saves the hold before it copies any seat, under the seat lock; without that lock no seat is read, copied, renewed or removed; Forget reads the keychain fresh, never the scan cache. A demo store does no seat work at all. A hold file that will not read holds every seat |
 | A renewed token that did not save | named on the seat's row; `tower_renew` answers NotSaved |
 | The CLI credential read through `/usr/bin/security` | bounded at 15 s, so a dialog nobody answers cannot stall a poll |
 | Remembering a seat on its first sign-in | **not yet** |
@@ -109,7 +109,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 258 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 259 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
@@ -179,11 +179,14 @@ cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch-final
    ```
 
-Steps 3 and 6, and the way back, refuse while any enabled LaunchAgent **mentions Tower**,
-whatever it does, and print its path. Only the file that `login-item on` writes is let
-through. A shared `tower mcp` server started by a LaunchAgent counts too. Turn it off, or
-move the file out of `~/Library/LaunchAgents` to a folder you will find again, and put it
-back after the last step.
+Steps 3 and 6, and the way back, refuse while any enabled LaunchAgent **mentions Tower**
+(or the Swift app's older bundle id, `claude-limits`), whatever it does, and print its
+path. Only the file that `login-item on` writes is let through. A shared `tower mcp`
+server started by a LaunchAgent counts too. Turn it off, or move the file out of
+`~/Library/LaunchAgents` to a folder you will find again. After the last step, put back
+only a file you have read and that starts the Rust app (`tower-rs`, or the `tower` link,
+which now leads to it). A file that names the Swift app stays out: it would start the
+Swift app beside the Rust one, and both would renew the same seats.
 
 **The way back**, from any step:
 
@@ -193,7 +196,9 @@ back after the last step.
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs login-item off
    ```
 
-2. Point `tower` at the Swift app:
+2. Close every Claude Code, Codex and Cursor session that uses Tower, then point `tower`
+   at the Swift app from a plain terminal. It refuses while any `tower mcp` server still
+   runs the Rust app: such a server would renew the same seats as the Swift app.
 
    ```bash
    ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs switch back
@@ -223,6 +228,12 @@ when one of their saved bundles does not read, or when a seat item here is not e
 account it names. Nothing outside the two apps can tell which version is live, so there is
 no repair to try. In particular, do not press Re-trust in the Swift app or Forget in
 either app to get past it: each can delete the live seat.
+
+**Known limit: a renamed app inside a shell command is not found.** The LaunchAgent check
+reads the words in each agent file and looks at a program named by its full path. A copy
+of either app under another name, started from inside a shell command (`/bin/sh -c ...`),
+mentions neither name and passes. Look through your own agents for such a copy before
+step 6.
 
 ## Golden fixtures
 
