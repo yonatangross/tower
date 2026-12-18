@@ -110,7 +110,7 @@ cargo clippy --workspace -- -D warnings
 
 Three `tower-keychain` prefs tests (`write_read_remove_round_trip` and two domain
 fallback tests) write to the real CFPreferences domain under test-namespaced keys. They
-fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 210 pass,
+fail inside a sandbox that denies `~/Library/Preferences` (measured 2026-12-18: 218 pass,
 those 3 fail, nothing else); run the suite unsandboxed.
 
 `tower-store` checks the fields the local readers take from the quota mirror. To run
@@ -130,33 +130,36 @@ TOWER_DEMO=1 TOWER_SUPPORT_DIR=/tmp/tower-demo ./target/debug/tower-rs mcp
 
 ## Switching a Mac from the Swift app
 
+You quit the app; the script never stops, signals or restarts anything.
+
 ```bash
-rust/scripts/build-app-rs.sh                                              # after cargo build --release
-rust/scripts/switch-to-rust.sh --old-agent <label>                        # dry run: changes nothing
-rust/scripts/switch-to-rust.sh --apply --old-agent <label>                # the switch; undoes itself if a step fails
-rust/scripts/switch-to-rust.sh --back --apply                             # the way back; safe to run again
+rust/scripts/build-app-rs.sh                                 # after cargo build --release
+rust/scripts/switch-to-rust.sh check --old-agent <label>     # a good moment? changes nothing
+# quit Tower from its menu
+rust/scripts/switch-to-rust.sh --apply --old-agent <label>
+# the way back: quit Tower-rs from its menu
+rust/scripts/switch-to-rust.sh --back --old-agent <label>
 ```
 
-`<label>` is the LaunchAgent that starts `Tower.app`. If another process serves
-`tower mcp` to several sessions from a LaunchAgent, name it with `--mcp-agent`.
+`<label>` is the LaunchAgent that starts `Tower.app`. `--apply` and `--back` can be run
+again, and say "Proven" only after reading back that the app runs, that `tower` points at
+it and that only it starts at login. If the Rust app does not start, the exact `--back`
+line is printed.
 
-The Swift app asks the provider for a new token before it takes the seat lock, so
-holding that lock does not make it safe to stop. Right before each stop the script
-asks the Swift app when its seats fall due, and refuses unless every one is at least
-10 minutes away; an answer that is missing, old or unreadable refuses too.
-**What is left:** the Swift app also renews when the provider rejects a token early,
-which nothing outside can see. If that happens at the moment of the stop, it costs one
-sign-in for that seat. The Rust app and its MCP server end between renewals by
-themselves when they get a stop signal.
+`check` asks the Swift app when its seats fall due and refuses when one is close, or when
+the answer is missing, old, unclear or leaves an account out. **What is left:** the Swift
+app also renews when the provider rejects a token early, which nothing outside can see.
+In the rare case that this happens just as the app ends, that one seat needs a new
+sign-in.
 
-`Tower.app`, its LaunchAgent file and the seats it remembers are left as they are.
-After the switch, Re-trust copies those seats (choose Allow, not Always Allow), and
-`tower-rs switch-final` is the point after which the way back costs a sign-in per
-seat. The way back starts the Swift app and sees it run before it puts anything else
-back; if it does not start, the Rust app is started again.
+A `tower mcp` server started before the switch keeps running the Swift app. Restart a
+shared one with the command `--apply` prints (name its LaunchAgent with `--mcp-agent`).
+Then Re-trust copies the seats (choose Allow, not Always Allow). `tower-rs switch-final`
+lets this app renew them, after which the way back costs a sign-in per seat; it refuses
+while anything still runs the Swift app.
 
-`rust/scripts/test-switch.sh` runs the dry run, the switch, the way back and the
-failures in a scratch home with an invented launchd and process list.
+`rust/scripts/test-switch.sh` runs each refusal, each repeat, the switch and the way back
+in a scratch home with an invented launchd.
 
 ## Golden fixtures
 
