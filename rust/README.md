@@ -53,7 +53,8 @@ rust/
     tower-mcp/        stdio MCP server: newline-delimited JSON-RPC, tools.
     tower-ui/         the menu bar app: status item, panel, feed builder.
     tower-cli/        the tower-rs binary: status, mcp, ui, refresh, retrust, rotate, selftest.
-  scripts/            build-app-rs.sh, package-release.sh, test-package.sh, panel-shot.sh
+  scripts/            build-app-rs.sh, package-release.sh, test-package.sh, panel-shot.sh,
+                      switch-to-rust.sh, test-switch.sh
   tests/
     fixtures/         invented demo store + sanitized golden MCP outputs from the Swift build.
 ```
@@ -126,6 +127,26 @@ python3 ../scripts/demo-store.py /tmp/tower-demo --pi
 TOWER_DEMO=1 TOWER_SUPPORT_DIR=/tmp/tower-demo ./target/debug/tower-rs status
 TOWER_DEMO=1 TOWER_SUPPORT_DIR=/tmp/tower-demo ./target/debug/tower-rs mcp
 ```
+
+## Switching a Mac from the Swift app
+
+```bash
+rust/scripts/build-app-rs.sh                          # after cargo build --release
+rust/scripts/switch-to-rust.sh                        # dry run: prints every step, changes nothing
+rust/scripts/switch-to-rust.sh --apply                # the switch; undoes itself if a step fails
+rust/scripts/switch-to-rust.sh --back --apply         # the way back
+```
+
+The app being stopped is stopped under the seat lock, so it cannot be cut off
+between renewing a seat and saving it; without the lock the script refuses.
+`Tower.app`, its LaunchAgent file and the seats it remembers are left as they are.
+After the switch, Re-trust copies those seats (choose Allow, not Always Allow), and
+`tower-rs switch-final` is the point after which the way back costs a sign-in per
+seat. If another process serves `tower mcp` to several sessions from a LaunchAgent,
+name it with `--mcp-agent`.
+
+`rust/scripts/test-switch.sh` runs the dry run, the switch, the way back and the
+failures in a scratch home with a fake `launchctl`.
 
 ## Golden fixtures
 
