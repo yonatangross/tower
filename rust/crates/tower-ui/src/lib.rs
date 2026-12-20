@@ -3,7 +3,10 @@
 
 pub mod app;
 pub mod dash;
+pub mod dismiss;
 pub mod feed;
+pub mod hotkey;
+pub mod panel;
 pub mod webpanel;
 pub mod render;
 

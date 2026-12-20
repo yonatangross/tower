@@ -6,19 +6,20 @@
 
 use std::cell::RefCell;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
-use objc2::{define_class, AllocAnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, AllocAnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackingStoreType, NSPanel,
-    NSStatusBar, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSEvent, NSEventMask, NSStatusBar,
 };
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSObject, NSRunLoop, NSString, NSTimer};
 use tower_core::AccountSnapshot;
 use tower_store::Store;
 
+use crate::dismiss::{Act, Around, DialogHold, Dismissal, Gate};
+use crate::panel::StatusPanel;
 use crate::render;
 
 /// Five minutes, the interval `tower_freshness` reports. Each cycle asks the
@@ -32,16 +33,18 @@ const MIN_PANEL_HEIGHT: CGFloat = 420.0;
 const SCREEN_PANEL_MARGIN: CGFloat = 18.0;
 
 struct UiState {
-    panel: Retained<NSPanel>,
+    panel: Retained<StatusPanel>,
     status_item: Retained<objc2_app_kit::NSStatusItem>,
     web: crate::webpanel::WebPanel,
     store: Store,
-    visible: bool,
     last_feed_json: String,
 }
 
 thread_local! {
     static STATE: RefCell<Option<UiState>> = const { RefCell::new(None) };
+    // Apart from STATE on purpose: ordering the panel out calls back into
+    // `dismiss` while the close is still running, so no borrow may span it.
+    static GATE: RefCell<Gate> = const { RefCell::new(Gate::new()) };
 }
 
 fn with_state<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
@@ -62,9 +65,12 @@ pub fn quit_when_idle() {
 /// UiState is thread-local; Keychain and network work then stay off it.
 pub fn retrust_and_refresh() {
     let store = with_state(|state| state.store.clone());
+    // Taken before the thread starts: the Keychain dialog must not close the panel.
+    let dialog = DialogHold::new();
     std::thread::spawn(move || {
         let Some(store) = store else { return };
         let trusted = tower_refresh::retrust(&store).map(|_| ());
+        drop(dialog);
         if trusted.is_ok() {
             let _ = tower_refresh::refresh_active(&store);
         }
@@ -140,47 +146,95 @@ impl TowerActions {
 }
 
 fn toggle_panel_impl() {
-    let _ = with_state(|state| {
-        if state.visible {
-            state.panel.orderOut(None);
-            state.visible = false;
-        } else {
-            // Anchor to the status item button itself: the panel's top edge
-            // sits just under the menubar, horizontally centered on the
-            // button, exactly like the Swift app. Falls back to the screen
-            // corner only when the button has no window yet.
-            let mtm = MainThreadMarker::new().unwrap();
-            let mut anchored = false;
-            if let Some(button) = state.status_item.button(mtm) {
-                if let Some(win) = button.window() {
-                    let wf = win.frame();
-                    let panel_size = state.panel.frame().size;
-                    let origin = CGPoint::new(
-                        wf.origin.x + wf.size.width / 2.0 - panel_size.width / 2.0,
-                        wf.origin.y - panel_size.height - 4.0,
-                    );
-                    state.panel.setFrameOrigin(origin);
-                    anchored = true;
-                }
-            }
-            if !anchored {
-                if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) {
-                    let frame = screen.frame();
-                    let origin = CGPoint::new(
-                        frame.size.width - PANEL_WIDTH - 12.0,
-                        frame.size.height - state.panel.frame().size.height - 24.0,
-                    );
-                    state.panel.setFrameOrigin(origin);
-                }
-            }
-            state.panel.makeKeyAndOrderFront(None);
-            state.visible = true;
-            // The page is already warm from the background ticks, so the first
-            // paint is the last feed. This push refreshes it without blocking
-            // the open: evaluateJavaScript is asynchronous by design.
-            render_into(state);
-        }
+    let act = GATE.with(|g| g.borrow_mut().status_click(Instant::now()));
+    perform(act);
+}
+
+fn toggle_from_hotkey() {
+    let act = GATE.with(|g| g.borrow_mut().hotkey());
+    perform(act);
+}
+
+fn perform(act: Act) {
+    match act {
+        Act::Show => show_panel(),
+        Act::Hide => order_out(),
+        Act::Nothing => {}
+    }
+}
+
+fn dismiss(why: Dismissal) {
+    let around = Around { own_dialog: DialogHold::any(), pressing_status_item: pressing_status_item() };
+    if GATE.with(|g| g.borrow_mut().dismiss(why, around, Instant::now())) {
+        order_out();
+    }
+}
+
+fn order_out() {
+    if let Some(panel) = with_state(|state| state.panel.clone()) {
+        panel.orderOut(None);
+    }
+}
+
+/// A mouse button is down over Tower's own menu bar item.
+fn pressing_status_item() -> bool {
+    if NSEvent::pressedMouseButtons() == 0 {
+        return false;
+    }
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let frame = STATE.with(|s| {
+        let state = s.try_borrow().ok()?;
+        Some(state.as_ref()?.status_item.button(mtm)?.window()?.frame())
     });
+    let at = NSEvent::mouseLocation();
+    frame.is_some_and(|f| {
+        at.x >= f.origin.x && at.x <= f.origin.x + f.size.width
+            && at.y >= f.origin.y && at.y <= f.origin.y + f.size.height
+    })
+}
+
+fn show_panel() {
+    let panel = with_state(|state| {
+        // Anchor to the status item button itself: the panel's top edge
+        // sits just under the menubar, horizontally centered on the
+        // button, exactly like the Swift app. Falls back to the screen
+        // corner only when the button has no window yet.
+        let mtm = MainThreadMarker::new().unwrap();
+        let mut anchored = false;
+        if let Some(button) = state.status_item.button(mtm) {
+            if let Some(win) = button.window() {
+                let wf = win.frame();
+                let panel_size = state.panel.frame().size;
+                let origin = CGPoint::new(
+                    wf.origin.x + wf.size.width / 2.0 - panel_size.width / 2.0,
+                    wf.origin.y - panel_size.height - 4.0,
+                );
+                state.panel.setFrameOrigin(origin);
+                anchored = true;
+            }
+        }
+        if !anchored {
+            if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) {
+                let frame = screen.frame();
+                let origin = CGPoint::new(
+                    frame.size.width - PANEL_WIDTH - 12.0,
+                    frame.size.height - state.panel.frame().size.height - 24.0,
+                );
+                state.panel.setFrameOrigin(origin);
+            }
+        }
+        state.panel.clone()
+    });
+    let (Some(panel), Some(mtm)) = (panel, MainThreadMarker::new()) else { return };
+    // As the Swift app does: an active app gets the keys, and loses key on a
+    // click elsewhere.
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    panel.makeKeyAndOrderFront(None);
+    GATE.with(|g| g.borrow_mut().shown());
+    // The page is already warm from the background ticks, so the first paint is
+    // the last feed. This push refreshes it without blocking the open.
+    let _ = with_state(render_into);
 }
 
 /// Re-render the panel rows from the persisted store. Reads no network and
@@ -323,19 +377,11 @@ pub fn run(store: Store) -> Result<(), String> {
         }
     }
 
-    let style = NSWindowStyleMask::NonactivatingPanel
-        | NSWindowStyleMask::Titled
-        | NSWindowStyleMask::FullSizeContentView;
-    // The mtm-gated alloc is what keeps construction on the main thread.
-    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-        NSPanel::alloc(mtm),
+    let panel = StatusPanel::new(
+        mtm,
         CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(PANEL_WIDTH, PANEL_HEIGHT)),
-        style,
-        NSBackingStoreType::Buffered,
-        false,
+        dismiss,
     );
-    panel.setFloatingPanel(true);
-    panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setTitle(&NSString::from_str(""));
     panel.setTitlebarAppearsTransparent(true);
 
@@ -351,10 +397,26 @@ pub fn run(store: Store) -> Result<(), String> {
             status_item: status_item.clone(),
             web,
             store: store.clone(),
-            visible: false,
             last_feed_json: String::new(),
         });
     });
+
+    // Clicks delivered to other apps. A panel that never became key loses
+    // nothing on such a click, so focus loss alone does not cover it. Mouse
+    // events need no permission; Tower's own windows are never reported.
+    let outside = block2::RcBlock::new(|_event: core::ptr::NonNull<NSEvent>| dismiss(Dismissal::OutsideClick));
+    let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+        NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,
+        &outside,
+    );
+    if monitor.is_none() {
+        note("outside click", Some("a click outside may not close the panel: macOS refused the monitor".into()));
+    }
+    let chord = crate::hotkey::chord(store.dir.demo);
+    match crate::hotkey::register(chord, toggle_from_hotkey) {
+        Ok(()) => eprintln!("tower: hotkey {} registered", chord.name),
+        Err(why) => note("hotkey", Some(why)),
+    }
 
     // First paint before the loop starts.
     let _ = with_state(|state| {
