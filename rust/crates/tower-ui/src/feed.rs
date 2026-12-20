@@ -214,14 +214,18 @@ pub fn hero_sentence(
             Some(s) => format!("{} runs out in ~{}", a.nickname, short_duration(s)),
             None => format!("{} is past the switch line", a.nickname),
         },
-        (_, Some(a)) => match a.captured_at {
-            Some(t) => format!(
-                "{} has no live reading · last one {} ago",
-                a.nickname,
-                short_duration((now - t).max(0.0))
-            ),
-            None => format!("{} has never been read", a.nickname),
-        },
+        (_, Some(a)) => {
+            let why = if a.needs_login() { " (Tower lost its key: log in again)" } else { "" };
+            match a.captured_at {
+                Some(t) => format!(
+                    "{} has no live reading{} · last one {} ago",
+                    a.nickname,
+                    why,
+                    short_duration((now - t).max(0.0))
+                ),
+                None => format!("{} has never been read{}", a.nickname, why),
+            }
+        }
         _ => "no Claude seat to read".to_string(),
     }
 }
@@ -663,6 +667,18 @@ mod tests {
         assert_eq!(feed.verdict, "canttell");
         assert!(feed.sentence.starts_with("yaig "), "{}", feed.sentence);
         assert!(feed.sentence.contains("22m"), "{}", feed.sentence);
+    }
+
+    /// A fresh capture can still be CAN'T TELL when Tower lost the seat's key;
+    /// the sentence gives that reason, or "last one 9m ago" reads like a bug.
+    #[test]
+    fn cant_tell_says_when_the_seat_needs_a_login() {
+        let now = 1_000_000.0;
+        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        a.last_error = Some(format!("{} Keychain item unreadable (-25293)", tower_core::snapshot::NEEDS_LOGIN_TEXT));
+        let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
+        assert_eq!(feed.verdict, "canttell");
+        assert!(feed.sentence.contains("log in again"), "{}", feed.sentence);
     }
 
     /// Cursor was connected once (there is a reading, now old), so "never
