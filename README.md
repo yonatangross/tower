@@ -23,7 +23,7 @@ original Swift app, so the Swift app stays available as the
   (use `tower-rs rotate`), `tower_seats`, `tower_selftest`, `tower_sessions`.
 - **Lanes and sessions:** Devin and Antigravity quota is read; there are no readers
   for Muse, the Cursor CLI and Pi, and no live Claude Code sessions list.
-- **App behavior:** no threshold notifications, hotkey or self-updater, no
+- **App behavior:** no threshold notifications or self-updater, no
   OpenRouter balance history, and a seat you sign into for the first time is not
   remembered (the ones the Swift app remembers are copied once, on Re-trust, and
   renewed only after `tower-rs switch-final`).
@@ -31,6 +31,10 @@ original Swift app, so the Swift app stays available as the
 The full list, checked against `main`, is in [rust/README.md](rust/README.md).
 The invariants (unknown is never zero, a reading is live for 15 minutes, 95
 percent used is capped) are ported from Swift and pinned by tests.
+
+**Shortcuts.** `cmd+.` opens and closes the panel from any app, `Esc` closes it, and
+so does a click outside it. No permission prompt. `cmd+.` is also the macOS
+"cancel" key, and Tower takes it over while it runs.
 
 ## Quick start
 

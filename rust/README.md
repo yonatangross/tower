@@ -81,13 +81,14 @@ Checked on 2026-12-17. Re-check before quoting it.
 | Start at login: `tower-rs login-item on`, `off`, `status` | working |
 | One menu bar app at a time, Rust or Swift: it holds both apps' instance locks, does not start without them, and does not start while a Swift Tower runs (by bundle id; a demo store may) | working, tested on the built binary |
 | Menu bar app, panel (approved design v3), Cursor connect, manual credit entry | working |
+| Panel hotkey `cmd+.` (also the macOS "cancel" key, taken over while Tower runs), Esc and click outside close it; a demo store uses `ctrl+option+cmd+.` | working: rules and the panel class are tested; the key press and a real outside click were not automated |
 | `Tower-rs.app` packaging, ad hoc signed, release artifact workflow | working |
 | MCP tools: status, accounts, account, room, advice, resets, freshness, alerts, refresh, retrust, renew, forget_seats, alert_ack (13) | working |
 | MCP tools: config_get, config_set, coverage, lanes, openrouter_history, panelshot, rotate, seats, selftest, sessions (10) | **not yet** (`rotate` is the CLI verb `tower-rs rotate`) |
 | MCP resources `accounts/{id}`, `config`, `surface`; MCP prompts | **not yet** (the server advertises `prompts` but answers "method not found") |
 | Agent lanes: Devin (its CLI's status cache) and Antigravity (`agy -p /quota`) rows | working |
 | Agent lanes: Muse, Cursor CLI, Pi; live Claude Code sessions | **not yet** (the provider enum exists, no readers) |
-| Threshold notifications, panel hotkey, self-updater, OpenRouter history | **not yet** |
+| Threshold notifications, self-updater, OpenRouter history | **not yet** |
 | `tower-rs selftest` | stub; the checks run under `cargo test` |
 
 The parity gate is this table: the Swift app is retired when no row reads "not yet",
