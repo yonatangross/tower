@@ -109,13 +109,7 @@ fn handle_verb(verb: &str) {
                         _ => ("", ""),
                     };
                     if !bal.is_empty() && usd >= 0.0 {
-                        let now = tower_core::snapshot::apple_now() as i64;
-                        let today = time::OffsetDateTime::from_unix_timestamp(now)
-                            .map(|dt| {
-                                let d = dt.date();
-                                format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
-                            })
-                            .unwrap_or_default();
+                        let today = entry_day(tower_core::snapshot::apple_now());
                         tower_keychain::prefs::write_double(bal, usd);
                         tower_keychain::prefs::write_string(asof, &today);
                     }
@@ -123,6 +117,35 @@ fn handle_verb(verb: &str) {
             }
         }
         _ => {}
+    }
+}
+
+/// The as-of day written beside a credit entry, from Tower's clock (seconds
+/// since 2001, Apple's reference date).
+pub(crate) fn entry_day(now: tower_core::AppleTime) -> String {
+    let unix = tower_core::snapshot::apple_to_unix(now);
+    time::OffsetDateTime::from_unix_timestamp(unix as i64)
+        .map(|dt| {
+            let d = dt.date();
+            format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+        })
+        .unwrap_or_default()
+}
+
+/// Days between the Unix and Apple epochs (978,307,200 s).
+const EPOCH_GAP_DAYS: i64 = 11_323;
+
+/// Entries the panel saved before the fix above sit exactly 11,323 days early
+/// (1995 for a 2026 entry). Tower did not exist before 2001, so a day before
+/// that can only be this bug, and moving it forward by the epoch gap gives back
+/// the day the entry was really made. Any other string passes through.
+pub(crate) fn repair_entry_day(iso: &str) -> String {
+    let fmt = time::macros::format_description!("[year]-[month]-[day]");
+    match time::Date::parse(iso, fmt) {
+        Ok(d) if d.year() < 2001 => (d + time::Duration::days(EPOCH_GAP_DAYS))
+            .format(fmt)
+            .unwrap_or_else(|_| iso.to_string()),
+        _ => iso.to_string(),
     }
 }
 
@@ -253,6 +276,7 @@ fn read_credits(now: f64) -> Vec<FeedCredit> {
         let asof = tower_keychain::prefs::read_string(asof_key);
         match (usd, asof) {
             (Some(u), Some(d)) => {
+                let d = repair_entry_day(&d);
                 let age_words = credit_age_words(&d, now);
                 out.push(FeedCredit {
                     name: name.to_string(),
@@ -339,6 +363,27 @@ mod tests {
         assert_eq!(active.room_pct, None, "stale reading is unknown, not zero");
         assert!(!feed.lanes.is_empty(), "the week still lists the seats");
         assert!(feed.credits.is_empty());
+    }
+
+    /// The panel's credit editor wrote the day from Apple time read as Unix
+    /// time, 31 years early: an entry made on 2026-12-11 was saved as
+    /// 1995-12-11 and the row called itself 1619 weeks stale.
+    #[test]
+    fn a_credit_entered_today_is_dated_today() {
+        // 2026-12-21T00:30:00Z
+        let now = tower_core::snapshot::unix_to_apple(1_797_813_000.0);
+        assert_eq!(entry_day(now), "2026-12-21");
+        assert_eq!(credit_age_words(&entry_day(now), now), "today");
+    }
+
+    /// The entry already on disk from the bug reads as the day it was made.
+    #[test]
+    fn a_day_saved_by_the_epoch_bug_reads_as_the_real_day() {
+        assert_eq!(repair_entry_day("1995-12-11"), "2026-12-11");
+        assert_eq!(repair_entry_day("2026-12-11"), "2026-12-11");
+        assert_eq!(repair_entry_day("not a day"), "not a day");
+        let now = tower_core::snapshot::unix_to_apple(1_797_813_000.0);
+        assert_eq!(credit_age_words(&repair_entry_day("1995-12-11"), now), "10d old");
     }
 
     #[test]
