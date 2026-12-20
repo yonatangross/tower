@@ -6,7 +6,7 @@
 use serde::Serialize;
 use tower_core::advice::Advice;
 use tower_core::pace::{self, Burn, PaceSample};
-use tower_core::snapshot::{AccountSnapshot, AppleTime, CAPPED_PCT};
+use tower_core::snapshot::{AccountSnapshot, AppleTime, Trust, CAPPED_PCT};
 use tower_core::Provider;
 
 use crate::dash::{burn_multiple, short_duration};
@@ -88,6 +88,46 @@ pub struct FeedProvider {
     pub spark: Option<Vec<f64>>,
 }
 
+/// One day label on the week chart: its weekday and where it sits on the
+/// same now-to-a-week-out scale as the lane dots.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct FeedDay {
+    pub label: String,
+    pub frac: f64,
+}
+
+/// The day labels the chart draws: today at the left edge, then each local
+/// midnight inside the coming week, placed on the dots' own scale
+/// ((t - now) / week). Evenly spaced labels put "Tue" a full day after now
+/// whatever the hour, so late on Monday a Tuesday refill drew under "Mon".
+pub fn day_marks(now: AppleTime, offset: time::UtcOffset) -> Vec<FeedDay> {
+    let unix = tower_core::snapshot::apple_to_unix(now);
+    let Ok(start) = time::OffsetDateTime::from_unix_timestamp(unix as i64) else { return Vec::new() };
+    let start = start.to_offset(offset);
+    let name = |d: time::Date| ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.weekday().number_days_from_sunday() as usize].to_string();
+    let mut out = vec![FeedDay { label: name(start.date()), frac: 0.0 }];
+    for i in 1..=7 {
+        let day = start.date() + time::Duration::days(i);
+        let midnight = day.midnight().assume_offset(offset).unix_timestamp() as f64;
+        let frac = (midnight - unix) / WEEK_SECONDS;
+        if frac > 0.0 && frac < 1.0 {
+            out.push(FeedDay { label: name(day), frac });
+        }
+    }
+    out
+}
+
+fn calendar_day(t: AppleTime) -> String {
+    let unix = tower_core::snapshot::apple_to_unix(t);
+    match time::OffsetDateTime::from_unix_timestamp(unix as i64) {
+        Ok(dt) => {
+            let d = dt.to_offset(time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)).date();
+            format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+        }
+        Err(_) => "?".to_string(),
+    }
+}
+
 #[derive(Serialize, Debug, Clone)]
 pub struct Feed {
     pub verdict: String,
@@ -101,6 +141,7 @@ pub struct Feed {
     pub credits: Vec<FeedCredit>,
     pub providers: Vec<FeedProvider>,
     pub freshness: String,
+    pub days: Vec<FeedDay>,
 }
 
 fn room_of(a: &AccountSnapshot, now: AppleTime) -> Option<f64> {
@@ -173,7 +214,15 @@ pub fn hero_sentence(
             Some(s) => format!("{} runs out in ~{}", a.nickname, short_duration(s)),
             None => format!("{} is past the switch line", a.nickname),
         },
-        _ => "no live reading - the panel cannot tell".to_string(),
+        (_, Some(a)) => match a.captured_at {
+            Some(t) => format!(
+                "{} has no live reading · last one {} ago",
+                a.nickname,
+                short_duration((now - t).max(0.0))
+            ),
+            None => format!("{} has never been read", a.nickname),
+        },
+        _ => "no Claude seat to read".to_string(),
     }
 }
 
@@ -212,18 +261,25 @@ pub fn build_feed(
     let active_card = active.map(|a| {
         let week_progress = window_progress(a.weekly_resets_at, WEEK_SECONDS, now).unwrap_or(0.0);
         let five_progress = window_progress(a.five_hour_resets_at, 5.0 * 3600.0, now).unwrap_or(0.0);
+        // A bar is drawn only from a live reading, the same rule the big
+        // number follows: with "?" on the card there is nothing to draw.
+        let live = |trust: Trust| !a.needs_login() && trust == Trust::Live;
+        let five_frac = live(a.trust_five_hour(now)).then(|| a.effective_five_hour(now).0).flatten().map(|u| u / 100.0);
+        let week_frac = live(a.trust_weekly(now)).then(|| a.effective_weekly(now).0).flatten().map(|u| u / 100.0);
         let multiple = burn_multiple(burn.as_ref());
-        let five_note = match multiple {
-            Some(m) if m >= 1.15 => format!("burning {:.1}x even", m),
-            Some(_) => "even pace, calm".to_string(),
-            None => "pace unknown".to_string(),
+        let five_note = match (five_frac, multiple) {
+            (None, _) => "no live reading".to_string(),
+            (_, Some(m)) if m >= 1.15 => format!("burning {:.1}x even", m),
+            (_, Some(_)) => "even pace, calm".to_string(),
+            (_, None) => "pace unknown".to_string(),
         };
-        let week_note = match runout {
-            Some(s) if s < WEEK_SECONDS => format!("runs out in ~{}", short_duration(s)),
-            _ => {
-                let left = a.weekly_resets_at.map(|t| t - now).unwrap_or(0.0);
-                if left > 0.0 { format!("{} of headroom", day_words(left * 0.5)) } else { "week unknown".to_string() }
-            }
+        // The old fallback printed half the time to the reset as "headroom",
+        // a figure no reading backs. Without a pace the note says so.
+        let week_note = match (week_frac, runout) {
+            (None, _) => "no live reading".to_string(),
+            (_, Some(s)) if s < WEEK_SECONDS => format!("runs out in ~{}", short_duration(s)),
+            (_, Some(_)) => "lasts to the reset".to_string(),
+            (_, None) => "pace unknown".to_string(),
         };
         let reset_line = match (room_of(a, now), a.weekly_resets_at) {
             (_, Some(t)) => format!(
@@ -240,10 +296,10 @@ pub fn build_feed(
             model: a.model.clone(),
             room_pct: room_of(a, now),
             reset_line,
-            five_frac: a.effective_five_hour(now).0.map(|u| u / 100.0),
+            five_frac,
             five_even: five_progress,
             five_note,
-            week_frac: a.effective_weekly(now).0.map(|u| u / 100.0),
+            week_frac,
             week_even: week_progress,
             week_note,
         }
@@ -258,6 +314,9 @@ pub fn build_feed(
             let room = room_of(a, now);
             let capped = a.trusted_used_pct(now).map(|u| u >= CAPPED_PCT).unwrap_or(false);
             let label = match (a.weekly_resets_at, room) {
+                // Past its reset the week has refilled; the next one is not
+                // known until the seat is read again.
+                (Some(t), _) if t <= now => format!("refilled {} · not read since", weekday_clock(t)),
                 (Some(t), Some(r)) => format!("refill {} · {:.0}% left", weekday_clock(t), r),
                 (Some(t), None) => format!("refill {}", weekday_clock(t)),
                 _ => "reset unknown".to_string(),
@@ -272,15 +331,33 @@ pub fn build_feed(
             }
         })
         .collect();
-    lanes.sort_by(|x, y| x.reset_frac.partial_cmp(&y.reset_frac).unwrap_or(std::cmp::Ordering::Equal));
+    // By refill time; a seat with no place on the chart goes after the rest
+    // (Option orders None first, which put a refilled seat at the top).
+    lanes.sort_by(|x, y| match (x.reset_frac, y.reset_frac) {
+        (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
 
     // The attention strip: what needs the operator, actionable first.
     let mut attention: Vec<FeedAttention> = Vec::new();
     if !cursor_connected {
+        // A Cursor row with a capture was connected once; only an absent row
+        // (or one never read) is "never connected".
+        let last_read = accounts
+            .iter()
+            .filter(|a| a.kind() == Provider::Cursor)
+            .filter_map(|a| a.captured_at)
+            .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |x| x.max(t))));
+        let text = match last_read {
+            Some(t) => format!("<b>cursor</b> not read since {}", calendar_day(t)),
+            None => "<b>cursor</b> never connected".to_string(),
+        };
         attention.push(FeedAttention {
             kind: "act".to_string(),
-            text: "<b>cursor</b> never connected".to_string(),
-            dim: "no live read until you do".to_string(),
+            text,
+            dim: "connect to read it live".to_string(),
             action: Some(connect_cursor()),
         });
     } else if let Some(why) = accounts.iter().find_map(cursor_problem) {
@@ -326,6 +403,7 @@ pub fn build_feed(
         credits,
         providers,
         freshness,
+        days: day_marks(now, time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)),
     }
 }
 
@@ -554,6 +632,86 @@ mod tests {
         assert_eq!(cur.action.as_ref().unwrap().verb, "connect-cursor");
         let feed2 = build_feed(&accounts, "a@x", &[], None, true, vec![], now);
         assert!(feed2.attention.iter().all(|t| !t.text.contains("cursor")));
+    }
+
+    /// A stale in-use seat has no number, so it draws no bar and no pace note
+    /// either: "?" beside a filled week bar and "3 days of headroom" was the
+    /// card contradicting itself.
+    #[test]
+    fn a_stale_active_seat_draws_no_bar_and_no_headroom() {
+        let now = 1_000_000.0;
+        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        a.captured_at = Some(now - 3600.0);
+        a.read_at = Some(now - 3600.0);
+        let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
+        let card = feed.active.expect("card");
+        assert_eq!(card.room_pct, None);
+        assert_eq!(card.week_frac, None, "no reading, no week bar");
+        assert_eq!(card.five_frac, None, "no reading, no 5h bar");
+        assert!(!card.week_note.contains("headroom"), "{}", card.week_note);
+        assert_eq!(card.week_note, "no live reading");
+    }
+
+    /// CAN'T TELL is about the seat in use, not the panel: the sentence names
+    /// that seat, while codex and devin go on showing their own live numbers.
+    #[test]
+    fn cant_tell_names_the_seat_without_a_reading() {
+        let now = 1_000_000.0;
+        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        a.captured_at = Some(now - 1320.0);
+        let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
+        assert_eq!(feed.verdict, "canttell");
+        assert!(feed.sentence.starts_with("yaig "), "{}", feed.sentence);
+        assert!(feed.sentence.contains("22m"), "{}", feed.sentence);
+    }
+
+    /// Cursor was connected once (there is a reading, now old), so "never
+    /// connected" was false. The row says how old the last reading is.
+    #[test]
+    fn a_cursor_read_before_is_not_never_connected() {
+        let now = 1_000_000.0;
+        let claude = seat("a@x", "yaig", Some(30.0), 86400.0, now);
+        let mut cur = seat("c@x", "y2g", Some(0.0), -86400.0, now);
+        cur.provider = Some(Provider::Cursor);
+        cur.captured_at = Some(now - 60.0 * 86400.0);
+        let feed = build_feed(&[claude.clone(), cur], "a@x", &[], None, false, vec![], now);
+        let row = feed.attention.iter().find(|t| t.text.contains("cursor")).expect("cursor row");
+        assert!(!row.text.contains("never connected"), "{}", row.text);
+        assert!(row.text.contains("not read since"), "{}", row.text);
+        assert_eq!(row.action.as_ref().unwrap().verb, "connect-cursor");
+        // With no Cursor row at all it really was never connected.
+        let feed = build_feed(&[claude], "a@x", &[], None, false, vec![], now);
+        assert!(feed.attention.iter().any(|t| t.text.contains("never connected")));
+    }
+
+    /// A seat whose reset already passed has refilled: it says so, and it
+    /// sorts after the seats still waiting, never first with a past time.
+    #[test]
+    fn a_seat_past_its_reset_reads_refilled_and_sorts_last() {
+        let now = 1_000_000.0;
+        let accounts = vec![
+            seat("a@x", "y1g", Some(0.0), -7200.0, now),
+            seat("b@x", "yai1g", Some(40.0), 86400.0, now),
+            seat("c@x", "yg", Some(40.0), 3.0 * 86400.0, now),
+        ];
+        let feed = build_feed(&accounts, "b@x", &[], None, true, vec![], now);
+        let order: Vec<&str> = feed.lanes.iter().map(|l| l.nick.as_str()).collect();
+        assert_eq!(order, ["yai1g", "yg", "y1g"]);
+        assert!(feed.lanes[2].label.starts_with("refilled "), "{}", feed.lanes[2].label);
+    }
+
+    /// The day labels sit on local midnights, the same scale the dots use. At
+    /// Monday 23:00 Tuesday starts one hour in, not a whole day in.
+    #[test]
+    fn day_labels_sit_on_midnights() {
+        // 2026-12-21 23:00 UTC is a Monday.
+        let now = tower_core::snapshot::unix_to_apple(1_797_894_000.0);
+        let days = day_marks(now, time::UtcOffset::UTC);
+        assert_eq!(days[0].label, "Mon");
+        assert_eq!(days[0].frac, 0.0);
+        assert_eq!(days[1].label, "Tue");
+        assert!((days[1].frac - 3600.0 / WEEK_SECONDS).abs() < 1e-9, "{}", days[1].frac);
+        assert!(days.iter().all(|d| d.frac < 1.0));
     }
 
     #[test]
