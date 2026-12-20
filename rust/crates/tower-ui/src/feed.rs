@@ -110,7 +110,8 @@ pub fn day_marks(now: AppleTime, offset: time::UtcOffset) -> Vec<FeedDay> {
         let day = start.date() + time::Duration::days(i);
         let midnight = day.midnight().assume_offset(offset).unix_timestamp() as f64;
         let frac = (midnight - unix) / WEEK_SECONDS;
-        if frac > 0.0 && frac < 1.0 {
+        // A label past 95% has no room left of the edge to print in.
+        if frac > 0.0 && frac < 0.95 {
             out.push(FeedDay { label: name(day), frac });
         }
     }
@@ -727,7 +728,7 @@ mod tests {
         assert_eq!(days[0].frac, 0.0);
         assert_eq!(days[1].label, "Tue");
         assert!((days[1].frac - 3600.0 / WEEK_SECONDS).abs() < 1e-9, "{}", days[1].frac);
-        assert!(days.iter().all(|d| d.frac < 1.0));
+        assert!(days.iter().all(|d| d.frac < 0.95), "{days:?}");
     }
 
     #[test]
