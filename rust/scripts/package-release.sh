@@ -26,7 +26,7 @@ if [ "${TOWER_RS_SKIP_BUILD:-0}" != "1" ]; then
 fi
 
 echo "==> assemble the bundle"
-/bin/bash "$ROOT/rust/scripts/build-app-rs.sh" "$OUT"
+TOWER_RS_ADHOC=1 /bin/bash "$ROOT/rust/scripts/build-app-rs.sh" "$OUT"
 
 echo "==> verify the ad hoc signature"
 codesign --verify --deep --strict "$APP"

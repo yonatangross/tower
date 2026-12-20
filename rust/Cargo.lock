@@ -699,6 +699,9 @@ dependencies = [
 name = "tower-cli"
 version = "0.1.0"
 dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "plist",
  "serde",
  "serde_json",
  "tower-core",
@@ -722,6 +725,7 @@ dependencies = [
 name = "tower-keychain"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "sha2",
@@ -756,6 +760,7 @@ dependencies = [
 name = "tower-refresh"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "plist",
  "serde_json",
  "tower-core",

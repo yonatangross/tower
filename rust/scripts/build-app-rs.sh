@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Assembles the Rust Tower as a real .app bundle. Modeled on scripts/build-app.sh:
-# no Xcode, a hand-written Info.plist, the same adhoc signing reality. The bundle
-# id carries .rs so the Swift app and the Rust app coexist during dogfooding;
-# login items and privacy grants key off the bundle id, so the swap later is a
-# deliberate re-registration, never a collision.
+# no Xcode, a hand-written Info.plist, the same signing rule. The bundle id carries
+# .rs so the Swift app and the Rust app coexist during dogfooding; login items and
+# privacy grants key off the bundle id, so the swap later is a deliberate
+# re-registration, never a collision.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -57,14 +57,23 @@ if ! plutil -lint "$APP/Contents/Info.plist" >/dev/null 2>&1; then
   exit 1
 fi
 
-# Adhoc, exactly like the Swift app: TeamIdentifier unset. Keychain trust for
-# seats keys off the cdhash either way, so the re-trust dance is once per new
-# binary, the same reality the Swift app already lives.
-codesign --force --sign - "$APP/Contents/MacOS/$BIN_NAME" 2>/dev/null
-codesign --force --sign - "$APP" 2>/dev/null
-sig="$(codesign -dv "$APP" 2>&1 | grep '^Signature' | head -1 || true)"
+# Signing follows the Swift app exactly: a stable self-signed "Tower Dev"
+# identity when this machine has one, ad-hoc only as fallback. Without the
+# stable identity every Rust rebuild changes the cdhash and orphaned the
+# Tower-owned Keychain seats, making each dogfood rebuild look like a fresh
+# login failure.
+# shellcheck source=scripts/sign-app.sh
+. "$ROOT/scripts/sign-app.sh"
+if [ "${TOWER_RS_ADHOC:-0}" = "1" ]; then
+  # A release artifact must not carry one machine's own identity.
+  codesign --force --sign - "$APP"
+  TOWER_SIGNED="ad-hoc"
+else
+  tower_sign_app "$APP" yes
+fi
+signed="$TOWER_SIGNED"
 
 echo ""
-echo "Built: $APP (${sig:-unsigned})"
+echo "Built: $APP (signature: ${signed:-none})"
 echo "Run GUI: open \"$APP\""
 echo "Run CLI: \"$APP/Contents/MacOS/$BIN_NAME\" status"

@@ -6,6 +6,7 @@
 //! keychain write path (#75); this covers the machine's active login, which is
 //! the seat every session actually rides.
 
+pub mod idle;
 pub mod roster;
 
 use tower_core::snapshot::apple_now;
@@ -80,6 +81,14 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         );
     }
 
+    // One process at a time from here to the last keychain write: a refresh
+    // token works once, so two processes renewing the same seat would leave one
+    // of them holding a dead token and sign the seat out.
+    with_seat_lock(store, || roster_cycle(store))
+        .unwrap_or_else(|e| RefreshReport::err(vec![format!("refresh: no seat read without it: {e}")], e))
+}
+
+fn roster_cycle(store: &Store) -> RefreshReport {
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
     let mut credentials: Vec<roster::RosterCredential> = Vec::new();
@@ -100,9 +109,9 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
     // credential this cycle; the unreadable overlay is future work.
     let mut seat_items: Vec<(String, String, Vec<u8>)> = Vec::new();
     let mut unreadable_seats: Vec<(String, String, i32)> = Vec::new();
-    if let Ok(readout) = tower_keychain::seats::read_seats(false) {
+    if let Ok(readout) = tower_keychain::seats::read_seats_now() {
         for record in readout.records {
-            if let Some(cred) = roster::decode_seat_payload(&record.data) {
+            if let Some(cred) = roster::seat_in(&record) {
                 credentials.push(cred);
                 seat_items.push((record.service.clone(), record.account.clone(), record.data.clone()));
             }
@@ -160,26 +169,93 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         }
     };
 
-    let observation = roster::collect(&credentials, now_unix, &fetch, &renew);
+    let write = |svc: &str, acct: &str, bytes: &[u8]| {
+        tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, bytes)
+    };
+    let save = |pair: &roster::RenewedPair| save_renewed(&seat_items, pair, &write);
+    let observation = collect_cycle(store, &credentials, now_unix, &fetch, &renew, &save);
+    finish_cycle(store, &observation, &seat_items, &unreadable_seats, now_apple, &write)
+}
 
-    // Persist before folding: a renewed pair lives in its keychain item, a
-    // refused refresh token is dropped. A seat whose item no longer decodes
-    // is left alone rather than rewritten wrong.
-    for pair in &observation.renewed {
-        if let Some((svc, acct, data)) = seat_items.iter().find(|(s, _, _)| *s == pair.service) {
-            if let Some(bytes) = roster::encode_renewed_payload(data, pair) {
-                let _ = tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, &bytes);
-            }
-        }
+/// Put a renewed pair into the seat's own item: None when it is there, else why
+/// not. An item that no longer decodes is left alone, not rewritten wrong.
+fn save_renewed(
+    seat_items: &[(String, String, Vec<u8>)],
+    pair: &roster::RenewedPair,
+    write: SeatWrite<'_>,
+) -> Option<String> {
+    let Some((svc, acct, data)) = seat_items.iter().find(|(s, _, _)| *s == pair.service) else {
+        return Some("the seat has no item".to_string());
+    };
+    match roster::encode_renewed_payload(data, pair) {
+        Some(bytes) => write(svc, acct, &bytes),
+        None => Some("the seat item did not re-encode".to_string()),
     }
+}
+
+/// The roster walk under this store's renewal hold.
+fn collect_cycle(
+    store: &Store,
+    credentials: &[roster::RosterCredential],
+    now_unix: f64,
+    fetch: &dyn Fn(&roster::RosterCredential) -> roster::FetchResult,
+    renew: &dyn Fn(&roster::RosterCredential) -> roster::RenewReply,
+    save: &dyn Fn(&roster::RenewedPair) -> Option<String>,
+) -> roster::Observation {
+    // A hold that cannot be read holds every seat: guessing it empty could
+    // spend a token the Swift app still relies on.
+    let held = renewals_held(store).unwrap_or_else(|e| {
+        eprintln!("tower: renewing nothing this cycle: {e}");
+        credentials.iter().filter_map(|c| c.email_hint.clone()).collect()
+    });
+    roster::collect_holding(credentials, now_unix, fetch, renew, save, &held)
+}
+
+/// The seats this app may not renew now. A Re-trust that did not end can have left
+/// any seat half done, so until one ends every seat counts as held.
+fn renewals_held(store: &Store) -> Result<Vec<String>, String> {
+    if store.retrust_unfinished()? {
+        return Err("the last Re-trust did not end; run tower-rs retrust until it does".into());
+    }
+    store.held_renewals()
+}
+
+type SeatWrite<'a> = &'a dyn Fn(&str, &str, &[u8]) -> Option<String>;
+
+/// Everything after the network: dropped tokens, the fold, the active seat
+/// record and the save. Kept apart so a test can drive it with a fake keychain.
+fn finish_cycle(
+    store: &Store,
+    observation: &roster::Observation,
+    seat_items: &[(String, String, Vec<u8>)],
+    unreadable_seats: &[(String, String, i32)],
+    now_apple: tower_core::AppleTime,
+    write: SeatWrite<'_>,
+) -> RefreshReport {
+
+    // The server already spent the old refresh token, so a renewed pair that
+    // did not save is a lost seat: the row says so instead of the next cycle
+    // failing on a dead token with no reason given.
+    let lost: Vec<(String, String)> = observation
+        .unsaved
+        .iter()
+        .map(|(service, why)| {
+            let account = seat_items.iter().find(|(s, _, _)| s == service).map(|(_, a, _)| a);
+            (account.unwrap_or(service).clone(), why.clone())
+        })
+        .collect();
+    // A refused refresh token is dropped, so the loop stops presenting it.
     for cred in &observation.rejected {
         if let Some((svc, acct, data)) = seat_items.iter().find(|(s, _, _)| *s == cred.service) {
             if let Some(bytes) = roster::encode_dropped_refresh(data) {
-                let _ = tower_keychain::seats::write_seat(svc, acct, tower_keychain::seats::OWNERSHIP_MARKER, &bytes);
+                // Best effort: a dead token left in place is refused again next cycle.
+                let _unbroken = unbroken();
+                let _ = write(svc, acct, &bytes);
             }
         }
     }
 
+    let _lock = store.lock();
     let mut accounts = match store.load() {
         Ok(o) => o.accounts,
         Err(e) => {
@@ -189,12 +265,12 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
             )
         }
     };
-    roster::apply(&observation, &mut accounts, now_apple);
+    roster::apply(observation, &mut accounts, now_apple);
     // An item Tower can list but not read is not a bare needs login: the row
     // names the keychain item and the status so the operator knows the seat
-    // exists and a fresh sign-in re-creates it. A success for the same email
+    // exists. A success for the same email
     // this cycle wins.
-    for (service, account, status) in &unreadable_seats {
+    for (service, account, status) in unreadable_seats {
         if observation.successes.iter().any(|sc| sc.email.eq_ignore_ascii_case(account)) {
             continue;
         }
@@ -203,11 +279,22 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
             .cloned()
             .unwrap_or_else(|| crate::blank_snapshot_pub(account));
         snap.last_error = Some(format!(
-            "needs login: Keychain item {service} unreadable ({status}); sign in to this seat again to re-create it"
+            "needs login: Keychain item {service} unreadable ({status}); the Claude Code login reads it again once you sign in there"
+        ));
+        accounts.insert(account.clone(), snap);
+    }
+    for (account, e) in &lost {
+        let mut snap = accounts
+            .get(account)
+            .cloned()
+            .unwrap_or_else(|| crate::blank_snapshot_pub(account));
+        snap.last_error = Some(format!(
+            "needs login: renewed, but the new token did not save ({e}); sign in to this seat again"
         ));
         accounts.insert(account.clone(), snap);
     }
     let captured = observation.verified_active_email.clone();
+    record_active_seat(store, observation, now_apple);
     match store.save(&accounts) {
         Ok(()) => {
             let mut lines = Vec::new();
@@ -231,6 +318,344 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
             vec![format!("refresh: the store would not save: {e}")],
             format!("the store would not save: {e}"),
         ),
+    }
+}
+
+/// Write who is logged in, only from this cycle's own profile fetch of the CLI
+/// credential. A failed fetch leaves the last record standing: it ages, and
+/// nothing here guesses a new one.
+fn record_active_seat(store: &Store, observation: &roster::Observation, now: tower_core::AppleTime) {
+    let Some(active) = observation.successes.iter().find(|s| s.credential.is_cli) else {
+        return;
+    };
+    let seat = tower_store::VerifiedActiveSeat::from_profile(
+        &active.email,
+        tower_keychain::sha256_hex(&active.credential.access_token),
+        now,
+    );
+    if let Err(e) = store.save_active_seat(&seat) {
+        eprintln!("tower: the active seat record did not write: {e}");
+    }
+}
+
+/// The operator's re-trust: the one keychain read that may show the dialog.
+/// Seats it copies from the Swift app are held from renewal until
+/// `tower-rs switch-final`, so the Swift app keeps a working token meanwhile.
+pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, String> {
+    retrust_with(store, || tower_keychain::seats::read_seats(true), tower_keychain::seats::copy_seat)
+}
+
+/// Under the seat lock from the read to the last copy, so no poll sees a seat
+/// half done. The hold is saved before any seat is copied: a copy never exists
+/// without it, even after a crash between the two. A hold for a seat whose copy
+/// then failed holds nothing that exists.
+fn retrust_with(
+    store: &Store,
+    read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+    copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
+) -> Result<tower_keychain::seats::SeatReadout, String> {
+    with_seat_lock(store, || {
+        store
+            .set_retrust_unfinished(true)
+            .map_err(|e| format!("a note that Re-trust began did not save ({e}), so no seat was copied"))?;
+        let readout = retrust_locked(store, read, copy)?;
+        store.set_retrust_unfinished(false).map(|()| readout)
+    })?
+}
+
+/// `switch-final`: from now on this app renews the seats it copied. Only after a
+/// Re-trust that copied every one: a copy that is missing or older would be all
+/// that is left once the Swift app is gone.
+pub fn finish_switch(store: &Store) -> Result<usize, String> {
+    finish_with(store, tower_keychain::seats::read_seats_now)
+}
+
+fn finish_with(
+    store: &Store,
+    read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+) -> Result<usize, String> {
+    with_seat_lock(store, || {
+        if store.retrust_unfinished()? {
+            return Err("the last Re-trust did not copy every seat. Run tower-rs retrust until it says it did".into());
+        }
+        // Not only what Re-trust said at the time: the copies, as they are now.
+        let held = store.held_renewals()?;
+        if !held.is_empty() {
+            let own = read()?.records;
+            let here = |h: &&String| {
+                own.iter().any(|r| r.account.eq_ignore_ascii_case(h) && roster::seat_in(r).is_some())
+            };
+            let missing = held.len() - held.iter().filter(here).count();
+            if missing > 0 {
+                return Err(format!(
+                    "{missing} of {} copied seats are not here any more, or do not read. Run tower-rs retrust again",
+                    held.len()
+                ));
+            }
+        }
+        store.release_renewals()
+    })?
+}
+
+fn retrust_locked(
+    store: &Store,
+    read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+    copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
+) -> Result<tower_keychain::seats::SeatReadout, String> {
+    let mut readout = read()?;
+    let held = store.held_renewals().map_err(|e| format!("the renewal hold did not read ({e}), so no seat was copied"))?;
+    let found = std::mem::take(&mut readout.pending);
+    if let Some(why) = cannot_copy(&readout, &found, &held) {
+        // The note that Re-trust began stays, and it holds every seat until one ends.
+        return Err(format!(
+            "{why}. No seat was copied, and this app renews no seat until a Re-trust ends. Keep using the Swift app"
+        ));
+    }
+    let pending = seats_to_copy(found, &readout.records, &held);
+    let accounts: Vec<String> = pending.iter().map(|p| p.account.clone()).collect();
+    let _unbroken = unbroken();
+    store
+        .hold_renewals(&accounts)
+        .map_err(|e| format!("the renewal hold did not save ({e}), so no seat was copied"))?;
+    let wanted = pending.len();
+    let mut failed = Vec::new();
+    for seat in pending {
+        match copy(&seat) {
+            None => {
+                readout.adopted.push(seat.account.clone());
+                readout.records.retain(|r| !r.account.eq_ignore_ascii_case(&seat.account));
+                readout.records.push(seat);
+            }
+            // The seat stays as it was: the Swift app's alone, or an older
+            // copy here that the hold keeps from renewing.
+            Some(e) => failed.push(e),
+        }
+    }
+    if !failed.is_empty() {
+        failed.sort();
+        failed.dedup();
+        return Err(format!("{} of {wanted} seats were not copied ({})", wanted - readout.adopted.len(), failed.join("; ")));
+    }
+    Ok(readout)
+}
+
+/// Why Re-trust must not copy anything, looked at before it copies the first seat.
+/// Whatever cannot be told for sure is a reason: no case is worked around here.
+fn cannot_copy(
+    here: &tower_keychain::seats::SeatReadout,
+    found: &[tower_keychain::seats::SeatRecord],
+    held: &[String],
+) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if !here.bundle_errors.is_empty() {
+        return Some(format!("the Swift app's saved seats did not all read ({}), so no seat was copied", here.bundle_errors.join("; ")));
+    }
+    if found.iter().any(|p| roster::seat_in(p).is_none()) {
+        return Some("one of the Swift app's saved seats is not the account it names, so no seat was copied".into());
+    }
+    let wrong = |r: &tower_keychain::seats::SeatRecord| {
+        roster::seat_in(r).is_none() || found.iter().any(|p| same(&p.account, &r.account) && p.account != r.account)
+    };
+    if here.records.iter().any(wrong) {
+        return Some("a seat item here is not exactly the account it names".into());
+    }
+    let is_held = |account: &str| held.iter().any(|h| same(h, account));
+    if here.unreadable.iter().any(|u| is_held(&u.account) || found.iter().any(|p| same(&p.account, &u.account))) {
+        return Some("a seat item here does not read, so the Swift app's version cannot replace it. If macOS asked, choose Allow next time".into());
+    }
+    // Two versions of any seat: nothing says which is live, and its expiry does not,
+    // because the provider picks its length. No seat is an exception.
+    let disagree = |p: &tower_keychain::seats::SeatRecord| found.iter().any(|o| same(&o.account, &p.account) && o.data != p.data);
+    found.iter().any(disagree).then(|| "the Swift app has two saved versions of a seat that disagree".into())
+}
+
+/// Which of the Swift app's seats to copy, after `cannot_copy` found nothing. One this
+/// app has no item for. One it has is replaced only while its renewal hold is on: a
+/// held copy was never renewed here, so the Swift app's version is the live one.
+fn seats_to_copy(
+    found: Vec<tower_keychain::seats::SeatRecord>,
+    own: &[tower_keychain::seats::SeatRecord],
+    held: &[String],
+) -> Vec<tower_keychain::seats::SeatRecord> {
+    found
+        .into_iter()
+        .filter(|p| match own.iter().find(|r| r.account == p.account) {
+            Some(local) => p.data != local.data && held.iter().any(|h| h.eq_ignore_ascii_case(&p.account)),
+            None => true,
+        })
+        .collect()
+}
+
+/// Run seat work only while this process holds the seat lock, released when
+/// the work returns. No lock, no work: every seat read, copy, renewal and
+/// removal goes through here.
+///
+/// A demo store does no seat work at all: its panel has a Re-trust button, and
+/// the seats are the real keychain's, while any hold it saved would sit in the
+/// demo store where the real poll never looks.
+fn with_seat_lock<T>(store: &Store, work: impl FnOnce() -> T) -> Result<T, String> {
+    if store.dir.demo {
+        return Err(DEMO_SEATS.to_string());
+    }
+    let _seats = store.lock_seats().map_err(|e| format!("no seat work without the seat lock: {e}"))?;
+    Ok(work())
+}
+
+const DEMO_SEATS: &str = "a demo store does no seat work; the seats are the real keychain's";
+
+static UNBROKEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held by work this process must not end in the middle of: from asking for a
+/// new token to having it saved, and any change to a seat's item. Short on
+/// purpose, one seat at a time, because a stop waits for it.
+///
+/// Known limit: a SIGKILL, a crash or a power loss between the provider's answer
+/// and the save still loses that one token, and that seat needs a sign-in. The
+/// provider has spent the old token by then and keeps no copy to ask for. Nothing
+/// but the save stands between the two.
+fn unbroken() -> std::sync::MutexGuard<'static, ()> {
+    // A panic in that work already happened; there is nothing left to protect.
+    UNBROKEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// End this process, but not in the middle of a renewal, and let none begin.
+/// This needs no lock file: what another process renews does not end with this
+/// one, so nothing here can fail open.
+pub fn exit_when_idle(code: i32) -> ! {
+    let _unbroken = unbroken();
+    std::process::exit(code)
+}
+
+/// Delete every Tower-owned seat item: the panel's Forget and the MCP tool.
+/// Under the seat lock and from a fresh read, never the scan cache, so a seat
+/// Re-trust copied a moment ago is removed too. Returns how many were removed.
+pub fn forget_seats(store: &Store) -> Result<usize, String> {
+    forget_with(store, tower_keychain::seats::read_seats_now, |service, account| {
+        tower_keychain::seats::remove_seat(service, account, tower_keychain::seats::OWNERSHIP_MARKER)
+    })
+}
+
+fn forget_with(
+    store: &Store,
+    read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
+    remove: impl Fn(&str, &str) -> Option<String>,
+) -> Result<usize, String> {
+    with_seat_lock(store, || {
+        let readout = read()?;
+        let mut coords: Vec<(String, String)> = readout
+            .records
+            .iter()
+            .map(|r| (r.service.clone(), r.account.clone()))
+            .chain(readout.unreadable.iter().map(|u| (u.service.clone(), u.account.clone())))
+            .collect();
+        coords.sort();
+        coords.dedup();
+        let _unbroken = unbroken();
+        let failures: Vec<String> = coords
+            .iter()
+            .filter_map(|(service, account)| remove(service, account).map(|e| format!("{service}: {e}")))
+            .collect();
+        if !failures.is_empty() {
+            return Err(failures.join("; "));
+        }
+        // With the seats gone nothing is held, and the next Re-trust starts anew.
+        store.forget_renewals()?;
+        Ok(coords.len())
+    })?
+}
+
+/// One whole cycle, the one the app's poll runs: every provider the store
+/// carries, then the standing warning flags. Each provider loads and saves for
+/// itself, so one that fails costs its own row only. The Claude report comes
+/// back because it alone says whether a login was read.
+pub fn refresh_all(store: &Store) -> RefreshReport {
+    let report = refresh_active(store);
+    let _ = refresh_codex(store);
+    let _ = refresh_cursor(store);
+    let _ = refresh_openrouter(store);
+    let _ = refresh_lanes(store);
+    clear_passed_crossings(store);
+    report
+}
+
+/// `crossing` says a window stands above its warning mark now. It is
+/// recomputed for every row, resting ones too, or a flag would outlive the
+/// window that raised it.
+fn clear_passed_crossings(store: &Store) {
+    if store.dir.demo {
+        return;
+    }
+    let _lock = store.lock();
+    let Ok(mut outcome) = store.load() else { return };
+    let now = apple_now();
+    for row in outcome.accounts.values_mut() {
+        let _ = tower_core::evaluate_rail(row, now);
+    }
+    let _ = store.save(&outcome.accounts);
+}
+
+/// The agent lanes' half of a cycle: Devin and Antigravity rows, which the
+/// station router and the floor board read from the mirror. A lane that gave
+/// no dated reading loses its row, so an old number cannot outlive a failed
+/// read; a lane whose CLI is not installed never had one.
+pub fn refresh_lanes(store: &Store) -> RefreshReport {
+    if store.dir.demo {
+        return RefreshReport::err(
+            vec!["lanes: demo mode reads nothing local".to_string()],
+            "demo mode".to_string(),
+        );
+    }
+    let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    // Read before the lock: the Antigravity CLI may take half a minute.
+    let readings = [
+        (tower_core::Provider::Devin, tower_providers::lanes::read_devin(&home)),
+        (tower_core::Provider::Agy, tower_providers::lanes::read_agy(&home)),
+    ];
+    let _lock = store.lock();
+    let mut accounts = match store.load() {
+        Ok(o) => o.accounts,
+        Err(e) => {
+            return RefreshReport::err(
+                vec![format!("lanes: cannot read the store: {e}")],
+                format!("cannot read the store: {e}"),
+            )
+        }
+    };
+    let mut lines = Vec::new();
+    for (lane, reading) in readings {
+        lines.push(apply_lane(&mut accounts, lane, reading, apple_now()));
+    }
+    match store.save(&accounts) {
+        Ok(()) => RefreshReport::ok(lines, None),
+        Err(e) => RefreshReport::err(lines, format!("the store would not save: {e}")),
+    }
+}
+
+fn apply_lane(
+    accounts: &mut std::collections::HashMap<String, AccountSnapshot>,
+    lane: tower_core::Provider,
+    reading: Result<tower_providers::lanes::LaneQuota, String>,
+    now: tower_core::AppleTime,
+) -> String {
+    let name = lane.as_str();
+    let email = format!("{name}@local");
+    let key = AccountSnapshot::store_key(&email, lane);
+    match reading {
+        Ok(quota) => {
+            let mut snap = accounts.get(&key).cloned().unwrap_or_else(|| {
+                let mut s = blank_snapshot(&email);
+                s.nickname = name.to_string();
+                s
+            });
+            snap.provider = Some(lane);
+            tower_providers::lanes::apply(&quota, &mut snap, now);
+            accounts.insert(key, snap);
+            format!("{name}: captured")
+        }
+        Err(why) => {
+            accounts.remove(&key);
+            format!("{name}: {why}")
+        }
     }
 }
 
@@ -299,6 +724,7 @@ pub fn refresh_openrouter(store: &Store) -> RefreshReport {
 
     match result {
         Ok(budget) => {
+            let _lock = store.lock();
             let mut accounts = match store.load() {
                 Ok(o) => o.accounts,
                 Err(e) => {
@@ -339,6 +765,7 @@ pub fn refresh_openrouter(store: &Store) -> RefreshReport {
                 "openrouter:{}",
                 tower_providers::openrouter::STORE_EMAIL
             );
+            let _lock = store.lock();
             if let Ok(mut outcome) = store.load() {
                 if let Some(mut snap) = outcome.accounts.get(&key_name).cloned() {
                     snap.last_error = Some(message.clone());
@@ -372,6 +799,7 @@ pub fn refresh_codex(store: &Store) -> RefreshReport {
     let now_apple = apple_now();
     let live = tower_providers::codex::fetch(10, apple_now);
 
+    let _lock = store.lock();
     let mut accounts = match store.load() {
         Ok(o) => o.accounts,
         Err(e) => {
@@ -525,41 +953,20 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
 
     let now_apple = apple_now();
     if tower_providers::cursor::needs_renewal(&tokens, now_apple) {
-        match tower_providers::cursor::renew(&tokens.refresh_token) {
-            tower_providers::cursor::Renewal::Renewed(fresh) => {
-                if let Ok(data) = serde_json::to_vec(&fresh) {
-                    let _ = tower_keychain::seats::write_seat(
-                        tower_providers::cursor::SIGNIN_SERVICE,
-                        tower_providers::cursor::SIGNIN_ACCOUNT,
-                        "Tower Cursor sign-in",
-                        &data,
-                    );
-                }
-                tokens = fresh;
-            }
-            tower_providers::cursor::Renewal::LoggedOut => {
-                let _ = tower_keychain::seats::remove_seat(
-                    tower_providers::cursor::SIGNIN_SERVICE,
-                    tower_providers::cursor::SIGNIN_ACCOUNT,
-                    "Tower Cursor sign-in",
-                );
-                return write_cursor_error(store, &label, tower_providers::cursor::SIGNED_OUT_REASON);
-            }
-            tower_providers::cursor::Renewal::Failed => {
-                // Keep the current token while it still works; once expired,
-                // the only fix is a new sign-in.
-                let expired = tower_providers::cursor::jwt_expiry(&tokens.access_token)
-                    .map(|exp| exp <= now_apple)
-                    .unwrap_or(true);
-                if expired {
-                    return write_cursor_error(
-                        store,
-                        &label,
-                        tower_providers::cursor::SIGNED_OUT_REASON,
-                    );
-                }
-            }
-        }
+        use tower_providers::cursor::{SIGNIN_ACCOUNT, SIGNIN_SERVICE};
+        let renewed = renew_cursor(
+            store,
+            tokens,
+            now_apple,
+            || tower_keychain::seats::read_owned_item(SIGNIN_SERVICE, SIGNIN_ACCOUNT),
+            tower_providers::cursor::renew,
+            |data| tower_keychain::seats::write_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, CURSOR_LABEL, data),
+            || tower_keychain::seats::remove_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, CURSOR_LABEL),
+        );
+        tokens = match renewed {
+            Ok(t) => t,
+            Err(reason) => return write_cursor_error(store, &label, &reason),
+        };
     }
 
     let (email, plan) = match &label {
@@ -568,6 +975,7 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
     };
     match tower_providers::cursor::fetch_bearer(&tokens.access_token, &email, &plan, now_apple) {
         tower_providers::cursor::Outcome::Ok(reading) => {
+            let _lock = store.lock();
             let mut accounts = match store.load() {
                 Ok(o) => o.accounts,
                 Err(e) => {
@@ -610,6 +1018,84 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
     }
 }
 
+const CURSOR_LABEL: &str = "Tower Cursor sign-in";
+
+/// Store a new Cursor sign-in, the same bytes the Swift app writes, so either app
+/// reads the other's. Under the seat lock: a renewal of the old sign-in that is
+/// under way would otherwise write over it, or delete it.
+pub fn save_cursor_signin(store: &Store, tokens: &tower_providers::cursor_signin::Tokens) -> Result<(), String> {
+    use tower_providers::cursor_signin::{KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
+    let data = serde_json::to_vec(tokens).map_err(|e| e.to_string())?;
+    with_seat_lock(store, || {
+        let _unbroken = unbroken();
+        match tower_keychain::seats::write_seat(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, CURSOR_LABEL, &data) {
+            None => Ok(()),
+            Some(why) => Err(why),
+        }
+    })?
+}
+
+/// Renew Tower's own Cursor sign-in under the same lock as the seats, or keep the
+/// current one while it still works. Err is the reason for the row. The item is
+/// read again under the lock: another process may have just renewed it, and the
+/// old refresh token would end the sign-in. If that read fails, nothing is
+/// renewed: the token in hand may be one another process has already replaced.
+fn renew_cursor(
+    store: &Store,
+    current: tower_providers::cursor::Tokens,
+    now: tower_core::AppleTime,
+    read: impl Fn() -> Option<Vec<u8>>,
+    renew: impl Fn(&str) -> tower_providers::cursor::Renewal,
+    write: impl Fn(&[u8]) -> Option<String>,
+    remove: impl Fn() -> Option<String>,
+) -> Result<tower_providers::cursor::Tokens, String> {
+    use tower_providers::cursor::{jwt_expiry, needs_renewal, Renewal, Tokens, SIGNED_OUT_REASON};
+    const UNREAD: &str = "Cursor's sign-in did not read, so it was not renewed";
+    let read = || read().and_then(|raw| serde_json::from_slice::<Tokens>(&raw).ok());
+    let while_it_works = |tokens: Tokens, reason: String| {
+        let expired = jwt_expiry(&tokens.access_token).map(|exp| exp <= now).unwrap_or(true);
+        if expired { Err(reason) } else { Ok(tokens) }
+    };
+    let mut current = current;
+    let locked = with_seat_lock(store, || {
+        let _unbroken = unbroken();
+        let Some(latest) = read() else { return Ok(Err(UNREAD)) };
+        if !needs_renewal(&latest, now) {
+            return Ok(Ok(latest));
+        }
+        current = latest;
+        match renew(&current.refresh_token) {
+            Renewal::Renewed(fresh) => {
+                let failed = match serde_json::to_vec(&fresh) {
+                    Ok(data) => write(&data),
+                    Err(e) => Some(e.to_string()),
+                };
+                match failed {
+                    None => Ok(Ok(fresh)),
+                    Some(e) => Err(format!("Cursor's new sign-in did not save ({e}). Connect Cursor in Tower again.")),
+                }
+            }
+            // Only the sign-in Cursor just ended goes. The Swift app does not
+            // take this lock, so a new one may have been saved meanwhile.
+            Renewal::LoggedOut => match read() {
+                Some(now_there) if now_there.refresh_token != current.refresh_token => Ok(Ok(now_there)),
+                Some(_) => {
+                    let _ = remove();
+                    Err(SIGNED_OUT_REASON.to_string())
+                }
+                None => Err(SIGNED_OUT_REASON.to_string()),
+            },
+            Renewal::Failed => Ok(Err(SIGNED_OUT_REASON)),
+        }
+    });
+    match locked {
+        Ok(Ok(Ok(tokens))) => Ok(tokens),
+        Ok(Ok(Err(reason))) => while_it_works(current, reason.to_string()),
+        Ok(Err(reason)) => Err(reason),
+        Err(no_lock) => while_it_works(current, no_lock),
+    }
+}
+
 /// Loud error write for the cursor row: the failure must never look like
 /// absence or zero spend, so it is recorded on the row itself.
 fn write_cursor_error(
@@ -622,6 +1108,7 @@ fn write_cursor_error(
         .map(|l| l.email.clone())
         .unwrap_or_else(|| "cursor@tower.local".to_string());
     let key = format!("cursor:{email}");
+    let _lock = store.lock();
     if let Ok(mut outcome) = store.load() {
         let mut snap = outcome.accounts.get(&key).cloned().unwrap_or_else(|| {
             let mut s = blank_snapshot(&email);
@@ -668,6 +1155,30 @@ fn blank_snapshot(email: &str) -> AccountSnapshot {
     }
 }
 
+/// A manual renewal is done only when its new pair is in the keychain: the
+/// server has already spent the old refresh token.
+fn saved_renewal(
+    email: &str,
+    item: &[u8],
+    pair: &roster::RenewedPair,
+    write: &dyn Fn(&[u8]) -> Option<String>,
+) -> RenewReport {
+    let failed = match roster::encode_renewed_payload(item, pair) {
+        Some(bytes) => write(&bytes),
+        None => Some("the seat item did not re-encode".to_string()),
+    };
+    match failed {
+        None => RenewReport::Renewed(email.to_string()),
+        Some(e) => RenewReport::Refused(
+            "NotSaved",
+            format!("{email} renewed, but the new token did not save ({e}); sign in to this seat again"),
+        ),
+    }
+}
+
+/// A sign-in in Claude Code neither creates nor rewrites a seat item of this app.
+const HOW_SEATS_COME: &str = "This app gets a seat only by copying it from the Swift app, with Re-trust";
+
 /// The outcome of one operator-invoked renewal, named for the MCP refusal
 /// table in docs/mcp-surface.md. Success carries the seat email.
 pub enum RenewReport {
@@ -679,12 +1190,24 @@ pub enum RenewReport {
 /// the new pair, exactly as the poll does. The refusal names are the spec's:
 /// the tool never renews the login the CLI holds, fails closed when the
 /// active identity cannot be verified, and declines outside the lead.
-pub fn renew_seat_now(email: &str) -> RenewReport {
+pub fn renew_seat_now(store: &Store, email: &str) -> RenewReport {
+    with_seat_lock(store, || renew_seat_locked(store, email)).unwrap_or_else(|e| {
+        RenewReport::Refused(if store.dir.demo { "DemoStore" } else { "SeatsLocked" }, e)
+    })
+}
+
+fn renew_seat_locked(store: &Store, email: &str) -> RenewReport {
     if tower_keychain::prefs::read_bool("retainClaudeSeats") == Some(false) {
         return RenewReport::Refused(
             "RetentionOff",
             "retained seats are disabled; turn retention on in the panel first".to_string(),
         );
+    }
+
+    match renewals_held(store) {
+        Ok(held) if !held.iter().any(|h| h.eq_ignore_ascii_case(email)) => {}
+        Ok(_) => return RenewReport::Refused("RenewalHeld", roster::HELD_NOTE.to_string()),
+        Err(e) => return RenewReport::Refused("RenewalHeld", format!("the renewal hold does not read, so nothing renews: {e}")),
     }
 
     // The verified active email comes only from the CLI credential's own
@@ -708,7 +1231,7 @@ pub fn renew_seat_now(email: &str) -> RenewReport {
         );
     }
 
-    let Ok(readout) = tower_keychain::seats::read_seats(false) else {
+    let Ok(readout) = tower_keychain::seats::read_seats_now() else {
         return RenewReport::Refused("KeychainRefused", "the seat scan was refused".to_string());
     };
     let Some(record) = readout
@@ -718,13 +1241,13 @@ pub fn renew_seat_now(email: &str) -> RenewReport {
     else {
         return RenewReport::Refused(
             "NotRetained",
-            format!("{email} has no Tower-owned seat item; sign in with retention on to create one"),
+            format!("{email} has no seat item here. {HOW_SEATS_COME}"),
         );
     };
-    let Some(cred) = roster::decode_seat_payload(&record.data) else {
+    let Some(cred) = roster::seat_in(record) else {
         return RenewReport::Refused(
             "NotRetained",
-            format!("the seat item for {email} does not decode; the next login rewrites it"),
+            format!("the seat item for {email} is not a seat of that account. {HOW_SEATS_COME}"),
         );
     };
     if cred.refresh_token.as_deref().unwrap_or("").is_empty() {
@@ -767,6 +1290,7 @@ pub fn renew_seat_now(email: &str) -> RenewReport {
         }
     }
 
+    let _unbroken = unbroken();
     match tower_providers::claude::renew_seat(&seat, now_unix) {
         tower_providers::claude::RenewalOutcome::Renewed {
             access_token,
@@ -785,15 +1309,14 @@ pub fn renew_seat_now(email: &str) -> RenewReport {
                 subscription_type: cred.subscription_type.clone(),
                 rate_limit_tier: cred.rate_limit_tier.clone(),
             };
-            if let Some(bytes) = roster::encode_renewed_payload(&record.data, &pair) {
-                let _ = tower_keychain::seats::write_seat(
+            saved_renewal(email, &record.data, &pair, &|bytes| {
+                tower_keychain::seats::write_seat(
                     &record.service,
                     &record.account,
                     tower_keychain::seats::OWNERSHIP_MARKER,
-                    &bytes,
-                );
-            }
-            RenewReport::Renewed(email.to_string())
+                    bytes,
+                )
+            })
         }
         tower_providers::claude::RenewalOutcome::Rejected(message) => {
             // A refused refresh token is dead: drop it so the poll stops
@@ -818,7 +1341,908 @@ pub fn renew_seat_now(email: &str) -> RenewReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tower_keychain::seats::SeatOs as _;
     use tower_providers::claude::{UsageResponse, UsageWindow};
+
+    /// A real (not demo) store in a scratch directory, with no mirror. Only
+    /// the injectable steps run against it: nothing here reaches a keychain.
+    fn scratch_store(name: &str) -> Store {
+        let root = std::env::temp_dir().join(format!("tower-refresh-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Store::new(tower_store::SupportDir { root, demo: false })
+    }
+
+    fn demo_store(name: &str) -> Store {
+        let store = scratch_store(name);
+        Store::new(tower_store::SupportDir { demo: true, ..store.dir })
+    }
+
+    fn seat_payload(email: &str) -> Vec<u8> {
+        let mut dict = plist::Dictionary::new();
+        dict.insert("email".into(), email.into());
+        dict.insert("accessToken".into(), "old-access".into());
+        dict.insert("refreshToken".into(), "old-refresh".into());
+        dict.insert("subscriptionType".into(), "max".into());
+        let mut out = Vec::new();
+        plist::Value::Dictionary(dict).to_writer_binary(&mut out).unwrap();
+        out
+    }
+
+    fn observation(cli: &str, renewed_seat: Option<&str>) -> roster::Observation {
+        let cred = |email: &str, is_cli: bool| roster::RosterCredential {
+            service: format!("svc-{email}"),
+            access_token: format!("token-{email}"),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(f64::MAX),
+            email_hint: Some(email.into()),
+            refresh_token: None,
+            scopes: vec![],
+            is_cli,
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        roster::Observation {
+            successes: vec![roster::Success { credential: cred(cli, true), email: cli.into(), usage }],
+            failures: vec![],
+            expired: vec![],
+            active_email: Some(cli.into()),
+            verified_active_email: Some(cli.into()),
+            renewal_failures: vec![],
+            unsaved: vec![],
+            renewed: renewed_seat
+                .map(|e| roster::RenewedPair {
+                    service: format!("svc-{e}"),
+                    email_hint: Some(e.into()),
+                    previous_access_token: "old-access".into(),
+                    new_access_token: "new-access".into(),
+                    new_refresh_token: "new-refresh".into(),
+                    new_scopes: vec![],
+                    expires_at_unix: NOW + 28_800.0,
+                    subscription_type: "max".into(),
+                    rate_limit_tier: None,
+                })
+                .into_iter()
+                .collect(),
+            rejected: vec![],
+        }
+    }
+
+    fn pending(account: &str) -> tower_keychain::seats::SeatReadout {
+        tower_keychain::seats::SeatReadout {
+            records: vec![],
+            unreadable: vec![],
+            adopted: vec![],
+            bundle_errors: vec![],
+            pending: vec![tower_keychain::seats::SeatRecord {
+                service: tower_keychain::seats::seat_service(account),
+                account: account.into(),
+                label: tower_keychain::seats::OWNERSHIP_MARKER.into(),
+                data: seat_payload(account),
+            }],
+        }
+    }
+
+    #[test]
+    fn seats_copied_on_retrust_are_held_before_they_exist() {
+        let store = scratch_store("retrust");
+        let readout = retrust_with(&store, || Ok(pending("copied@example.com")), |seat| {
+            // The copy may only happen once the hold is on disk.
+            assert_eq!(store.held_renewals().unwrap(), vec![seat.account.clone()]);
+            None
+        })
+        .unwrap();
+        assert_eq!(readout.adopted, vec!["copied@example.com"]);
+        assert!(matches!(renew_seat_now(&store, "copied@example.com"), RenewReport::Refused("RenewalHeld", _)));
+    }
+
+    #[test]
+    fn a_hold_that_does_not_save_copies_nothing() {
+        let store = scratch_store("retrust-broken");
+        std::fs::write(store.dir.root.join(tower_store::RENEWAL_HELD_FILE), b"{not json").unwrap();
+        let err = retrust_with(&store, || Ok(pending("copied@example.com")), |_| panic!("copied without a hold"))
+            .err()
+            .expect("re-trust fails");
+        assert!(err.contains("no seat was copied"), "{err}");
+    }
+
+    #[test]
+    fn the_poll_honors_the_hold_file() {
+        let store = scratch_store("poll-hold");
+        store.hold_renewals(&["seat@example.com".into()]).unwrap();
+        let seat = roster::RosterCredential {
+            // Only an item Tower owns is ever renewed.
+            service: tower_keychain::seats::seat_service("seat@example.com"),
+            access_token: "a".into(),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(NOW + 60.0),
+            email_hint: Some("seat@example.com".into()),
+            refresh_token: Some("r".into()),
+            scopes: vec![],
+            is_cli: false,
+        };
+        // The CLI login verified first, or renewal fails closed for its own reason.
+        let cli = roster::RosterCredential {
+            service: "cli".into(),
+            access_token: "c".into(),
+            email_hint: Some("live@example.com".into()),
+            refresh_token: None,
+            expires_at_unix: Some(NOW + 3600.0),
+            is_cli: true,
+            ..seat.clone()
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        let fetch = |c: &roster::RosterCredential| Ok((c.email_hint.clone().unwrap(), usage.clone()));
+        let renewed = std::cell::Cell::new(0);
+        let renew = |_: &roster::RosterCredential| {
+            renewed.set(renewed.get() + 1);
+            roster::RenewReply::Unavailable("offline".into())
+        };
+        let obs = collect_cycle(&store, &[cli.clone(), seat.clone()], NOW, &fetch, &renew, &|_| None);
+        assert_eq!(renewed.get(), 0, "the poll spent a held refresh token");
+        assert!(obs.renewal_failures[0].1.contains("switch-final"));
+        // The control: released, the same seat is due and renews.
+        store.release_renewals().unwrap();
+        collect_cycle(&store, &[cli, seat], NOW, &fetch, &renew, &|_| None);
+        assert_eq!(renewed.get(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_hold_file_holds_every_seat() {
+        let store = scratch_store("corrupt-hold");
+        std::fs::write(store.dir.root.join(tower_store::RENEWAL_HELD_FILE), b"{not json").unwrap();
+        let seat = roster::RosterCredential {
+            service: tower_keychain::seats::seat_service("seat@example.com"),
+            access_token: "a".into(),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(NOW + 60.0),
+            email_hint: Some("seat@example.com".into()),
+            refresh_token: Some("r".into()),
+            scopes: vec![],
+            is_cli: false,
+        };
+        let cli = roster::RosterCredential {
+            service: "cli".into(),
+            access_token: "c".into(),
+            email_hint: Some("live@example.com".into()),
+            refresh_token: None,
+            expires_at_unix: Some(NOW + 3600.0),
+            is_cli: true,
+            ..seat.clone()
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        let fetch = |c: &roster::RosterCredential| Ok((c.email_hint.clone().unwrap(), usage.clone()));
+        let renewed = std::cell::Cell::new(0);
+        let renew = |_: &roster::RosterCredential| {
+            renewed.set(renewed.get() + 1);
+            roster::RenewReply::Unavailable("offline".into())
+        };
+        collect_cycle(&store, &[cli, seat], NOW, &fetch, &renew, &|_| None);
+        assert_eq!(renewed.get(), 0, "a hold nobody can read is a hold on everything");
+        assert!(matches!(renew_seat_now(&store, "seat@example.com"), RenewReport::Refused("RenewalHeld", _)));
+    }
+
+    /// A Re-trust that did not end can have left any seat half done, a seat that an
+    /// earlier switch-final released included. Until one ends, nothing renews.
+    #[test]
+    fn an_unfinished_re_trust_holds_every_seat() {
+        let store = scratch_store("unfinished-holds");
+        store.set_retrust_unfinished(true).unwrap();
+        let seat = roster::RosterCredential {
+            service: tower_keychain::seats::seat_service("seat@example.com"),
+            access_token: "a".into(),
+            subscription_type: "max".into(),
+            rate_limit_tier: None,
+            expires_at_unix: Some(NOW + 60.0),
+            email_hint: Some("seat@example.com".into()),
+            refresh_token: Some("r".into()),
+            scopes: vec![],
+            is_cli: false,
+        };
+        let cli = roster::RosterCredential {
+            service: "cli".into(),
+            access_token: "c".into(),
+            email_hint: Some("live@example.com".into()),
+            refresh_token: None,
+            expires_at_unix: Some(NOW + 3600.0),
+            is_cli: true,
+            ..seat.clone()
+        };
+        let (usage, _) = ok_usage("").unwrap();
+        let fetch = |c: &roster::RosterCredential| Ok((c.email_hint.clone().unwrap(), usage.clone()));
+        let renewed = std::cell::Cell::new(0);
+        let renew = |_: &roster::RosterCredential| {
+            renewed.set(renewed.get() + 1);
+            roster::RenewReply::Unavailable("offline".into())
+        };
+        collect_cycle(&store, &[cli.clone(), seat.clone()], NOW, &fetch, &renew, &|_| None);
+        assert_eq!(renewed.get(), 0, "the poll renewed while Re-trust was unfinished");
+        assert!(matches!(renew_seat_now(&store, "seat@example.com"), RenewReport::Refused("RenewalHeld", _)));
+        // The control: once a Re-trust ends, the same seat renews.
+        store.set_retrust_unfinished(false).unwrap();
+        collect_cycle(&store, &[cli, seat], NOW, &fetch, &renew, &|_| None);
+        assert_eq!(renewed.get(), 1);
+    }
+
+    #[test]
+    fn no_text_promises_a_seat_from_a_sign_in() {
+        let code = include_str!("lib.rs").split("mod tests").next().unwrap();
+        for promise in ["to create one", "login rewrites", "to re-create", "retention on to"] {
+            assert!(!code.contains(promise), "it says: {promise}");
+        }
+        assert!(HOW_SEATS_COME.contains("only by copying"));
+    }
+
+    #[test]
+    fn a_manual_renewal_is_done_only_when_it_saved() {
+        let pair = observation("live@example.com", Some("seat@example.com")).renewed.remove(0);
+        let item = seat_payload("seat@example.com");
+        assert!(matches!(saved_renewal("seat@example.com", &item, &pair, &|_| None), RenewReport::Renewed(_)));
+        let failed = saved_renewal("seat@example.com", &item, &pair, &|_| Some("write failed (-25293)".into()));
+        assert!(matches!(failed, RenewReport::Refused("NotSaved", ref why) if why.contains("-25293")));
+    }
+
+    /// Re-trust copies a seat, and a Forget right after must see that copy:
+    /// a scan cached before the copy would leave it behind.
+    #[test]
+    fn forget_right_after_retrust_removes_the_copy() {
+        let store = scratch_store("forget");
+        let keychain: std::cell::RefCell<Vec<(String, String)>> = Default::default();
+        let lock_path = store.dir.root.join(tower_store::SEATS_LOCK_FILE);
+        let read = || {
+            // The read happens inside the seat lock, never before it.
+            let other = std::fs::File::open(&lock_path).unwrap();
+            assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "read outside the seat lock");
+            Ok(tower_keychain::seats::SeatReadout {
+                records: keychain
+                    .borrow()
+                    .iter()
+                    .map(|(service, account)| tower_keychain::seats::SeatRecord {
+                        service: service.clone(),
+                        account: account.clone(),
+                        label: tower_keychain::seats::OWNERSHIP_MARKER.into(),
+                        data: vec![],
+                    })
+                    .collect(),
+                unreadable: vec![],
+                adopted: vec![],
+            bundle_errors: vec![],
+                pending: vec![],
+            })
+        };
+        retrust_with(&store, || Ok(pending("copied@example.com")), |seat| {
+            keychain.borrow_mut().push((seat.service.clone(), seat.account.clone()));
+            None
+        })
+        .unwrap();
+        let removed = forget_with(&store, read, |service, account| {
+            keychain.borrow_mut().retain(|(s, a)| !(s == service && a == account));
+            None
+        })
+        .unwrap();
+        assert_eq!(removed, 1);
+        assert!(keychain.borrow().is_empty(), "Forget left the copy behind");
+    }
+
+    /// A demo store's panel has a Re-trust button too. It must not reach the
+    /// real keychain, or a seat copied there would be held in the demo store
+    /// only, and the real poll would spend the Swift app's token.
+    #[test]
+    fn a_demo_store_does_no_seat_work_at_all() {
+        let demo = demo_store("demo-seats");
+        assert!(demo.dir.demo);
+        let err = retrust_with(&demo, || panic!("demo re-trust read the keychain"), |_| panic!("copied")).err().unwrap();
+        assert!(err.contains("demo"), "{err}");
+        let err = forget_with(&demo, || panic!("demo forget read the keychain"), |_, _| panic!("removed")).unwrap_err();
+        assert!(err.contains("demo"), "{err}");
+        assert!(matches!(renew_seat_now(&demo, "seat@example.com"), RenewReport::Refused("DemoStore", _)));
+        assert!(refresh_roster(&demo).error.unwrap().contains("demo"));
+    }
+
+    /// A seat payload whose access token is `token` and ends at `expires_unix`.
+    fn dated_payload(email: &str, token: &str, expires_unix: u64) -> Vec<u8> {
+        let mut dict = plist::Dictionary::new();
+        dict.insert("email".into(), email.into());
+        dict.insert("accessToken".into(), token.into());
+        dict.insert("refreshToken".into(), format!("refresh-{token}").into());
+        let expires = std::time::UNIX_EPOCH + std::time::Duration::from_secs(expires_unix);
+        dict.insert("expiresAt".into(), plist::Value::Date(expires.into()));
+        let mut out = Vec::new();
+        plist::Value::Dictionary(dict).to_writer_binary(&mut out).unwrap();
+        out
+    }
+
+    /// The Swift app's one keychain item, holding these seats.
+    fn swift_bundle(signer: &str, seats: &[(&str, Vec<u8>)]) -> tower_keychain::seats::SeatRecord {
+        use base64::Engine;
+        use tower_keychain::seats::{seat_service, SeatRecord, BUNDLE_LABEL, BUNDLE_SERVICE, OWNERSHIP_MARKER};
+        let entries: Vec<serde_json::Value> = seats
+            .iter()
+            .map(|(account, data)| {
+                serde_json::json!({
+                    "service": seat_service(account), "account": account, "label": OWNERSHIP_MARKER,
+                    "data": base64::engine::general_purpose::STANDARD.encode(data),
+                })
+            })
+            .collect();
+        SeatRecord {
+            service: BUNDLE_SERVICE.into(),
+            account: signer.into(),
+            label: BUNDLE_LABEL.into(),
+            data: serde_json::to_vec(&entries).unwrap(),
+        }
+    }
+
+    /// The token this build's own item holds for a seat.
+    fn own_token(keychain: &tower_keychain::seats::fake::MemoryKeychain, account: &str) -> Option<String> {
+        keychain
+            .items
+            .borrow()
+            .iter()
+            .find(|i| i.service == tower_keychain::seats::seat_service(account))
+            .and_then(|i| roster::decode_seat_payload(&i.data))
+            .map(|c| c.access_token)
+    }
+
+    /// Switch, Re-trust, go back, switch again. The Swift app renewed the seat
+    /// in between, so the copy from the first switch holds a dead token.
+    #[test]
+    fn a_second_switch_takes_the_swift_apps_newer_seat() {
+        use tower_keychain::seats::{fake, seat_service};
+        let seat = "seat@example.com";
+        let store = scratch_store("second-switch");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        let _installed = fake::install(keychain.clone());
+        let bundle = |token: &str, expires| swift_bundle("signer", &[(seat, dated_payload(seat, token, expires))]);
+
+        keychain.items.borrow_mut().push(bundle("first", 1_000));
+        retrust(&store).map(|_| ()).unwrap();
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("first"));
+
+        // Back on the Swift app: it renews the seat and rewrites its bundle.
+        keychain.items.borrow_mut()[0] = bundle("second", 2_000);
+        let Ok(readout) = retrust(&store) else { panic!("re-trust failed") };
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("second"), "the old copy was kept");
+        assert_eq!(readout.adopted, vec![seat]);
+        assert_eq!(readout.records.len(), 1, "replaced, not listed twice");
+        assert_eq!(store.held_renewals().unwrap(), vec![seat]);
+
+        assert_eq!(keychain.items.borrow().iter().filter(|i| i.service == seat_service(seat)).count(), 1);
+    }
+
+    /// A later expiry does not prove a later token: the provider picks each
+    /// token's length. Only the hold does, because a held copy was never
+    /// renewed here. Without it the local seat stays.
+    #[test]
+    fn retrust_keeps_the_local_seat_unless_its_hold_proves_the_order() {
+        use tower_keychain::seats::fake;
+        let seat = "seat@example.com";
+        let store = scratch_store("unclear-order");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        let _installed = fake::install(keychain.clone());
+        let bundle = |signer: &str, token: &str, expires| swift_bundle(signer, &[(seat, dated_payload(seat, token, expires))]);
+
+        // switch-final was run: both apps may have renewed since.
+        keychain.items.borrow_mut().push(bundle("signer-a", "copied", 1_000));
+        retrust(&store).map(|_| ()).unwrap();
+        store.release_renewals().unwrap();
+        keychain.items.borrow_mut()[0] = bundle("signer-a", "later-expiry", 9_000);
+        let Ok(readout) = retrust(&store) else { panic!("re-trust failed") };
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"));
+        assert!(readout.adopted.is_empty());
+        assert!(store.held_renewals().unwrap().is_empty(), "a seat that was kept is not held again");
+
+        // Not held, two bundles disagree, and a new seat beside it: any disagreement
+        // stops Re-trust before any copy, and the end with it.
+        let new_seat = "new@example.com";
+        keychain.items.borrow_mut().push(swift_bundle(
+            "signer-b",
+            &[(seat, dated_payload(seat, "another", 5_000)), (new_seat, dated_payload(new_seat, "fresh", 5_000))],
+        ));
+        assert!(retrust(&store).map(|_| ()).unwrap_err().contains("disagree"));
+        assert_eq!(own_token(&keychain, new_seat), None, "a seat was copied beside a disagreement");
+        assert!(finish_switch(&store).is_err(), "the end passed an unfinished Re-trust");
+        keychain.items.borrow_mut().pop();
+
+        // Held, but two bundles disagree: nothing says which one is live.
+        store.hold_renewals(&[seat.to_string()]).unwrap();
+        keychain.items.borrow_mut().push(bundle("signer-b", "another", 5_000));
+        assert!(retrust(&store).map(|_| ()).unwrap_err().contains("disagree"));
+        assert!(finish_switch(&store).is_err(), "the copy kept may be the older one");
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"));
+
+        // One bundle agrees with the local seat and the other is stale: still
+        // two versions. The stale one must not win as the only one that differs.
+        for item in keychain.items.borrow_mut().iter_mut().filter(|i| i.account == "signer-a") {
+            *item = bundle("signer-a", "copied", 1_000);
+        }
+        assert!(retrust(&store).map(|_| ()).unwrap_err().contains("disagree"));
+        assert_eq!(own_token(&keychain, seat).as_deref(), Some("copied"), "a stale bundle replaced the live seat");
+    }
+
+    /// A seat that did not copy is said, and `switch-final` waits for a Re-trust
+    /// that copied them all. Nor does it take a hold it cannot read for none.
+    #[test]
+    fn the_switch_is_final_only_after_every_seat_was_copied() {
+        let store = scratch_store("final");
+        let two = || {
+            let mut both = pending("a@example.com");
+            both.pending.extend(pending("b@example.com").pending);
+            Ok(both)
+        };
+        // What is here once both are copied.
+        let copied = || {
+            let both: tower_keychain::seats::SeatReadout = two()?;
+            Ok(tower_keychain::seats::SeatReadout { records: both.pending, pending: vec![], ..pending("a@example.com") })
+        };
+        let refused = |seat: &tower_keychain::seats::SeatRecord| (seat.account == "b@example.com").then(|| "write failed (-25293)".to_string());
+        let said = retrust_with(&store, two, refused).map(|_| ()).unwrap_err();
+        assert_eq!(said, "1 of 2 seats were not copied (write failed (-25293))");
+        assert!(finish_with(&store, copied).unwrap_err().contains("did not copy every seat"));
+        assert_eq!(store.held_renewals().unwrap().len(), 2, "the hold went anyway");
+        // One that never got as far as copying is no better.
+        retrust_with(&store, || Err("the scan was refused".into()), |_| None).map(|_| ()).unwrap_err();
+        assert!(finish_with(&store, copied).is_err());
+
+        retrust_with(&store, two, |_| None).map(|_| ()).unwrap();
+        let hold = store.dir.root.join(tower_store::RENEWAL_HELD_FILE);
+        let good = std::fs::read(&hold).unwrap();
+        std::fs::write(&hold, "{not json").unwrap();
+        assert!(finish_with(&store, copied).unwrap_err().contains("did not decode"));
+        assert_eq!(std::fs::read(&hold).unwrap(), b"{not json", "a hold nobody can read was deleted");
+        std::fs::write(&hold, good).unwrap();
+        assert_eq!(finish_with(&store, copied), Ok(2));
+        assert!(store.held_renewals().unwrap().is_empty());
+        assert!(finish_with(&demo_store("final-demo"), copied).is_err());
+    }
+
+    /// An invented keychain that refuses to read the items of one account, or to
+    /// list the bundles.
+    struct Locked(tower_keychain::seats::fake::MemoryKeychain, &'static str);
+
+    impl tower_keychain::seats::SeatOs for Locked {
+        fn allow_dialog(&self, _: bool) {}
+        fn list(&self, label: &str) -> Result<Vec<tower_keychain::seats::ListedRow>, String> {
+            if label == tower_keychain::seats::BUNDLE_LABEL && self.1 == "list" {
+                return Err("list failed (-25308)".into());
+            }
+            self.0.list(label)
+        }
+        fn read(&self, row: &tower_keychain::seats::ListedRow) -> Result<Option<Vec<u8>>, i32> {
+            if row.account == self.1 { Err(-25308) } else { self.0.read(row) }
+        }
+        fn write(&self, seat: &tower_keychain::seats::SeatRecord) -> Option<String> {
+            self.0.write(seat)
+        }
+        fn remove(&self, s: &str, a: &str, l: &str) -> Option<String> {
+            self.0.remove(s, a, l)
+        }
+    }
+
+    /// A held copy here that does not read may be stale, and the Swift app has a
+    /// newer one that cannot replace it. Neither step may pass it by.
+    #[test]
+    fn a_held_seat_that_does_not_read_here_stops_re_trust_and_the_end() {
+        use tower_keychain::seats::fake;
+        const SEAT: &str = "seat@example.com";
+        let store = scratch_store("held-unreadable");
+        let memory = fake::MemoryKeychain::default();
+        memory.write(&tower_keychain::seats::SeatRecord { data: dated_payload(SEAT, "stale", 1_000), ..pending(SEAT).pending.remove(0) });
+        memory.items.borrow_mut().push(swift_bundle("signer", &[(SEAT, dated_payload(SEAT, "live", 5_000))]));
+        store.hold_renewals(&[SEAT.to_string()]).unwrap();
+        let _installed = fake::install(std::rc::Rc::new(Locked(memory, SEAT)));
+        let said = retrust(&store).map(|_| ()).expect_err("Re-trust passed over a seat it could not read");
+        assert!(said.contains("a seat item here does not read"), "{said}");
+        assert!(said.contains("Allow") && !said.contains("Press Forget"), "{said}");
+        // Whatever an earlier run left: the seats themselves are looked at.
+        store.set_retrust_unfinished(false).unwrap();
+        assert!(finish_switch(&store).unwrap_err().contains("1 of 1"));
+        assert_eq!(store.held_renewals().unwrap(), [SEAT]);
+    }
+
+    /// The first Re-trust, and two saved versions of a seat: nothing says which one
+    /// is live, so none is copied as if it were.
+    #[test]
+    fn two_versions_of_a_new_seat_are_not_a_copy() {
+        use tower_keychain::seats::fake;
+        const SEAT: &str = "seat@example.com";
+        let store = scratch_store("new-disagree");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        for (signer, token, expires) in [("signer-a", "one", 1_000), ("signer-b", "two", 9_000)] {
+            let other = ("other@example.com", dated_payload("other@example.com", "fine", 1_000));
+            keychain.items.borrow_mut().push(swift_bundle(signer, &[(SEAT, dated_payload(SEAT, token, expires)), other]));
+        }
+        let _installed = fake::install(keychain.clone());
+        let said = retrust(&store).map(|_| ()).expect_err("it chose one");
+        assert!(said.contains("disagree"), "{said}");
+        assert_eq!(own_token(&keychain, SEAT), None);
+        assert_eq!(own_token(&keychain, "other@example.com"), None, "it says that nothing was changed");
+        // No way out is promised: the Swift app's own merge can keep the older one.
+        assert!(said.contains("No seat was copied, and this app renews no seat until a Re-trust ends. Keep using the Swift app") && !said.contains("Nothing was changed"), "{said}");
+        assert!(!said.contains("Forget") && !said.contains("Re-trust there") && !said.contains("again"), "{said}");
+        assert!(finish_switch(&store).is_err());
+    }
+
+    /// Any item here that is not exactly the seat it names stops Re-trust before it
+    /// decides anything: passed over, it would hide the seat the Swift app has.
+    #[test]
+    fn a_wrong_item_here_stops_re_trust_before_any_copy() {
+        use tower_keychain::seats::fake;
+        let payload = |email: &str| dated_payload(email, "token", 1_000);
+        for (what, account, data) in [
+            ("another account's seat", "a@example.com", payload("b@example.com")),
+            ("its own account spelled differently", "A@example.com", payload("a@example.com")),
+            ("a seat spelled differently from the Swift app's", "A@example.com", payload("A@example.com")),
+            ("no seat", "a@example.com", b"payload".to_vec()),
+        ] {
+            let store = scratch_store("wrong-item");
+            let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+            keychain.write(&tower_keychain::seats::SeatRecord { data, ..pending(account).pending.remove(0) });
+            let both = [("a@example.com", payload("a@example.com")), ("x@example.com", payload("x@example.com"))];
+            keychain.items.borrow_mut().push(swift_bundle("signer", &both));
+            let _installed = fake::install(keychain.clone());
+            let said = retrust(&store).map(|_| ()).expect_err(what);
+            assert!(said.contains("No seat was copied, and this app renews no seat until a Re-trust ends. Keep using the Swift app") && !said.contains("Nothing was changed"), "{what}: {said}");
+            assert_eq!(own_token(&keychain, "x@example.com"), None, "copied despite {what}");
+            assert!(store.held_renewals().unwrap().is_empty() && finish_switch(&store).is_err(), "{what}");
+        }
+    }
+
+    /// An item here that names one account and holds another's seat: the hold is by
+    /// name and the renewal by content, so neither may go by it.
+    #[test]
+    fn a_seat_item_that_holds_another_account_is_no_seat() {
+        use tower_keychain::seats::fake;
+        let store = scratch_store("mislabelled");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        let named_a = tower_keychain::seats::SeatRecord { data: dated_payload("b@example.com", "b", 1_000), ..pending("a@example.com").pending.remove(0) };
+        keychain.write(&named_a);
+        let _installed = fake::install(keychain.clone());
+        store.hold_renewals(&["a@example.com".to_string()]).unwrap();
+        assert!(finish_switch(&store).unwrap_err().contains("1 of 1"));
+        assert!(roster::seat_in(&named_a).is_none(), "the poll would renew a seat nobody holds");
+        let seat = pending("a@example.com").pending.remove(0);
+        assert!(roster::seat_in(&seat).is_some());
+        // The same account to a reader, but not to the keychain: a renewal would find
+        // no item to save to.
+        let respelled = tower_keychain::seats::SeatRecord { account: "A@example.com".into(), ..seat.clone() };
+        assert!(roster::seat_in(&respelled).is_none(), "spelled differently");
+        let elsewhere = tower_keychain::seats::SeatRecord { service: tower_keychain::seats::seat_service("x@example.com"), ..seat };
+        assert!(roster::seat_in(&elsewhere).is_none(), "under another seat's service");
+    }
+
+    /// Forget takes the hold with the seats, and the end never counts a seat that is
+    /// not there.
+    #[test]
+    fn a_forgotten_seat_is_not_held_and_never_counted() {
+        use tower_keychain::seats::fake;
+        const SEAT: &str = "seat@example.com";
+        let store = scratch_store("forgotten");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        keychain.items.borrow_mut().push(swift_bundle("signer", &[(SEAT, dated_payload(SEAT, "live", 5_000))]));
+        let _installed = fake::install(keychain.clone());
+        retrust(&store).map(|_| ()).unwrap();
+        assert_eq!(forget_seats(&store), Ok(1));
+        assert!(store.held_renewals().unwrap().is_empty(), "the hold outlived its seat");
+        assert_eq!(finish_switch(&store), Ok(0));
+        // A hold left by an older version, for a seat that is gone.
+        store.hold_renewals(&[SEAT.to_string()]).unwrap();
+        assert!(finish_switch(&store).unwrap_err().contains("1 of 1"));
+        assert_eq!(store.held_renewals().unwrap(), [SEAT]);
+    }
+
+    /// One bundle that will not read, or not as what it should be, may hold the
+    /// live version of any seat. So nothing is copied, and the error says so.
+    #[test]
+    fn retrust_copies_nothing_when_any_version_is_unreadable() {
+        use tower_keychain::seats::{fake, seat_service, OWNERSHIP_MARKER};
+        const SEAT: &str = "seat@example.com";
+        let entry = |data: &str| {
+            serde_json::to_vec(&serde_json::json!([
+                {"service": seat_service(SEAT), "account": SEAT, "label": OWNERSHIP_MARKER, "data": data}
+            ]))
+            .unwrap()
+        };
+        for (what, locked, second) in [
+            ("a bundle the keychain refuses", "signer-b", None),
+            ("a bundle list the keychain refuses", "list", None),
+            ("a bundle that is no list", "", Some(b"not json".to_vec())),
+            ("an entry without its fields", "", Some(b"[{\"service\":\"x\"}]".to_vec())),
+            ("an entry whose data does not decode", "", Some(entry("***"))),
+            ("an entry that is no seat", "", Some(entry("cGF5bG9hZA=="))),
+            ("an entry that holds another account's seat", "", Some({
+                use base64::Engine;
+                entry(&base64::engine::general_purpose::STANDARD.encode(dated_payload("b@example.com", "b", 5_000)))
+            })),
+        ] {
+            let store = scratch_store("unreadable-version");
+            let memory = fake::MemoryKeychain::default();
+            let mut other = swift_bundle("signer-b", &[(SEAT, dated_payload(SEAT, "other", 5_000))]);
+            if let Some(data) = second {
+                other.data = data;
+            }
+            memory.items.borrow_mut().extend([swift_bundle("signer-a", &[(SEAT, dated_payload(SEAT, "stale", 1_000))]), other]);
+            let keychain = std::rc::Rc::new(Locked(memory, locked));
+            let _installed = fake::install(keychain.clone());
+            let said = retrust(&store).map(|_| ()).err();
+            assert_eq!(own_token(&keychain.0, SEAT), None, "copied despite {what}");
+            assert!(said.unwrap_or_default().contains("no seat was copied"), "silent about {what}");
+            assert!(store.held_renewals().unwrap().is_empty());
+        }
+    }
+
+    /// The public Forget, against an invented keychain: a scan is cached, a
+    /// second seat appears behind its back, and Forget must remove both.
+    #[test]
+    fn public_forget_removes_a_seat_the_cached_scan_never_saw() {
+        use tower_keychain::seats::{fake, read_seats, seat_service, SeatRecord, OWNERSHIP_MARKER};
+        let seat = |account: &str| SeatRecord {
+            service: seat_service(account),
+            account: account.into(),
+            label: OWNERSHIP_MARKER.into(),
+            data: b"payload".to_vec(),
+        };
+        let store = scratch_store("forget-wiring");
+        let keychain = std::rc::Rc::new(fake::MemoryKeychain::default());
+        keychain.items.borrow_mut().push(seat("first@example.com"));
+        let _installed = fake::install(keychain.clone());
+        // SeatReadout has no Debug on purpose (it carries tokens), so no unwrap.
+        let Ok(primed) = read_seats(false) else { panic!("the cached scan failed") };
+        assert_eq!(primed.records.len(), 1);
+        keychain.items.borrow_mut().push(seat("second@example.com"));
+        assert_eq!(forget_seats(&store).unwrap(), 2);
+        assert!(keychain.items.borrow().is_empty(), "Forget left a seat behind");
+    }
+
+    #[test]
+    fn seat_work_runs_only_inside_the_seat_lock() {
+        let store = scratch_store("seat-lock");
+        let path = store.dir.root.join(tower_store::SEATS_LOCK_FILE);
+        let held = with_seat_lock(&store, || {
+            // While the work runs, nobody else can take the lock.
+            let other = std::fs::File::open(&path).unwrap();
+            matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        })
+        .unwrap();
+        assert!(held, "the lock was not held during the work");
+        let free = std::fs::File::open(&path).unwrap();
+        assert!(free.try_lock().is_ok(), "the lock outlived the work");
+        drop(free);
+
+        let blocked = scratch_store("seat-lock-dir");
+        std::fs::create_dir(blocked.dir.root.join(tower_store::SEATS_LOCK_FILE)).unwrap();
+        let err = with_seat_lock(&blocked, || panic!("ran without the lock")).err().unwrap();
+        assert!(err.contains("seat lock"), "{err}");
+        assert!(forget_with(&blocked, || panic!("read without the lock"), |_, _| None).is_err());
+        // Last, and only reached when the lock checks above held: the poll on a
+        // real (not demo) store stops at the lock, before any keychain read.
+        let poll = refresh_roster(&blocked);
+        assert!(poll.error.as_deref().unwrap_or("").contains("seat lock"), "{:?}", poll.error);
+    }
+
+    #[test]
+    fn no_seat_lock_means_no_read_no_copy_no_renew() {
+        let store = scratch_store("no-lock");
+        std::fs::create_dir(store.dir.root.join(tower_store::SEATS_LOCK_FILE)).unwrap();
+        let err = retrust_with(&store, || panic!("re-trust read the keychain without the seat lock"), |_| panic!("copied"))
+            .err()
+            .expect("re-trust fails without the lock");
+        assert!(err.contains("seat lock"), "{err}");
+        assert!(matches!(renew_seat_now(&store, "seat@example.com"), RenewReport::Refused("SeatsLocked", _)));
+    }
+
+    /// A stop asked for during a renewal waits until its token is saved. Runs this
+    /// test binary once more, because the thing under test ends the process.
+    #[test]
+    fn a_stop_waits_for_the_renewal_under_way_and_for_nothing_else() {
+        const CHILD: &str = "TOWER_TEST_STOP_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let (began, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let seat = roster::RosterCredential {
+                    service: tower_keychain::seats::seat_service("seat@example.com"),
+                    access_token: "a".into(),
+                    subscription_type: "max".into(),
+                    rate_limit_tier: None,
+                    expires_at_unix: Some(NOW + 60.0),
+                    email_hint: Some("seat@example.com".into()),
+                    refresh_token: Some("r".into()),
+                    scopes: vec![],
+                    is_cli: false,
+                };
+                let cli = roster::RosterCredential {
+                    service: "cli".into(),
+                    access_token: "c".into(),
+                    email_hint: Some("live@example.com".into()),
+                    expires_at_unix: Some(NOW + 3600.0),
+                    is_cli: true,
+                    ..seat.clone()
+                };
+                let renew = |_: &roster::RosterCredential| {
+                    began.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    roster::RenewReply::Renewed {
+                        access_token: "new".into(),
+                        refresh_token: "new-r".into(),
+                        scopes: vec![],
+                        expires_at_unix: NOW + 28_800.0,
+                    }
+                };
+                let save = |_: &roster::RenewedPair| {
+                    println!("SAVED");
+                    None
+                };
+                let (usage, _) = ok_usage("").unwrap();
+                let fetch = |c: &roster::RosterCredential| {
+                    if !c.is_cli {
+                        // The rest of the roster: a stop does not wait for it.
+                        std::thread::sleep(std::time::Duration::from_secs(20));
+                        println!("WAITED FOR THE ROSTER");
+                    }
+                    Ok((c.email_hint.clone().unwrap(), usage.clone()))
+                };
+                roster::collect_holding(&[cli, seat], NOW, &fetch, &renew, &save, &[]);
+            });
+            wait.recv().unwrap();
+            exit_when_idle(0);
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture", "tests::a_stop_waits_for_the_renewal_under_way_and_for_nothing_else"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("SAVED"), "it ended with an unsaved token: {said}");
+        assert!(!said.contains("WAITED FOR THE ROSTER"), "{said}");
+    }
+
+    #[test]
+    fn a_new_cursor_sign_in_is_saved_under_the_seat_lock_and_a_failure_is_said() {
+        use tower_keychain::seats::{fake, ListedRow, SeatOs, SeatRecord};
+        struct Keychain {
+            lock: std::path::PathBuf,
+            answer: Option<String>,
+            saved: std::cell::RefCell<Vec<SeatRecord>>,
+        }
+        impl SeatOs for Keychain {
+            fn allow_dialog(&self, _: bool) {}
+            fn list(&self, _: &str) -> Result<Vec<ListedRow>, String> {
+                Ok(vec![])
+            }
+            fn read(&self, _: &ListedRow) -> Result<Option<Vec<u8>>, i32> {
+                Ok(None)
+            }
+            fn write(&self, seat: &SeatRecord) -> Option<String> {
+                let other = std::fs::File::open(&self.lock).unwrap();
+                assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "saved outside the lock");
+                self.saved.borrow_mut().push(seat.clone());
+                self.answer.clone()
+            }
+            fn remove(&self, _: &str, _: &str, _: &str) -> Option<String> {
+                panic!("removed")
+            }
+        }
+        let store = scratch_store("cursor-save");
+        let pair = tower_providers::cursor_signin::Tokens { access_token: "a".into(), refresh_token: "r".into() };
+        for answer in [None, Some("write failed (-25293)".to_string())] {
+            let keychain = std::rc::Rc::new(Keychain {
+                lock: store.dir.root.join(tower_store::SEATS_LOCK_FILE),
+                answer: answer.clone(),
+                saved: Default::default(),
+            });
+            let _installed = fake::install(keychain.clone());
+            assert_eq!(save_cursor_signin(&store, &pair).err(), answer);
+            assert_eq!(keychain.saved.borrow()[0].service, tower_providers::cursor::SIGNIN_SERVICE);
+        }
+        assert!(save_cursor_signin(&demo_store("cursor-demo"), &pair).is_err(), "a demo wrote the real keychain");
+    }
+
+    /// A Cursor sign-in that expires `secs` from NOW.
+    fn cursor_tokens(refresh: &str, secs: f64) -> tower_providers::cursor::Tokens {
+        use base64::Engine;
+        let exp = (NOW + tower_core::APPLE_EPOCH_OFFSET + secs) as i64;
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{{\"exp\":{exp}}}"));
+        tower_providers::cursor::Tokens { access_token: format!("h.{body}.s"), refresh_token: refresh.into() }
+    }
+
+    #[test]
+    fn the_cursor_renewal_runs_under_the_seat_lock_from_a_fresh_read() {
+        use tower_providers::cursor::Renewal;
+        const MONTH: f64 = 30.0 * 86_400.0;
+        let store = scratch_store("cursor-lock");
+        let path = store.dir.root.join(tower_store::SEATS_LOCK_FILE);
+        let locked = || matches!(std::fs::File::open(&path).unwrap().try_lock(), Err(std::fs::TryLockError::WouldBlock));
+        let item = |t: &tower_providers::cursor::Tokens| serde_json::to_vec(t).ok();
+        let old = || cursor_tokens("old", 3_600.0);
+
+        let saved = std::cell::RefCell::new(Vec::new());
+        let got = renew_cursor(&store, old(), NOW, || item(&old()), |r| {
+            assert!(locked() && r == "old");
+            Renewal::Renewed(cursor_tokens("new", MONTH))
+        }, |data| {
+            assert!(locked(), "saved outside the lock");
+            *saved.borrow_mut() = data.to_vec();
+            None
+        }, || None);
+        assert_eq!(got.ok().unwrap().refresh_token, "new");
+        assert!(String::from_utf8_lossy(&saved.borrow()).contains("\"new\""));
+
+        // Another process renewed it meanwhile: its pair is used, nothing is spent.
+        let got = renew_cursor(&store, old(), NOW, || item(&cursor_tokens("theirs", MONTH)), |_| panic!("spent a dead token"), |_| None, || None);
+        assert_eq!(got.ok().unwrap().refresh_token, "theirs");
+
+        // The item does not read, or not as a sign-in: it may hold a fresh pair
+        // this process cannot see, so nothing is spent and nothing is deleted.
+        for unreadable in [None, Some(b"not a sign-in".to_vec())] {
+            let spend = |_: &str| -> Renewal { panic!("spent a token without a readable item") };
+            let delete = || -> Option<String> { panic!("deleted a sign-in it could not read") };
+            let got = renew_cursor(&store, old(), NOW, || unreadable.clone(), spend, |_| None, delete);
+            assert_eq!(got.ok().unwrap().refresh_token, "old", "the current one serves while it lasts");
+            let gone = cursor_tokens("old", -60.0);
+            let got = renew_cursor(&store, gone, NOW, || unreadable.clone(), spend, |_| None, delete);
+            assert!(got.err().unwrap().contains("did not read"));
+        }
+
+        // Cursor ends the old pair, but someone connected anew meanwhile.
+        let reads = std::cell::Cell::new(0);
+        let replaced = || {
+            reads.set(reads.get() + 1);
+            item(&if reads.get() == 1 { old() } else { cursor_tokens("theirs", MONTH) })
+        };
+        let got = renew_cursor(&store, old(), NOW, replaced, |_| Renewal::LoggedOut, |_| None, || panic!("deleted a fresh sign-in"));
+        assert_eq!(got.ok().unwrap().refresh_token, "theirs");
+        let deleted = std::cell::Cell::new(false);
+        let got = renew_cursor(&store, old(), NOW, || item(&old()), |_| Renewal::LoggedOut, |_| None, || {
+            deleted.set(true);
+            None
+        });
+        assert!(got.is_err() && deleted.get(), "a dead sign-in still goes");
+
+        // A new sign-in that did not save is said, not used in silence.
+        let got = renew_cursor(&store, old(), NOW, || item(&old()), |_| Renewal::Renewed(cursor_tokens("new", MONTH)), |_| Some("-25293".into()), || None);
+        assert!(got.err().unwrap().contains("did not save (-25293)"));
+
+        // No lock: nothing renews; the current sign-in serves while it lasts.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let no_renewal = |_: &str| -> Renewal { panic!("renewed without the lock") };
+        assert_eq!(renew_cursor(&store, old(), NOW, || None, no_renewal, |_| None, || None).ok().unwrap().refresh_token, "old");
+        let expired = renew_cursor(&store, cursor_tokens("old", -60.0), NOW, || None, no_renewal, |_| None, || None);
+        assert!(expired.err().unwrap().contains("seat lock"));
+    }
+
+    #[test]
+    fn a_cycle_records_the_login_its_own_profile_fetch_proved() {
+        let store = scratch_store("active");
+        let obs = observation("live@example.com", None);
+        let report = finish_cycle(&store, &obs, &[], &[], 100.0, &|_, _, _| None);
+        assert_eq!(report.captured.as_deref(), Some("live@example.com"));
+        let seat = store.load_active_seat().expect("the active seat was recorded");
+        assert_eq!(seat.email, "live@example.com");
+        assert_eq!(seat.token_digest, tower_keychain::sha256_hex("token-live@example.com"));
+        assert_eq!(seat.schema, 2);
+    }
+
+    #[test]
+    fn a_renewed_token_that_did_not_save_is_loud_on_its_row() {
+        let store = scratch_store("lost");
+        let items = vec![("svc-seat@example.com".to_string(), "seat@example.com".to_string(), seat_payload("seat@example.com"))];
+        let mut obs = observation("live@example.com", Some("seat@example.com"));
+        let why = save_renewed(&items, &obs.renewed[0], &|svc, acct, _| {
+            assert_eq!((svc, acct), ("svc-seat@example.com", "seat@example.com"));
+            Some("write failed (-25293)".into())
+        });
+        obs.unsaved = vec![("svc-seat@example.com".into(), why.expect("a failed write is reported"))];
+        assert!(save_renewed(&[], &obs.renewed[0], &|_, _, _| None).is_some(), "a pair with nowhere to go is not saved");
+        finish_cycle(&store, &obs, &items, &[], 100.0, &|_, _, _| panic!("a renewed pair is saved during the walk"));
+        let rows = store.load().unwrap().accounts;
+        let why = rows["seat@example.com"].last_error.clone().unwrap();
+        assert!(why.contains("did not save") && why.contains("-25293"), "{why}");
+        assert!(rows["live@example.com"].last_error.is_none());
+    }
 
     const NOW: f64 = 1_785_000_000.0;
 

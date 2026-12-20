@@ -21,6 +21,11 @@ use tower_store::Store;
 
 use crate::render;
 
+/// Five minutes, the interval `tower_freshness` reports. Each cycle asks the
+/// usage endpoint once per remembered seat, and that endpoint answers 429 when
+/// asked more often; 15 minute freshness needs no more than this.
+const POLL_INTERVAL: Duration = Duration::from_secs(300);
+
 const PANEL_WIDTH: CGFloat = 720.0;
 const PANEL_HEIGHT: CGFloat = 860.0;
 const MIN_PANEL_HEIGHT: CGFloat = 420.0;
@@ -46,6 +51,48 @@ fn with_state<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
     })
 }
 
+/// Quit, but not in the middle of a seat renewal. Off the main thread: the
+/// wait is as long as the one renewal that is under way.
+pub fn quit_when_idle() {
+    std::thread::spawn(|| tower_refresh::exit_when_idle(0));
+}
+
+/// User-initiated Keychain re-trust, followed by one immediate refresh when
+/// the read is permitted. The store clone is taken on the main thread because
+/// UiState is thread-local; Keychain and network work then stay off it.
+pub fn retrust_and_refresh() {
+    let store = with_state(|state| state.store.clone());
+    std::thread::spawn(move || {
+        let Some(store) = store else { return };
+        let trusted = tower_refresh::retrust(&store).map(|_| ());
+        if trusted.is_ok() {
+            let _ = tower_refresh::refresh_active(&store);
+        }
+        note("re-trust", trusted.err());
+    });
+}
+
+/// What a button the person pressed could not do, by name, until it works. Shown
+/// in the attention strip: stderr is nowhere for a menu bar app.
+static NOTES: std::sync::Mutex<Vec<(&str, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn note(name: &'static str, why: Option<String>) {
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    notes.retain(|(n, _)| *n != name);
+    if let Some(why) = why {
+        eprintln!("tower: {name}: {why}");
+        notes.push((name, why));
+    }
+}
+
+pub fn notes() -> Vec<(&'static str, String)> {
+    NOTES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn store() -> Option<Store> {
+    with_state(|state| state.store.clone())
+}
+
 // The click target for the status item and panel buttons. All state lives
 // in the thread-local above; these methods are pure message forwarders.
 define_class!(
@@ -61,16 +108,12 @@ define_class!(
 
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: &NSObject) {
-            std::process::exit(0);
+            quit_when_idle();
         }
 
         #[unsafe(method(retrust:))]
         fn retrust(&self, _sender: &NSObject) {
-            // The one place a dialog may appear, matching the panel's own
-            // re-trust button semantics: interaction allowed, user-initiated.
-            std::thread::spawn(|| {
-                let _ = tower_keychain::seats::read_seats(true);
-            });
+            retrust_and_refresh();
         }
 
         #[unsafe(method(forget:))]
@@ -78,20 +121,12 @@ define_class!(
             // The panel's Forget button: delete every Tower-owned seat item.
             // Destructive and user-initiated, exactly the MCP forget tool's
             // semantics; keychain work stays off the main thread.
-            std::thread::spawn(|| {
-                let Ok(readout) = tower_keychain::seats::read_seats(false) else { return };
-                let mut coords: Vec<(String, String)> = readout
-                    .records
-                    .iter()
-                    .map(|r| (r.service.clone(), r.account.clone()))
-                    .collect();
-                for u in &readout.unreadable {
-                    coords.push((u.service.clone(), u.account.clone()));
-                }
-                coords.sort();
-                coords.dedup();
-                for (service, account) in coords {
-                    let _ = tower_keychain::seats::remove_seat(&service, &account, tower_keychain::seats::OWNERSHIP_MARKER);
+            let store = with_state(|state| state.store.clone());
+            std::thread::spawn(move || {
+                if let Some(store) = store {
+                    if let Err(e) = tower_refresh::forget_seats(&store) {
+                        eprintln!("tower: Forget did not finish: {e}");
+                    }
                 }
             });
         }
@@ -207,7 +242,7 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
         .load()
         .map(|o| o.accounts.into_values().collect())
         .unwrap_or_default();
-    let active_email = tower_keychain::login_account_name();
+    let active_email = state.store.load_active_seat().map(|s| s.email);
     let active = accounts.iter().find(|a| {
         a.kind() == tower_core::Provider::Claude
             && active_email
@@ -233,7 +268,44 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
 
 /// Entry point. Boots the application, installs the status item, starts the
 /// store-watch timer and the background refresh loop, then runs forever.
+/// The Swift app's bundle ids: the private build's and the public one's.
+const SWIFT_BUNDLE_IDS: [&str; 2] = ["ai.yonatan-hq.claude-limits", "ai.yonyon.tower"];
+
+/// Which Swift Tower runs now, by bundle id. The Swift build installed here
+/// also flocks `.gui-instance.lock`, which `claim_gui` takes; an older Swift
+/// build checks only bundle ids and pids, and this is the matching check.
+fn swift_tower_running(live_pids: impl Fn(&str) -> Vec<i32>) -> Option<&'static str> {
+    SWIFT_BUNDLE_IDS.into_iter().find(|id| !live_pids(id).is_empty())
+}
+
+fn live_pids(bundle_id: &str) -> Vec<i32> {
+    let apps = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        &NSString::from_str(bundle_id),
+    );
+    apps.iter()
+        .filter(|app| !app.isTerminated())
+        .map(|app| app.processIdentifier())
+        .filter(|pid| *pid != std::process::id() as i32)
+        .collect()
+}
+
 pub fn run(store: Store) -> Result<(), String> {
+    // A demo store shares no seat and no file with the real app, so the demo
+    // panel may run beside it.
+    if let Some(id) = swift_tower_running(live_pids).filter(|_| !store.dir.demo) {
+        eprintln!("the Swift Tower ({id}) is running; tower-rs is already running in its place");
+        return Ok(());
+    }
+    // Two menu bar apps would poll and renew twice. Being the second one is a
+    // clean end, not a failure: launchd restarts a login item only on failure.
+    let _instance = match store.claim_gui() {
+        tower_store::GuiClaim::Busy => {
+            eprintln!("tower-rs is already running in the menu bar");
+            return Ok(());
+        }
+        tower_store::GuiClaim::Held(locks) => locks,
+        tower_store::GuiClaim::Failed(why) => return Err(format!("cannot take the instance lock: {why}")),
+    };
     let mtm = MainThreadMarker::new().ok_or("the UI must boot on the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -309,13 +381,27 @@ pub fn run(store: Store) -> Result<(), String> {
     // atomic store file as the only handoff. Never touches AppKit.
     let refresh_store = store.clone();
     std::thread::spawn(move || loop {
-        let report = tower_refresh::refresh_active(&refresh_store);
-        let _ = report;
-        std::thread::sleep(Duration::from_secs(60));
+        let _ = tower_refresh::refresh_all(&refresh_store);
+        std::thread::sleep(POLL_INTERVAL);
     });
 
     // Silence unused-import warnings in builds where some pieces are cfg'd.
     let _ = mpsc::channel::<()>();
     app.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_swift_build_keeps_the_rust_app_from_starting() {
+        assert_eq!(swift_tower_running(|_| vec![]), None);
+        assert_eq!(swift_tower_running(|id| if id == "ai.yonyon.tower" { vec![42] } else { vec![] }), Some("ai.yonyon.tower"));
+        assert_eq!(
+            swift_tower_running(|id| if id == "ai.yonatan-hq.claude-limits" { vec![7] } else { vec![] }),
+            Some("ai.yonatan-hq.claude-limits")
+        );
+    }
 }

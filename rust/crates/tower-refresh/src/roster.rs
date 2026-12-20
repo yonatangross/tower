@@ -66,8 +66,8 @@ pub struct Failure {
     pub message: String,
 }
 
-/// The observation one cycle produces. Persist decisions (writes, drops) are
-/// the caller's; the loop itself is pure over its two injected closures.
+/// The observation one cycle produces. The loop itself is pure over its
+/// injected closures.
 pub struct Observation {
     pub successes: Vec<Success>,
     pub failures: Vec<Failure>,
@@ -76,8 +76,10 @@ pub struct Observation {
     pub verified_active_email: Option<String>,
     /// email -> why renewal failed, for rows that then read expired.
     pub renewal_failures: Vec<(String, String)>,
-    /// Seats the cycle renewed, so the caller persists the new pairs.
+    /// Seats the cycle renewed, each saved before the walk went on.
     pub renewed: Vec<RenewedPair>,
+    /// Services of renewed seats whose new pair did not save, and why.
+    pub unsaved: Vec<(String, String)>,
     /// Seats whose refresh token the server declared dead; the caller drops
     /// the token so the loop stops asking.
     pub rejected: Vec<RosterCredential>,
@@ -118,11 +120,30 @@ pub fn collect(
     fetch: &dyn Fn(&RosterCredential) -> FetchResult,
     renew: &dyn Fn(&RosterCredential) -> RenewReply,
 ) -> Observation {
+    collect_holding(credentials, now_unix, fetch, renew, &|_| None, &[])
+}
+
+/// `collect`, never renewing the seats in `held`: their refresh token may
+/// still be the Swift app's, and spending it here signs the seat out there.
+/// A held seat is read while its access token lasts, then says why it stopped.
+///
+/// `save` stores a renewed pair, or says why it did not. It runs before anything
+/// else does: the old refresh token is spent, so until the new one is stored the
+/// sign-in exists only in this process.
+pub fn collect_holding(
+    credentials: &[RosterCredential],
+    now_unix: f64,
+    fetch: &dyn Fn(&RosterCredential) -> FetchResult,
+    renew: &dyn Fn(&RosterCredential) -> RenewReply,
+    save: &dyn Fn(&RenewedPair) -> Option<String>,
+    held: &[String],
+) -> Observation {
     let mut successes = Vec::new();
     let mut failures = Vec::new();
     let mut expired = Vec::new();
     let mut renewal_failures: Vec<(String, String)> = Vec::new();
     let mut renewed_pairs: Vec<RenewedPair> = Vec::new();
+    let mut unsaved: Vec<(String, String)> = Vec::new();
     let mut rejected: Vec<RosterCredential> = Vec::new();
     let mut active_email: Option<String> = None;
     let mut verified_active_email: Option<String> = None;
@@ -153,7 +174,17 @@ pub fn collect(
             if renewed_this_cycle || !renewal_can_attempt(&cred.as_seat(), active) {
                 return false;
             }
+            if let Some(email) = cred
+                .email_hint
+                .as_ref()
+                .filter(|e| held.iter().any(|h| h.eq_ignore_ascii_case(e)))
+            {
+                renewed_this_cycle = true;
+                renewal_failures.push((email.clone(), HELD_NOTE.to_string()));
+                return false;
+            }
             renewed_this_cycle = true;
+            let _unbroken = crate::unbroken();
             match renew(cred) {
                 RenewReply::Renewed {
                     access_token,
@@ -161,7 +192,7 @@ pub fn collect(
                     scopes,
                     expires_at_unix,
                 } => {
-                    renewed_pairs.push(RenewedPair {
+                    let pair = RenewedPair {
                         service: cred.service.clone(),
                         email_hint: cred.email_hint.clone(),
                         previous_access_token: cred.access_token.clone(),
@@ -171,7 +202,11 @@ pub fn collect(
                         expires_at_unix,
                         subscription_type: cred.subscription_type.clone(),
                         rate_limit_tier: cred.rate_limit_tier.clone(),
-                    });
+                    };
+                    if let Some(why) = save(&pair) {
+                        unsaved.push((pair.service.clone(), why));
+                    }
+                    renewed_pairs.push(pair);
                     cred.access_token = access_token;
                     cred.refresh_token = Some(refresh_token);
                     cred.scopes = scopes;
@@ -262,9 +297,12 @@ pub fn collect(
         verified_active_email,
         renewal_failures,
         renewed: renewed_pairs,
+        unsaved,
         rejected,
     }
 }
+
+pub const HELD_NOTE: &str = "renewal held: the Swift app may still use this seat's refresh token; `tower-rs switch-final` lets this app renew it";
 
 /// Reconcile the roster rows against one observation. Every Claude row first
 /// reads needs-login (an inactive account has no fetchable token), then the
@@ -368,6 +406,15 @@ pub fn decode_seat_payload(data: &[u8]) -> Option<RosterCredential> {
         scopes,
         is_cli: false,
     })
+}
+
+/// The seat in one keychain item, if it is exactly the one the item names, service
+/// and account, letter for letter. The renewal hold goes by the name, a renewal by the
+/// content, and the save by the service: where they differ a token would be spent and
+/// then have nowhere to go.
+pub fn seat_in(item: &tower_keychain::seats::SeatRecord) -> Option<RosterCredential> {
+    decode_seat_payload(&item.data)
+        .filter(|seat| seat.email_hint.as_deref() == Some(&item.account) && seat.service == item.service)
 }
 
 /// Rewrite one seat payload after a renewal, preserving the metadata the
@@ -556,6 +603,67 @@ mod tests {
         assert_eq!(obs.renewed.len(), 1);
         assert_eq!(obs.renewed[0].previous_access_token, "seat-token");
         assert_eq!(obs.renewed[0].new_access_token, "fresh-token");
+    }
+
+    /// A renewed pair lives only in this process until it is saved, so nothing,
+    /// not even the same seat's own reading, comes before the save.
+    #[test]
+    fn a_renewed_seat_is_saved_before_anything_else_happens() {
+        let creds = vec![
+            cli_cred("live@x.com", "cli-token"),
+            seat_cred("one@x.com", "one-old", NOW - 60.0),
+            seat_cred("two@x.com", "two-old", NOW - 60.0),
+        ];
+        let log = std::cell::RefCell::new(Vec::new());
+        let obs = collect_holding(
+            &creds,
+            NOW,
+            &|c| {
+                log.borrow_mut().push(format!("read {}", c.access_token));
+                usage_ok(c.email_hint.as_deref().unwrap())
+            },
+            &|c| {
+                log.borrow_mut().push(format!("renew {}", c.access_token));
+                RenewReply::Renewed {
+                    access_token: c.access_token.replace("old", "new"),
+                    refresh_token: "r".into(),
+                    scopes: vec![],
+                    expires_at_unix: NOW + 28_800.0,
+                }
+            },
+            &|pair| {
+                log.borrow_mut().push(format!("save {}", pair.new_access_token));
+                (pair.new_access_token == "two-new").then(|| "no".to_string())
+            },
+            &[],
+        );
+        assert_eq!(
+            *log.borrow(),
+            ["read cli-token", "renew one-old", "save one-new", "read one-new", "renew two-old", "save two-new", "read two-new"]
+        );
+        assert_eq!(obs.renewed.len(), 2);
+        assert_eq!(obs.unsaved, [(creds[2].service.clone(), "no".to_string())]);
+    }
+
+    #[test]
+    fn a_held_seat_is_never_renewed_and_says_why() {
+        let creds = vec![
+            cli_cred("live@x.com", "cli-token"),
+            seat_cred("other@x.com", "seat-token", NOW - 60.0),
+        ];
+        let obs = collect_holding(
+            &creds,
+            NOW,
+            &|_cred| usage_ok("live@x.com"),
+            &|_| panic!("a held seat's refresh token was spent"),
+            &|_| panic!("nothing to save"),
+            &["OTHER@x.com".to_string()],
+        );
+        assert!(obs.renewed.is_empty());
+        assert_eq!(obs.expired.len(), 1);
+        let mut rows = std::collections::HashMap::new();
+        apply(&obs, &mut rows, NOW);
+        assert!(rows["other@x.com"].last_error.as_deref().unwrap().contains("switch-final"));
     }
 
     #[test]

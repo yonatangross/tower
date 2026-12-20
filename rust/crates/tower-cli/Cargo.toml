@@ -17,5 +17,8 @@ tower-keychain = { path = "../tower-keychain" }
 tower-providers = { path = "../tower-providers" }
 tower-refresh = { path = "../tower-refresh" }
 tower-ui = { path = "../tower-ui" }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+plist = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
