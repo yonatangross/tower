@@ -223,7 +223,14 @@ pub fn hero_sentence(
             None => format!("{} is past the switch line", a.nickname),
         },
         (_, Some(a)) => {
-            let why = if a.needs_login() { " (Tower lost its key: log in again)" } else { "" };
+            // A key macOS will not open is mended by re-trust; only a seat the
+            // provider refused, or one with no key left, needs a login.
+            let blocked = a.last_error.as_deref().is_some_and(|e| e.contains("unreadable ("));
+            let why = match (a.needs_login(), blocked) {
+                (true, true) => " (macOS blocks its key: press re-trust)",
+                (true, false) => " (log in again)",
+                _ => "",
+            };
             match a.captured_at {
                 Some(t) => format!(
                     "{} has no live reading{} · last one {} ago",
@@ -280,6 +287,7 @@ pub fn build_feed(
         let week_frac = live(a.trust_weekly(now)).then(|| a.effective_weekly(now).0).flatten().map(|u| u / 100.0);
         let multiple = burn_multiple(burn.as_ref());
         let five_note = match (five_frac, multiple) {
+            (None, _) if a.five_hour_unreported(now) => "5h not reported".to_string(),
             (None, _) => "no live reading".to_string(),
             (_, Some(m)) if m >= 1.15 => format!("burning {:.1}x even", m),
             (_, Some(_)) => "even pace, calm".to_string(),
@@ -677,16 +685,54 @@ mod tests {
         assert!(feed.sentence.contains("22m"), "{}", feed.sentence);
     }
 
-    /// A fresh capture can still be CAN'T TELL when Tower lost the seat's key;
+    /// A fresh capture can still be CAN'T TELL when the provider refused the seat;
     /// the sentence gives that reason, or "last one 9m ago" reads like a bug.
     #[test]
     fn cant_tell_says_when_the_seat_needs_a_login() {
         let now = 1_000_000.0;
         let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
-        a.last_error = Some(format!("{} Keychain item unreadable (-25293)", tower_core::snapshot::NEEDS_LOGIN_TEXT));
+        a.last_error = Some(tower_core::snapshot::NEEDS_LOGIN_TEXT.to_string());
         let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
         assert_eq!(feed.verdict, "canttell");
         assert!(feed.sentence.contains("log in again"), "{}", feed.sentence);
+    }
+
+    /// yaig on 2026-12-21: the week live at 65 % used, the 5h window absent
+    /// from the reply. The week answers, and the 5h row says why it is empty.
+    #[test]
+    fn a_live_week_without_a_5h_window_still_gives_the_verdict() {
+        let now = 819_504_917.7;
+        let mut a = seat("a@x", "yaig", Some(65.0), 0.0, now);
+        a.weekly_resets_at = Some(820_033_200.0);
+        a.captured_at = Some(819_504_867.1);
+        a.read_at = None;
+        a.five_hour_pct = None;
+        a.five_hour_resets_at = None;
+        a.scoped = vec![tower_core::ScopedLimit {
+            label: "Fable".to_string(),
+            percent: Some(0.0),
+            resets_at: Some(820_033_200.0),
+            reset: None,
+        }];
+        let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
+        assert_eq!(feed.verdict, "yes");
+        assert!(!feed.sentence.contains("no live reading"), "{}", feed.sentence);
+        let card = feed.active.expect("card");
+        assert_eq!(card.room_pct, Some(35.0));
+        assert_eq!(card.week_frac, Some(0.65));
+        assert_eq!(card.five_frac, None);
+        assert_eq!(card.five_note, "5h not reported");
+    }
+
+    /// macOS refusing the seat's key is mended by re-trust, not by a login.
+    #[test]
+    fn a_blocked_key_asks_for_a_re_trust() {
+        let now = 1_000_000.0;
+        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        a.last_error = Some("needs login: Keychain item Tower-seat-a@x unreadable (-25293); the Claude Code login reads it again once you sign in there".into());
+        let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
+        assert!(feed.sentence.contains("press re-trust"), "{}", feed.sentence);
+        assert!(!feed.sentence.contains("log in"), "{}", feed.sentence);
     }
 
     /// Cursor was connected once (there is a reading, now old), so "never
