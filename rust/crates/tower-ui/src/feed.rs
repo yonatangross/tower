@@ -581,27 +581,27 @@ mod tests {
     fn switch_verdict_carries_target() {
         let now = 1_000_000.0;
         let accounts = vec![
-            seat("a@x", "y2g", Some(90.0), 86400.0, now),
-            seat("b@x", "yai2g", Some(5.0), 400000.0, now),
+            seat("a@x", "work", Some(90.0), 86400.0, now),
+            seat("b@x", "spare", Some(5.0), 400000.0, now),
         ];
-        let advice = Advice::SwitchTo { nick: "yai2g".to_string(), pct: Some(95.0) };
+        let advice = Advice::SwitchTo { nick: "spare".to_string(), pct: Some(95.0) };
         let feed = build_feed(&accounts, "a@x", &[], Some(&advice), true, vec![], now);
         assert_eq!(feed.verdict, "switch");
-        assert_eq!(feed.switch_target.as_deref(), Some("yai2g"));
+        assert_eq!(feed.switch_target.as_deref(), Some("spare"));
         let json = serde_json::to_string(&feed).unwrap();
-        assert!(json.contains("\"switchTarget\":\"yai2g\""));
+        assert!(json.contains("\"switchTarget\":\"spare\""));
     }
 
     #[test]
     fn lanes_sorted_by_reset_and_capped_marked() {
         let now = 1_000_000.0;
         let accounts = vec![
-            seat("a@x", "yaig", Some(97.0), 3.0 * 86400.0, now),
-            seat("b@x", "y2g", Some(30.0), 86400.0, now),
+            seat("a@x", "main", Some(97.0), 3.0 * 86400.0, now),
+            seat("b@x", "work", Some(30.0), 86400.0, now),
         ];
         let feed = build_feed(&accounts, "", &[], None, true, vec![], now);
         assert_eq!(feed.lanes.len(), 2);
-        assert_eq!(feed.lanes[0].nick, "y2g", "sooner reset first");
+        assert_eq!(feed.lanes[0].nick, "work", "sooner reset first");
         assert!(feed.lanes[1].capped);
         assert!(!feed.lanes[0].capped);
         assert!(feed.lanes[0].label.contains("32% left") || feed.lanes[0].label.contains("70% left")
@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn unknown_never_zero_in_json() {
         let now = 1_000_000.0;
-        let mut blind = seat("a@x", "y2g", None, 86400.0, now);
+        let mut blind = seat("a@x", "work", None, 86400.0, now);
         blind.captured_at = None;
         blind.read_at = None;
         let feed = build_feed(&[blind], "a@x", &[], None, true, vec![], now);
@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn cursor_attention_when_unconnected() {
         let now = 1_000_000.0;
-        let accounts = vec![seat("a@x", "y2g", Some(30.0), 86400.0, now)];
+        let accounts = vec![seat("a@x", "work", Some(30.0), 86400.0, now)];
         let feed = build_feed(&accounts, "a@x", &[], None, false, vec![], now);
         let cur = feed.attention.iter().find(|t| t.text.contains("cursor")).expect("cursor attention");
         assert_eq!(cur.action.as_ref().unwrap().verb, "connect-cursor");
@@ -660,7 +660,7 @@ mod tests {
     #[test]
     fn a_stale_active_seat_draws_no_bar_and_no_headroom() {
         let now = 1_000_000.0;
-        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        let mut a = seat("a@x", "main", Some(40.0), 6.0 * 86400.0, now);
         a.captured_at = Some(now - 3600.0);
         a.read_at = Some(now - 3600.0);
         let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
@@ -677,11 +677,11 @@ mod tests {
     #[test]
     fn cant_tell_names_the_seat_without_a_reading() {
         let now = 1_000_000.0;
-        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        let mut a = seat("a@x", "main", Some(40.0), 6.0 * 86400.0, now);
         a.captured_at = Some(now - 1320.0);
         let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
         assert_eq!(feed.verdict, "canttell");
-        assert!(feed.sentence.starts_with("yaig "), "{}", feed.sentence);
+        assert!(feed.sentence.starts_with("main "), "{}", feed.sentence);
         assert!(feed.sentence.contains("22m"), "{}", feed.sentence);
     }
 
@@ -690,36 +690,34 @@ mod tests {
     #[test]
     fn cant_tell_says_when_the_seat_needs_a_login() {
         let now = 1_000_000.0;
-        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        let mut a = seat("a@x", "main", Some(40.0), 6.0 * 86400.0, now);
         a.last_error = Some(tower_core::snapshot::NEEDS_LOGIN_TEXT.to_string());
         let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
         assert_eq!(feed.verdict, "canttell");
         assert!(feed.sentence.contains("log in again"), "{}", feed.sentence);
     }
 
-    /// yaig on 2026-12-21: the week live at 65 % used, the 5h window absent
-    /// from the reply. The week answers, and the 5h row says why it is empty.
+    /// The week is live and the 5h window is absent from the reply. The week answers, and the 5h row says why it is empty.
     #[test]
     fn a_live_week_without_a_5h_window_still_gives_the_verdict() {
-        let now = 819_504_917.7;
-        let mut a = seat("a@x", "yaig", Some(65.0), 0.0, now);
-        a.weekly_resets_at = Some(820_033_200.0);
-        a.captured_at = Some(819_504_867.1);
+        let now = 1_000_000.0;
+        let mut a = seat("a@x", "main", Some(20.0), 4.0 * 86400.0, now);
+        a.captured_at = Some(now - 50.0);
         a.read_at = None;
         a.five_hour_pct = None;
         a.five_hour_resets_at = None;
         a.scoped = vec![tower_core::ScopedLimit {
             label: "Fable".to_string(),
             percent: Some(0.0),
-            resets_at: Some(820_033_200.0),
+            resets_at: a.weekly_resets_at,
             reset: None,
         }];
         let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
         assert_eq!(feed.verdict, "yes");
         assert!(!feed.sentence.contains("no live reading"), "{}", feed.sentence);
         let card = feed.active.expect("card");
-        assert_eq!(card.room_pct, Some(35.0));
-        assert_eq!(card.week_frac, Some(0.65));
+        assert_eq!(card.room_pct, Some(80.0));
+        assert_eq!(card.week_frac, Some(0.2));
         assert_eq!(card.five_frac, None);
         assert_eq!(card.five_note, "5h not reported");
     }
@@ -728,7 +726,7 @@ mod tests {
     #[test]
     fn a_blocked_key_asks_for_a_re_trust() {
         let now = 1_000_000.0;
-        let mut a = seat("a@x", "yaig", Some(62.0), 6.0 * 86400.0, now);
+        let mut a = seat("a@x", "main", Some(40.0), 6.0 * 86400.0, now);
         a.last_error = Some("needs login: Keychain item Tower-seat-a@x unreadable (-25293); the Claude Code login reads it again once you sign in there".into());
         let feed = build_feed(&[a], "a@x", &[], None, true, vec![], now);
         assert!(feed.sentence.contains("press re-trust"), "{}", feed.sentence);
@@ -740,8 +738,8 @@ mod tests {
     #[test]
     fn a_cursor_read_before_is_not_never_connected() {
         let now = 1_000_000.0;
-        let claude = seat("a@x", "yaig", Some(30.0), 86400.0, now);
-        let mut cur = seat("c@x", "y2g", Some(0.0), -86400.0, now);
+        let claude = seat("a@x", "main", Some(30.0), 86400.0, now);
+        let mut cur = seat("c@x", "work", Some(0.0), -86400.0, now);
         cur.provider = Some(Provider::Cursor);
         cur.captured_at = Some(now - 60.0 * 86400.0);
         let feed = build_feed(&[claude.clone(), cur], "a@x", &[], None, false, vec![], now);
@@ -760,13 +758,13 @@ mod tests {
     fn a_seat_past_its_reset_reads_refilled_and_sorts_last() {
         let now = 1_000_000.0;
         let accounts = vec![
-            seat("a@x", "y1g", Some(0.0), -7200.0, now),
-            seat("b@x", "yai1g", Some(40.0), 86400.0, now),
-            seat("c@x", "yg", Some(40.0), 3.0 * 86400.0, now),
+            seat("a@x", "side", Some(0.0), -7200.0, now),
+            seat("b@x", "team", Some(40.0), 86400.0, now),
+            seat("c@x", "home", Some(40.0), 3.0 * 86400.0, now),
         ];
         let feed = build_feed(&accounts, "b@x", &[], None, true, vec![], now);
         let order: Vec<&str> = feed.lanes.iter().map(|l| l.nick.as_str()).collect();
-        assert_eq!(order, ["yai1g", "yg", "y1g"]);
+        assert_eq!(order, ["team", "home", "side"]);
         assert!(feed.lanes[2].label.starts_with("refilled "), "{}", feed.lanes[2].label);
     }
 
@@ -805,7 +803,7 @@ mod tests {
     #[test]
     fn hero_sentence_is_time_words() {
         let now = 1_000_000.0;
-        let a = seat("b@x", "yai2g", Some(5.0), 4.0 * 86400.0, now);
+        let a = seat("b@x", "spare", Some(5.0), 4.0 * 86400.0, now);
         let s = hero_sentence("yes", Some(&a), None, now);
         assert!(s.contains("days") || s.contains("day"), "got {}", s);
         assert!(!s.contains('%'), "hero never speaks percents: {}", s);
