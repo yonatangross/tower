@@ -190,6 +190,9 @@ function pace(el,fracUsed,evenFrac,note){
   $(el+"dot").style.display=fracUsed==null?"none":"";
 }
 
+/* Why a credit row is typed and not read, on hover. */
+const CREDIT_NOTE={jev:"typed by hand, TypeSafe has no balance API"};
+
 let lastFeedJson="";
 let lastPanelHeight=0;
 function postPanelHeight(){
@@ -260,7 +263,7 @@ window.towerUpdate=function(feed){
     const usd=c.usd==null?'<span style="color:var(--unk)">?</span>':"$"+c.usd.toFixed(2);
     const needsEntry=c.usd==null||(c.asOf||"").includes("stale");
     const ebtn=needsEntry?`<button data-act="enter-${c.name}" style="margin-left:8px">${c.usd==null?"enter":"update"}</button>`:"";
-    return `<div class="crow"><span class="cname">${c.name}</span><div class="ctrack"><div class="cfill ${cls}" style="width:${frac*100}%"></div><div class="ctick t10" style="left:${t10}%"></div><div class="ctick t5" style="left:${t5}%"></div></div><span class="cusd">${usd}</span><span class="casof">${c.asOf||""}</span>${ebtn}</div>`;
+    return `<div class="crow"${CREDIT_NOTE[c.name]?` title="${CREDIT_NOTE[c.name]}"`:""}><span class="cname">${c.name}</span><div class="ctrack"><div class="cfill ${cls}" style="width:${frac*100}%"></div><div class="ctick t10" style="left:${t10}%"></div><div class="ctick t5" style="left:${t5}%"></div></div><span class="cusd">${usd}</span><span class="casof">${c.asOf||""}</span>${ebtn}</div>`;
   }).join("");
 
   const MONOCOLOR={claude:"#d4825a",codex:"#3aa89e",cursor:"#8a8a92",openrouter:"#5a7dd4",agy:"#6a6ad4",typesafe:"#d46a9c",muse:"#9c6ad4",devin:"#4ab8a0",pi:"#a0785a"};
