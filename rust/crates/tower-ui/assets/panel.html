@@ -72,8 +72,10 @@ body{
 #week{margin-top:20px}
 #weektitle{font-size:12px;font-weight:700;letter-spacing:1.2px;color:var(--tx3);text-transform:uppercase}
 #weeksub{color:var(--tx3);font-size:12px;margin-top:2px}
-#daygrid{display:flex;margin:10px 0 0 112px;position:relative}
-#daygrid span{flex:1;font-size:10.5px;color:var(--tx3);font-weight:600}
+/* Same left edge and width as .lane .ltrack, so a label and a dot at the same
+   time line up. Each label sits at its local midnight (feed.days[].frac). */
+#daygrid{margin:10px 0 0 104px;position:relative;height:14px}
+#daygrid span{position:absolute;top:0;font-size:10.5px;color:var(--tx3);font-weight:600;border-left:1px solid var(--line);padding-left:3px;line-height:14px}
 .lane{display:flex;align-items:center;height:28px}
 .lane .lname{width:104px;font-size:13px;font-weight:600;color:var(--tx2);text-align:right;padding-right:8px}
 .lane .ltrack{flex:1;position:relative;height:22px}
@@ -171,14 +173,13 @@ body{
 
 <script>
 const $=id=>document.getElementById(id);
-const DAYS=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
-function weekdayGrid(){
-  const now=new Date(),out=[];
-  for(let i=0;i<7;i++){const d=new Date(now.getTime()+i*86400000);out.push(DAYS[d.getDay()])}
-  $("daygrid").innerHTML=out.map(d=>`<span>${d}</span>`).join("");
+/* The day labels come from the feed (local midnights on the dots' scale).
+   Until the first feed, nothing: an evenly spaced guess put a refill under
+   the wrong day. */
+function weekdayGrid(days){
+  $("daygrid").innerHTML=(days||[]).map(d=>`<span style="left:${Math.max(0,Math.min(1,d.frac))*100}%">${d.label}</span>`).join("");
 }
-weekdayGrid();
 
 function pace(el,fracUsed,evenFrac,note){
   const f=Math.max(0,Math.min(1,fracUsed==null?0:fracUsed));
@@ -239,12 +240,13 @@ window.towerUpdate=function(feed){
     pace("fw",a.weekFrac,a.weekEven,a.weekNote);
   }else{$("card").style.display="none"}
 
+  weekdayGrid(feed.days);
   const lanes=feed.lanes||[];
   $("lanes").innerHTML=lanes.map(l=>{
     const x=(Math.max(0,Math.min(1,l.resetFrac))*100);
     const cls="lane"+(l.capped?" capped":"")+(l.inUse?" active":"");
     const labelStyle=x<=62?`left:calc(${x}% + 12px)`:`right:calc(${100-x}% + 12px)`;
-    const dot=l.resetFrac==null?"":`<div class="ldot" style="left:${x}%"></div><div class="llabel" style="${labelStyle}">${l.label||""}</div>`;
+    const dot=l.resetFrac==null?(l.label?`<div class="llabel" style="left:12px">${l.label}</div>`:""):`<div class="ldot" style="left:${x}%"></div><div class="llabel" style="${labelStyle}">${l.label||""}</div>`;
     return `<div class="${cls}"><span class="lname">${l.nick}${l.model?`<span class="mtag">${l.model}</span>`:""}</span><div class="ltrack"><div class="lnow"></div><div class="lrule"></div>${dot}</div></div>`;
   }).join("");
 

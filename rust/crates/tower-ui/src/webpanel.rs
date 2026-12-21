@@ -109,13 +109,7 @@ fn handle_verb(verb: &str) {
                         _ => ("", ""),
                     };
                     if !bal.is_empty() && usd >= 0.0 {
-                        let now = tower_core::snapshot::apple_now() as i64;
-                        let today = time::OffsetDateTime::from_unix_timestamp(now)
-                            .map(|dt| {
-                                let d = dt.date();
-                                format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
-                            })
-                            .unwrap_or_default();
+                        let today = entry_day(tower_core::snapshot::apple_now(), local_offset());
                         tower_keychain::prefs::write_double(bal, usd);
                         tower_keychain::prefs::write_string(asof, &today);
                     }
@@ -123,6 +117,42 @@ fn handle_verb(verb: &str) {
             }
         }
         _ => {}
+    }
+}
+
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
+}
+
+/// The as-of day written beside a credit entry, from Tower's clock (seconds
+/// since 2001, Apple's reference date). The local day, because the Swift app
+/// writes the local day to the same key.
+pub(crate) fn entry_day(now: tower_core::AppleTime, offset: time::UtcOffset) -> String {
+    local_date(now, offset)
+        .map(|d| format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day()))
+        .unwrap_or_default()
+}
+
+fn local_date(now: tower_core::AppleTime, offset: time::UtcOffset) -> Option<time::Date> {
+    let unix = tower_core::snapshot::apple_to_unix(now);
+    let utc = time::OffsetDateTime::from_unix_timestamp(unix as i64).ok()?;
+    Some(utc.to_offset(offset).date())
+}
+
+/// Days between the Unix and Apple epochs (978,307,200 s).
+const EPOCH_GAP_DAYS: i64 = 11_323;
+
+/// Entries the panel saved before the fix above sit exactly 11,323 days early
+/// (1995 for a 2026 entry). Tower did not exist before 2001, so a day before
+/// that can only be this bug, and moving it forward by the epoch gap gives back
+/// the day the entry was really made. Any other string passes through.
+pub(crate) fn repair_entry_day(iso: &str) -> String {
+    let fmt = time::macros::format_description!("[year]-[month]-[day]");
+    match time::Date::parse(iso, fmt) {
+        Ok(d) if d.year() < 2001 => (d + time::Duration::days(EPOCH_GAP_DAYS))
+            .format(fmt)
+            .unwrap_or_else(|_| iso.to_string()),
+        _ => iso.to_string(),
     }
 }
 
@@ -253,7 +283,8 @@ fn read_credits(now: f64) -> Vec<FeedCredit> {
         let asof = tower_keychain::prefs::read_string(asof_key);
         match (usd, asof) {
             (Some(u), Some(d)) => {
-                let age_words = credit_age_words(&d, now);
+                let d = repair_entry_day(&d);
+                let age_words = credit_age_words(&d, now, local_offset());
                 out.push(FeedCredit {
                     name: name.to_string(),
                     usd: Some(u),
@@ -280,22 +311,16 @@ fn read_credits(now: f64) -> Vec<FeedCredit> {
 
 /// Age of an ISO date entry in the words the attention strip keys on:
 /// past two weeks the word "stale" must appear, or the strip stays silent.
-fn credit_age_words(iso: &str, now: f64) -> String {
-    let parsed = time::Date::parse(iso, time::macros::format_description!("[year]-[month]-[day]"));
-    match parsed {
-        Ok(d) => {
-            let today_unix = tower_core::snapshot::apple_to_unix(now);
-            let entry_unix = d.midnight().assume_utc().unix_timestamp() as f64;
-            let days = (today_unix - entry_unix) / 86400.0;
-            if days > 14.0 {
-                format!("{:.0}w stale", days / 7.0)
-            } else if days >= 1.0 {
-                format!("{:.0}d old", days)
-            } else {
-                "today".to_string()
-            }
-        }
-        Err(_) => "age unknown".to_string(),
+fn credit_age_words(iso: &str, now: f64, offset: time::UtcOffset) -> String {
+    let entered = time::Date::parse(iso, time::macros::format_description!("[year]-[month]-[day]")).ok();
+    let (Some(entered), Some(today)) = (entered, local_date(now, offset)) else {
+        return "age unknown".to_string();
+    };
+    // Whole calendar days, the way the Swift app counts them.
+    match (today - entered).whole_days() {
+        d if d > 14 => format!("{:.0}w stale", d as f64 / 7.0),
+        d if d >= 1 => format!("{d}d old"),
+        _ => "today".to_string(),
     }
 }
 
@@ -308,7 +333,7 @@ mod tests {
         // An entry dated five weeks before now must carry the word the
         // attention strip matches on.
         let now = tower_core::snapshot::unix_to_apple(1_800_000_000.0);
-        let words = credit_age_words("2026-10-31", now);
+        let words = credit_age_words("2026-10-31", now, time::UtcOffset::UTC);
         assert!(words.contains("stale") || words.contains("old") || words.contains("age unknown")
             || words.contains("today"), "got {}", words);
     }
@@ -339,6 +364,51 @@ mod tests {
         assert_eq!(active.room_pct, None, "stale reading is unknown, not zero");
         assert!(!feed.lanes.is_empty(), "the week still lists the seats");
         assert!(feed.credits.is_empty());
+    }
+
+    /// The panel's credit editor wrote the day from Apple time read as Unix
+    /// time, 31 years early: an entry made on 2026-12-11 was saved as
+    /// 1995-12-11 and the row called itself 1619 weeks stale.
+    #[test]
+    fn a_credit_entered_today_is_dated_today() {
+        // 2026-12-21T00:30:00Z
+        let now = tower_core::snapshot::unix_to_apple(1_797_813_000.0);
+        assert_eq!(entry_day(now, time::UtcOffset::UTC), "2026-12-21");
+        assert_eq!(credit_age_words(&entry_day(now, time::UtcOffset::UTC), now, time::UtcOffset::UTC), "today");
+    }
+
+    /// The Swift app writes the local day to the same key, so this must too:
+    /// 00:30 on the 21st in Israel is still the 20th in UTC.
+    #[test]
+    fn a_credit_entered_after_local_midnight_carries_the_local_day() {
+        let israel = time::UtcOffset::from_hms(2, 0, 0).unwrap();
+        // 2026-12-20T22:30:00Z, 2026-12-21 00:30 in Israel.
+        let now = tower_core::snapshot::unix_to_apple(1_797_805_800.0);
+        assert_eq!(entry_day(now, israel), "2026-12-21");
+        assert_eq!(credit_age_words("2026-12-21", now, israel), "today");
+    }
+
+    /// Age counts local calendar days on both sides of UTC.
+    #[test]
+    fn credit_age_counts_local_calendar_days() {
+        let israel = time::UtcOffset::from_hms(2, 0, 0).unwrap();
+        let now = tower_core::snapshot::unix_to_apple(1_797_805_800.0);
+        assert_eq!(credit_age_words("2026-12-20", now, israel), "1d old");
+        // 2026-12-21T04:30:00Z is 23:30 on the 20th in UTC-5.
+        let west = time::UtcOffset::from_hms(-5, 0, 0).unwrap();
+        let now = tower_core::snapshot::unix_to_apple(1_797_827_400.0);
+        assert_eq!(entry_day(now, west), "2026-12-20");
+        assert_eq!(credit_age_words("2026-12-20", now, west), "today");
+    }
+
+    /// The entry already on disk from the bug reads as the day it was made.
+    #[test]
+    fn a_day_saved_by_the_epoch_bug_reads_as_the_real_day() {
+        assert_eq!(repair_entry_day("1995-12-11"), "2026-12-11");
+        assert_eq!(repair_entry_day("2026-12-11"), "2026-12-11");
+        assert_eq!(repair_entry_day("not a day"), "not a day");
+        let now = tower_core::snapshot::unix_to_apple(1_797_813_000.0);
+        assert_eq!(credit_age_words(&repair_entry_day("1995-12-11"), now, time::UtcOffset::UTC), "10d old");
     }
 
     #[test]
