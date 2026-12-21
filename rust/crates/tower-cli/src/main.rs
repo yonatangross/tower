@@ -164,6 +164,9 @@ fn main() {
                         readout.unreadable.len(),
                         readout.adopted.len()
                     );
+                    if let Some(left) = tower_refresh::retrust_leftover(&readout) {
+                        println!("{left}");
+                    }
                     exit(0);
                 }
                 Err(e) => {

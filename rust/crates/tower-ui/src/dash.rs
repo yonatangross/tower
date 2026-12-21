@@ -388,17 +388,17 @@ mod tests {
     #[test]
     fn switch_state_names_target_and_verdict() {
         let now = 1_000_000.0;
-        let active = seat("a@x", "y2g", Some(90.0), 86400.0, now);
-        let ready = seat("b@x", "yai2g", Some(5.0), 400000.0, now);
+        let active = seat("a@x", "work", Some(90.0), 86400.0, now);
+        let ready = seat("b@x", "spare", Some(5.0), 400000.0, now);
         let accounts = vec![active, ready];
         let advice = Advice::SwitchTo {
-            nick: "yai2g".to_string(),
+            nick: "spare".to_string(),
             pct: Some(95.0),
         };
         let model = assemble(&accounts, "a@x", &[], Some(&advice), 90.0, now);
         assert_eq!(model.headline.verdict, Verdict::Switch);
-        assert_eq!(model.headline.nick, "y2g");
-        assert_eq!(model.action, ActionLine::SwitchTo { nick: "yai2g".to_string() });
+        assert_eq!(model.headline.nick, "work");
+        assert_eq!(model.action, ActionLine::SwitchTo { nick: "spare".to_string() });
         let claude = model.sections.iter().find(|s| s.provider == Provider::Claude).unwrap();
         assert_eq!(claude.in_use, 1);
         assert_eq!(claude.ready, 1);
@@ -407,10 +407,10 @@ mod tests {
     #[test]
     fn yes_state_stays_and_counts() {
         let now = 1_000_000.0;
-        let active = seat("b@x", "yai2g", Some(5.0), 400000.0, now);
+        let active = seat("b@x", "spare", Some(5.0), 400000.0, now);
         let accounts = vec![active];
         let advice = Advice::Stay {
-            nick: "yai2g".to_string(),
+            nick: "spare".to_string(),
             pct: Some(5.0),
             next: None,
         };
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(
             model.action,
             ActionLine::StayOn {
-                nick: "yai2g".to_string(),
+                nick: "spare".to_string(),
                 resets_at: Some(now + 400000.0)
             }
         );
@@ -429,19 +429,19 @@ mod tests {
     #[test]
     fn capped_seat_feeds_the_countdown() {
         let now = 1_000_000.0;
-        let mut full = seat("c@x", "yaig", Some(97.0), 3.0 * 86400.0, now);
+        let mut full = seat("c@x", "main", Some(97.0), 3.0 * 86400.0, now);
         full.weekly_pct = Some(97.0);
         let accounts = vec![full];
         let model = assemble(&accounts, "", &[], None, 90.0, now);
         let cd = model.countdown.expect("a full seat with a future reset counts down");
-        assert_eq!(cd.nick, "yaig");
+        assert_eq!(cd.nick, "main");
         assert!((cd.seconds - 3.0 * 86400.0).abs() < 1.0);
     }
 
     #[test]
     fn unknown_never_zero() {
         let now = 1_000_000.0;
-        let mut blind = seat("a@x", "y2g", None, 86400.0, now);
+        let mut blind = seat("a@x", "work", None, 86400.0, now);
         blind.weekly_pct = None;
         blind.five_hour_pct = None;
         blind.captured_at = None;
@@ -477,9 +477,9 @@ mod tests {
     #[test]
     fn rings_order_claude_outer() {
         let now = 1_000_000.0;
-        let mut codex = seat("d@x", "yaig-codex", Some(50.0), 86400.0, now);
+        let mut codex = seat("d@x", "main-codex", Some(50.0), 86400.0, now);
         codex.provider = Some(Provider::Codex);
-        let claude = seat("a@x", "y2g", Some(30.0), 86400.0, now);
+        let claude = seat("a@x", "work", Some(30.0), 86400.0, now);
         let accounts = vec![codex, claude];
         let model = assemble(&accounts, "", &[], None, 90.0, now);
         let first = model.rings.first().unwrap();

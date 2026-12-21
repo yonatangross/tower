@@ -556,11 +556,13 @@ impl Service {
                                 "generatedAt": now,
                                 "readable": readout.records.len(),
                                 "unreadable": readout.unreadable.len(),
+                                "leftover": tower_refresh::retrust_leftover(&readout),
                             }),
                             &format!(
-                                "{} readable, {} unreadable",
+                                "{} readable, {} unreadable{}",
                                 readout.records.len(),
-                                readout.unreadable.len()
+                                readout.unreadable.len(),
+                                tower_refresh::retrust_leftover(&readout).map(|l| format!(". {l}")).unwrap_or_default()
                             ),
                         ))
                     }

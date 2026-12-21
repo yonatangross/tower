@@ -345,6 +345,34 @@ pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, Stri
     retrust_with(store, || tower_keychain::seats::read_seats(true), tower_keychain::seats::copy_seat)
 }
 
+/// What a Re-trust still leaves for the person, by seat and by the step that
+/// mends it, or None. Counting these as done is why it took several tries: the
+/// button said nothing, and the next poll was refused again.
+pub fn retrust_leftover(readout: &tower_keychain::seats::SeatReadout) -> Option<String> {
+    use tower_keychain::seats::NotKeptWhy;
+    let mut always_allow: Vec<&str> = readout.unreadable.iter().map(|u| u.account.as_str()).collect();
+    let mut said = Vec::new();
+    for seat in &readout.not_kept {
+        match &seat.why {
+            NotKeptWhy::StillRefused(_) => always_allow.push(&seat.account),
+            NotKeptWhy::WriteRefused(e) => {
+                said.push(format!("{} was read but not saved for the next read: {e}. Press re-trust again", seat.account))
+            }
+            NotKeptWhy::Gone => said.push(format!("{} is not in the keychain any more. Log in to that seat again", seat.account)),
+            NotKeptWhy::Changed => {
+                said.push(format!("{} changed while re-trust ran. Press re-trust again", seat.account))
+            }
+        }
+    }
+    if !always_allow.is_empty() {
+        said.insert(0, format!(
+            "macOS will not keep {} open for Tower. Press re-trust and choose Always Allow, not Allow",
+            always_allow.join(", ")
+        ));
+    }
+    (!said.is_empty()).then(|| said.join(". "))
+}
+
 /// Under the seat lock from the read to the last copy, so no poll sees a seat
 /// half done. The hold is saved before any seat is copied: a copy never exists
 /// without it, even after a crash between the two. A hold for a seat whose copy
@@ -402,7 +430,20 @@ fn retrust_locked(
     read: impl FnOnce() -> Result<tower_keychain::seats::SeatReadout, String>,
     copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
 ) -> Result<tower_keychain::seats::SeatReadout, String> {
-    let mut readout = read()?;
+    let readout = read()?;
+    // An error from the copy step must not hide what the read already found.
+    let leftover = retrust_leftover(&readout);
+    copy_pending(store, readout, copy).map_err(|e| match leftover {
+        Some(left) => format!("{e}. {left}"),
+        None => e,
+    })
+}
+
+fn copy_pending(
+    store: &Store,
+    mut readout: tower_keychain::seats::SeatReadout,
+    copy: impl Fn(&tower_keychain::seats::SeatRecord) -> Option<String>,
+) -> Result<tower_keychain::seats::SeatReadout, String> {
     let held = store.held_renewals().map_err(|e| format!("the renewal hold did not read ({e}), so no seat was copied"))?;
     let found = std::mem::take(&mut readout.pending);
     if let Some(why) = cannot_copy(&readout, &found, &held) {
@@ -423,6 +464,7 @@ fn retrust_locked(
         match copy(&seat) {
             None => {
                 readout.adopted.push(seat.account.clone());
+                readout.not_kept.retain(|n| !n.account.eq_ignore_ascii_case(&seat.account));
                 readout.records.retain(|r| !r.account.eq_ignore_ascii_case(&seat.account));
                 readout.records.push(seat);
             }
@@ -503,20 +545,7 @@ fn with_seat_lock<T>(store: &Store, work: impl FnOnce() -> T) -> Result<T, Strin
 
 const DEMO_SEATS: &str = "a demo store does no seat work; the seats are the real keychain's";
 
-static UNBROKEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Held by work this process must not end in the middle of: from asking for a
-/// new token to having it saved, and any change to a seat's item. Short on
-/// purpose, one seat at a time, because a stop waits for it.
-///
-/// Known limit: a SIGKILL, a crash or a power loss between the provider's answer
-/// and the save still loses that one token, and that seat needs a sign-in. The
-/// provider has spent the old token by then and keeps no copy to ask for. Nothing
-/// but the save stands between the two.
-fn unbroken() -> std::sync::MutexGuard<'static, ()> {
-    // A panic in that work already happened; there is nothing left to protect.
-    UNBROKEN.lock().unwrap_or_else(|e| e.into_inner())
-}
+use tower_keychain::seats::unbroken;
 
 /// End this process, but not in the middle of a renewal, and let none begin.
 /// This needs no lock file: what another process renews does not end with this
@@ -1408,10 +1437,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retrust_names_the_seats_it_did_not_keep_and_what_mends_each() {
+        use tower_keychain::seats::{NotKept, NotKeptWhy};
+        let mut readout = pending("done@example.com");
+        assert_eq!(retrust_leftover(&readout), None);
+        readout.unreadable = vec![tower_keychain::seats::UnreadableSeat {
+            service: tower_keychain::seats::seat_service("denied@example.com"),
+            account: "denied@example.com".into(),
+            status: -25293,
+        }];
+        let seat = |account: &str, why| NotKept { account: account.into(), why };
+        readout.not_kept = vec![
+            seat("once@example.com", NotKeptWhy::StillRefused(-25293)),
+            seat("full@example.com", NotKeptWhy::WriteRefused("keychain write failed (-61)".into())),
+            seat("gone@example.com", NotKeptWhy::Gone),
+            seat("other@example.com", NotKeptWhy::Changed),
+        ];
+        let said = retrust_leftover(&readout).unwrap();
+        assert!(said.contains("denied@example.com, once@example.com open") && said.contains("Always Allow"), "{said}");
+        assert!(said.contains("full@example.com was read but not saved") && said.contains("(-61)"), "{said}");
+        assert!(said.contains("gone@example.com is not in the keychain") && said.contains("Log in"), "{said}");
+
+        assert!(said.contains("other@example.com changed while re-trust ran"), "{said}");
+
+        // A seat the Swift app's copy puts back is not missing any more.
+        let store = scratch_store("retrust-restored");
+        let mut lost = pending("gone@example.com");
+        lost.not_kept = vec![seat("gone@example.com", NotKeptWhy::Gone)];
+        let after = retrust_with(&store, || Ok(lost), |_| None).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(after.adopted, ["gone@example.com"]);
+        assert_eq!(retrust_leftover(&after), None);
+
+        // A copy step that fails says both.
+        let store = scratch_store("retrust-leftover");
+        let err = retrust_with(&store, || Ok(readout.clone()), |_| Some("no room".into())).err().unwrap();
+        assert!(err.contains("no room") && err.contains("gone@example.com"), "{err}");
+    }
+
     fn pending(account: &str) -> tower_keychain::seats::SeatReadout {
         tower_keychain::seats::SeatReadout {
             records: vec![],
             unreadable: vec![],
+            not_kept: vec![],
             adopted: vec![],
             bundle_errors: vec![],
             pending: vec![tower_keychain::seats::SeatRecord {
@@ -1607,6 +1675,7 @@ mod tests {
                     })
                     .collect(),
                 unreadable: vec![],
+                not_kept: vec![],
                 adopted: vec![],
             bundle_errors: vec![],
                 pending: vec![],
@@ -2097,6 +2166,80 @@ mod tests {
         assert!(out.status.success(), "{said}");
         assert!(said.contains("SAVED"), "it ended with an unsaved token: {said}");
         assert!(!said.contains("WAITED FOR THE ROSTER"), "{said}");
+    }
+
+    /// Re-trust writes each seat back, and a stop waits for that write and its
+    /// check. It does not wait for the person at the dialog.
+    #[test]
+    fn a_stop_waits_for_a_write_back_and_not_for_the_dialog() {
+        use tower_keychain::seats::{fake, ListedRow, SeatOs, SeatRecord, OWNERSHIP_MARKER};
+        const CHILD: &str = "TOWER_TEST_WRITE_BACK_CHILD";
+        struct Slow {
+            began: std::sync::mpsc::Sender<()>,
+            at_the_dialog: bool,
+            dialog: std::cell::Cell<bool>,
+            written: std::cell::Cell<bool>,
+        }
+        impl SeatOs for Slow {
+            fn allow_dialog(&self, allowed: bool) {
+                self.dialog.set(allowed);
+            }
+            fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+                let account = "seat@example.com".to_string();
+                let service = tower_keychain::seats::seat_service(&account);
+                Ok(if label == OWNERSHIP_MARKER { vec![ListedRow { service, account, label: label.into() }] } else { vec![] })
+            }
+            fn read(&self, _: &ListedRow) -> Result<Option<Vec<u8>>, i32> {
+                if self.written.get() {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    println!("CHECKED");
+                } else if !self.dialog.get() {
+                    return Err(-25293);
+                } else if self.at_the_dialog {
+                    self.began.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    println!("WAITED FOR THE PERSON");
+                }
+                Ok(Some(b"seat".to_vec()))
+            }
+            fn write(&self, _: &SeatRecord) -> Option<String> {
+                self.began.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.written.set(true);
+                None
+            }
+            fn remove(&self, _: &str, _: &str, _: &str) -> Option<String> {
+                panic!("re-trust removed a seat")
+            }
+        }
+        if let Ok(stage) = std::env::var(CHILD) {
+            let (began, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _keychain = fake::install(std::rc::Rc::new(Slow {
+                    began,
+                    at_the_dialog: stage == "dialog",
+                    dialog: Default::default(),
+                    written: Default::default(),
+                }));
+                let _ = tower_keychain::seats::read_seats(true);
+                std::thread::sleep(std::time::Duration::from_secs(20));
+            });
+            wait.recv().unwrap();
+            exit_when_idle(0);
+        }
+        let stop_during = |stage: &str| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", "tests::a_stop_waits_for_a_write_back_and_not_for_the_dialog"])
+                .env(CHILD, stage)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let said = stop_during("write");
+        assert!(said.contains("CHECKED"), "it ended before the write was proven: {said}");
+        let said = stop_during("dialog");
+        assert!(!said.contains("WAITED FOR THE PERSON"), "{said}");
     }
 
     #[test]

@@ -235,6 +235,21 @@ fn remove_seat_system(service: &str, account: &str, label: &str) -> Option<Strin
     }
 }
 
+static UNBROKEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held by work this process must not end in the middle of: from asking for a
+/// new token to having it saved, and any change to a seat's item. Short on
+/// purpose, one seat at a time, because a stop waits for it.
+///
+/// Known limit: a SIGKILL, a crash or a power loss between the provider's answer
+/// and the save still loses that one token, and that seat needs a sign-in. The
+/// provider has spent the old token by then and keeps no copy to ask for. Nothing
+/// but the save stands between the two.
+pub fn unbroken() -> std::sync::MutexGuard<'static, ()> {
+    // A panic in that work already happened; there is nothing left to protect.
+    UNBROKEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// One listed seat item's coordinates plus its payload, when the ACL lets this
 /// build read it.
 #[derive(Clone)]
@@ -253,10 +268,34 @@ pub struct UnreadableSeat {
     pub status: OSStatus,
 }
 
+/// A seat re-trust read but could not make readable for the next poll.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotKept {
+    pub account: String,
+    pub why: NotKeptWhy,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotKeptWhy {
+    /// Written back, and still refused with this status: the item's access list
+    /// does not name this app, which Always Allow changes and Allow does not.
+    StillRefused(OSStatus),
+    /// The write itself was refused, with the keychain's own reason.
+    WriteRefused(String),
+    /// No item answers any more.
+    Gone,
+    /// The item reads, with other bytes than the ones written.
+    Changed,
+}
+
 #[derive(Clone)]
 pub struct SeatReadout {
     pub records: Vec<SeatRecord>,
     pub unreadable: Vec<UnreadableSeat>,
+    /// Seats the dialog opened whose write-back did not hold, and how. Re-trust
+    /// only. `records` has what the keychain holds now: nothing for one that is
+    /// gone, the other bytes for one that changed.
+    pub not_kept: Vec<NotKept>,
     /// Seats copied from the Swift app's bundle; `tower_refresh::retrust`
     /// fills it once their renewal hold is saved.
     pub adopted: Vec<String>,
@@ -350,7 +389,7 @@ mod backoff_tests {
         assert!(is_signer_refusal(&Err("list failed (-25308)".to_string())));
         assert!(is_signer_refusal(&Err("list failed (-25293)".to_string())));
         assert!(!is_signer_refusal(&Err("list failed (-50)".to_string())));
-        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] })));
+        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], not_kept: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] })));
     }
 }
 
@@ -491,10 +530,14 @@ impl SeatOs for SystemKeychain {
 }
 
 fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> {
-    io.allow_dialog(interaction);
-    let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
+    io.allow_dialog(false);
+    let mut readout = SeatReadout { records: vec![], unreadable: vec![], not_kept: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
     for row in io.list(OWNERSHIP_MARKER)? {
-        match io.read(&row) {
+        let mut read = io.read(&row);
+        if interaction && read.is_err() {
+            read = read_and_keep(&row, io, &mut readout.not_kept);
+        }
+        match read {
             Ok(Some(data)) => readout.records.push(SeatRecord {
                 service: row.service,
                 account: row.account,
@@ -509,7 +552,62 @@ fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> 
             }),
         }
     }
-    Ok(finish_scan(readout, interaction, || read_bundles(io)))
+    // Process-wide, so it is open for the bundles and never left open behind a
+    // re-trust for a background read to find.
+    io.allow_dialog(interaction);
+    let readout = finish_scan(readout, interaction, || read_bundles(io));
+    io.allow_dialog(false);
+    Ok(readout)
+}
+
+/// The operator's read of one seat this build cannot open, made to last.
+///
+/// macOS pins an item to the exact build that last wrote it (a `cdhash` in its
+/// partition list, for a signer with no Apple team), so after every install each
+/// seat refuses the new build, the same signing identity or not. Allow in the
+/// dialog lets one read through and the next poll is refused again. Writing the
+/// seat back unchanged pins it to this build, so one Allow is enough.
+///
+/// What a write does not change is the list of apps the item trusts. An item an
+/// ad hoc build made names that build alone; only Always Allow adds this one.
+/// The silent read at the end finds those, and `not_kept` names them.
+fn read_and_keep(row: &ListedRow, io: &dyn SeatOs, not_kept: &mut Vec<NotKept>) -> Result<Option<Vec<u8>>, OSStatus> {
+    io.allow_dialog(true);
+    let read = io.read(row);
+    io.allow_dialog(false);
+    let Ok(Some(data)) = read else { return read };
+    let (now, kept) = keep(row, data, io);
+    if let Err(why) = kept {
+        not_kept.push(NotKept { account: row.account.clone(), why });
+    }
+    Ok(now)
+}
+
+/// Write one seat back unchanged, and prove the next silent read gives the same
+/// bytes. Gives back the bytes to go on with: what the item holds now, so an
+/// older copy is never used over a newer one, or over no item at all.
+fn keep(row: &ListedRow, data: Vec<u8>, io: &dyn SeatOs) -> (Option<Vec<u8>>, Result<(), NotKeptWhy>) {
+    // From the write to the end of its check, and not while the dialog is open: a
+    // stop waits for this, and must not wait for the person.
+    let _unbroken = unbroken();
+    // The label alone does not make an item a seat: only one named after its own
+    // account is written, the rule the Swift bundle's entries follow too.
+    let refused = if row.service == seat_service(&row.account) {
+        io.write(&SeatRecord {
+            service: row.service.clone(),
+            account: row.account.clone(),
+            label: row.label.clone(),
+            data: data.clone(),
+        })
+    } else {
+        None
+    };
+    match io.read(row) {
+        Ok(Some(back)) if back == data => (Some(data), Ok(())),
+        Ok(None) => (None, Err(NotKeptWhy::Gone)),
+        Ok(Some(other)) => (Some(other), Err(NotKeptWhy::Changed)),
+        Err(status) => (Some(data), Err(refused.map_or(NotKeptWhy::StillRefused(status), NotKeptWhy::WriteRefused))),
+    }
 }
 
 /// The last step of every scan: only the operator's re-trust copies the
@@ -793,6 +891,7 @@ mod tests {
                 account: "locked@example.com".to_string(),
                 status: -25308,
             }],
+            not_kept: vec![],
             adopted: vec![],
             pending: vec![],
             bundle_errors: vec![],
@@ -858,9 +957,145 @@ mod tests {
         assert_eq!(io.dialog.get(), Some(false), "a background scan shuts the dialog off");
         assert!(quiet.pending.is_empty(), "a background scan copies nothing");
         let retrust = scan_with(true, &io).unwrap();
-        assert_eq!(io.dialog.get(), Some(true), "re-trust may show it");
+        assert_eq!(io.dialog.get(), Some(false), "re-trust shuts it off when it ends");
         assert_eq!(retrust.pending.iter().map(|p| p.account.as_str()).collect::<Vec<_>>(), vec!["new@example.com"]);
         assert_eq!(retrust.records.len(), 1, "a pending seat is not a record until it is copied");
+    }
+
+    /// macOS as measured with two builds of one signer: a build reads an item silently only when
+    /// the item is pinned to it (`pinned`) and its access list names it
+    /// (`named`). Writing an item pins it to the writer and changes no list. The
+    /// dialog's plain Allow lets one read through and records nothing.
+    struct PinnedKeychain {
+        accounts: Vec<&'static str>,
+        named: Vec<&'static str>,
+        pinned: std::cell::RefCell<Vec<String>>,
+        dialog: std::cell::Cell<bool>,
+        asked: std::cell::RefCell<Vec<String>>,
+        fault: Fault,
+    }
+
+    /// What goes wrong with every write.
+    #[derive(PartialEq)]
+    enum Fault {
+        None,
+        Refused,
+        Gone,
+        RefusedAndGone,
+        OtherBytes,
+    }
+
+    impl SeatOs for PinnedKeychain {
+        fn allow_dialog(&self, allowed: bool) {
+            self.dialog.set(allowed);
+        }
+        fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+            let row = |a: &&str| ListedRow { service: seat_service(a), account: a.to_string(), label: label.into() };
+            Ok(if label == OWNERSHIP_MARKER { self.accounts.iter().map(row).collect() } else { vec![] })
+        }
+        fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
+            let written = self.pinned.borrow().contains(&row.account);
+            match self.fault {
+                Fault::Gone | Fault::RefusedAndGone if written => return Ok(None),
+                Fault::OtherBytes if written => return Ok(Some(b"other".to_vec())),
+                _ => {}
+            }
+            let silent = self.named.contains(&row.account.as_str()) && written;
+            if !silent && !self.dialog.get() {
+                return Err(-25293);
+            }
+            if !silent {
+                self.asked.borrow_mut().push(row.account.clone());
+            }
+            Ok(Some(row.account.clone().into_bytes()))
+        }
+        fn write(&self, seat: &SeatRecord) -> Option<String> {
+            assert_eq!(seat.data, seat.account.as_bytes(), "the seat goes back unchanged");
+            assert!(!self.dialog.get(), "a write never raises the dialog");
+            if self.fault == Fault::RefusedAndGone {
+                self.pinned.borrow_mut().push(seat.account.clone());
+            }
+            if matches!(self.fault, Fault::Refused | Fault::RefusedAndGone) {
+                return Some("keychain write failed (-25308)".into());
+            }
+            self.pinned.borrow_mut().push(seat.account.clone());
+            None
+        }
+        fn remove(&self, _service: &str, _account: &str, _label: &str) -> Option<String> {
+            panic!("a scan removed")
+        }
+    }
+
+    fn after_an_install(named: Vec<&'static str>) -> PinnedKeychain {
+        PinnedKeychain {
+            accounts: vec!["a@example.com", "b@example.com"],
+            named,
+            pinned: Default::default(),
+            dialog: Default::default(),
+            asked: Default::default(),
+            fault: Fault::None,
+        }
+    }
+
+    /// After an install every seat is pinned to the old build. One Re-trust,
+    /// answered with a plain Allow, has to be enough.
+    #[test]
+    fn one_retrust_keeps_every_seat_readable() {
+        let io = after_an_install(vec!["a@example.com", "b@example.com"]);
+        assert_eq!(scan_with(false, &io).unwrap().unreadable.len(), 2);
+        assert_eq!(scan_with(true, &io).unwrap().records.len(), 2);
+        let next = scan_with(false, &io).unwrap();
+        assert_eq!((next.records.len(), next.unreadable.len()), (2, 0), "the next poll reads them all");
+        scan_with(true, &io).unwrap();
+        assert_eq!(io.asked.borrow().len(), 2, "one dialog per seat, and none once it reads");
+    }
+
+    /// An ad hoc build made the item, so its list names that build alone and a
+    /// plain Allow cannot last. Re-trust has to name the seat.
+    #[test]
+    fn a_seat_that_opened_once_only_is_named() {
+        let io = after_an_install(vec!["a@example.com"]);
+        let readout = scan_with(true, &io).unwrap();
+        assert_eq!(readout.records.len(), 2, "this read still counts");
+        assert_eq!(
+            readout.not_kept,
+            [NotKept { account: "b@example.com".into(), why: NotKeptWhy::StillRefused(-25293) }]
+        );
+        assert!(!io.dialog.get(), "no background read may find the dialog open");
+    }
+
+    /// Only the same bytes read back count as kept. Whatever else happened is
+    /// said, and the readout holds what the keychain does, never an older copy.
+    #[test]
+    fn a_write_back_that_went_wrong_is_never_a_success() {
+        let refused = || NotKeptWhy::WriteRefused("keychain write failed (-25308)".into());
+        for (fault, why, now) in [
+            (Fault::Refused, refused(), Some("a@example.com")),
+            (Fault::Gone, NotKeptWhy::Gone, None),
+            (Fault::RefusedAndGone, NotKeptWhy::Gone, None),
+            (Fault::OtherBytes, NotKeptWhy::Changed, Some("other")),
+        ] {
+            let mut io = after_an_install(vec!["a@example.com"]);
+            io.accounts = vec!["a@example.com"];
+            io.fault = fault;
+            let readout = scan_with(true, &io).unwrap();
+            assert_eq!(readout.not_kept, [NotKept { account: "a@example.com".into(), why }]);
+            let held: Vec<&[u8]> = readout.records.iter().map(|r| r.data.as_slice()).collect();
+            assert_eq!(held, now.map(str::as_bytes).into_iter().collect::<Vec<_>>());
+        }
+    }
+
+    /// An item with Tower's label under another name is read, never written.
+    #[test]
+    fn only_an_item_named_after_its_account_is_written_back() {
+        let io = after_an_install(vec!["a@example.com"]);
+        let row = ListedRow {
+            service: "Some-other-item".into(),
+            account: "a@example.com".into(),
+            label: OWNERSHIP_MARKER.into(),
+        };
+        assert_eq!(keep(&row, b"a@example.com".to_vec(), &io).1, Err(NotKeptWhy::StillRefused(-25293)));
+        assert!(io.pinned.borrow().is_empty());
     }
 
     #[test]
