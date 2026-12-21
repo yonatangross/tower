@@ -96,10 +96,14 @@ pub struct FeedDay {
     pub frac: f64,
 }
 
+/// The share of the track one day label needs: about 34 px of its 560.
+const DAY_LABEL_ROOM: f64 = 0.06;
+
 /// The day labels the chart draws: today at the left edge, then each local
 /// midnight inside the coming week, placed on the dots' own scale
 /// ((t - now) / week). Evenly spaced labels put "Tue" a full day after now
 /// whatever the hour, so late on Monday a Tuesday refill drew under "Mon".
+/// Today's label gives way when tomorrow's tick is too close to fit both.
 pub fn day_marks(now: AppleTime, offset: time::UtcOffset) -> Vec<FeedDay> {
     let unix = tower_core::snapshot::apple_to_unix(now);
     let Ok(start) = time::OffsetDateTime::from_unix_timestamp(unix as i64) else { return Vec::new() };
@@ -114,6 +118,9 @@ pub fn day_marks(now: AppleTime, offset: time::UtcOffset) -> Vec<FeedDay> {
         if frac > 0.0 && frac < 0.95 {
             out.push(FeedDay { label: name(day), frac });
         }
+    }
+    if out.get(1).is_some_and(|d| d.frac < DAY_LABEL_ROOM) {
+        out.remove(0);
     }
     out
 }
@@ -721,14 +728,32 @@ mod tests {
     /// Monday 23:00 Tuesday starts one hour in, not a whole day in.
     #[test]
     fn day_labels_sit_on_midnights() {
-        // 2026-12-21 23:00 UTC is a Monday.
+        // 2026-12-21 12:00 UTC is a Monday: Tuesday starts 12 hours in.
+        let now = tower_core::snapshot::unix_to_apple(1_797_854_400.0);
+        let days = day_marks(now, time::UtcOffset::UTC);
+        assert_eq!((days[0].label.as_str(), days[0].frac), ("Mon", 0.0));
+        assert_eq!(days[1].label, "Tue");
+        assert!((days[1].frac - 12.0 * 3600.0 / WEEK_SECONDS).abs() < 1e-9, "{}", days[1].frac);
+        assert!(days.iter().all(|d| d.frac < 0.95), "{days:?}");
+    }
+
+    /// At 23:00 today's label and tomorrow's started 3.33 px apart. Whatever
+    /// the hour, neighbours keep a label's width; tomorrow's tick stays put.
+    #[test]
+    fn day_labels_never_collide_near_midnight() {
+        // The track is 560 px wide on the 720 px panel; the widest label,
+        // "Wed" with its tick, needs under 32 px.
+        let clear = |days: &[FeedDay]| days.windows(2).all(|w| (w[1].frac - w[0].frac) * 560.0 >= 32.0);
+        // 2026-12-21 23:00 UTC.
         let now = tower_core::snapshot::unix_to_apple(1_797_894_000.0);
         let days = day_marks(now, time::UtcOffset::UTC);
-        assert_eq!(days[0].label, "Mon");
-        assert_eq!(days[0].frac, 0.0);
-        assert_eq!(days[1].label, "Tue");
-        assert!((days[1].frac - 3600.0 / WEEK_SECONDS).abs() < 1e-9, "{}", days[1].frac);
-        assert!(days.iter().all(|d| d.frac < 0.95), "{days:?}");
+        assert!(clear(&days), "{days:?}");
+        assert_eq!(days[0].label, "Tue");
+        assert!((days[0].frac - 3600.0 / WEEK_SECONDS).abs() < 1e-9, "{}", days[0].frac);
+        for quarter in 0..(7 * 96) {
+            let days = day_marks(now + quarter as f64 * 900.0, time::UtcOffset::UTC);
+            assert!(clear(&days), "{days:?}");
+        }
     }
 
     #[test]
