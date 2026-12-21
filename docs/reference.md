@@ -227,8 +227,11 @@ A Keychain item's ACL names the code signature of the build that wrote it. `scri
 signs with a self-signed code-signing identity named **Tower Dev** when
 `security find-identity -v -p codesigning` lists one, and ad-hoc (`codesign --sign -`) otherwise.
 
-- **Tower Dev**: every local build carries the same designated requirement, so the owned
-  items written by one build stay readable by the next, with no prompt.
+- **Tower Dev**: every local build carries the same designated requirement, so an item keeps
+  naming the app across builds. That alone is not enough. macOS also pins an item to the
+  `cdhash` of the build that last wrote it (its partition list; a self-signed identity has no
+  team to pin to), so the next build gets -25293 until one re-trust. Measured 2026-12-21 with
+  two builds signed by Tower Dev under one identifier.
 - **Ad-hoc**: the signature is new per build, so the item written by yesterday's Tower answers
   `errSecAuthFailed` (-25293) or `errSecInteractionNotAllowed` (-25308) to today's. CI and
   `release-app.yml` always sign ad-hoc (no identity or signing secret exists there), so a CI

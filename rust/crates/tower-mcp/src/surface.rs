@@ -556,11 +556,13 @@ impl Service {
                                 "generatedAt": now,
                                 "readable": readout.records.len(),
                                 "unreadable": readout.unreadable.len(),
+                                "readOnce": readout.read_once.len(),
                             }),
                             &format!(
-                                "{} readable, {} unreadable",
+                                "{} readable, {} unreadable, {} readable this time only (needs Always Allow)",
                                 readout.records.len(),
-                                readout.unreadable.len()
+                                readout.unreadable.len(),
+                                readout.read_once.len()
                             ),
                         ))
                     }

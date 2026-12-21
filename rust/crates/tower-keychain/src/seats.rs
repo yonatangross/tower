@@ -257,6 +257,9 @@ pub struct UnreadableSeat {
 pub struct SeatReadout {
     pub records: Vec<SeatRecord>,
     pub unreadable: Vec<UnreadableSeat>,
+    /// Seats in `records` that the dialog opened this time only: the next
+    /// silent read is refused again. Re-trust only.
+    pub read_once: Vec<String>,
     /// Seats copied from the Swift app's bundle; `tower_refresh::retrust`
     /// fills it once their renewal hold is saved.
     pub adopted: Vec<String>,
@@ -350,7 +353,7 @@ mod backoff_tests {
         assert!(is_signer_refusal(&Err("list failed (-25308)".to_string())));
         assert!(is_signer_refusal(&Err("list failed (-25293)".to_string())));
         assert!(!is_signer_refusal(&Err("list failed (-50)".to_string())));
-        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] })));
+        assert!(!is_signer_refusal(&Ok(SeatReadout { records: vec![], unreadable: vec![], read_once: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] })));
     }
 }
 
@@ -491,10 +494,14 @@ impl SeatOs for SystemKeychain {
 }
 
 fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> {
-    io.allow_dialog(interaction);
-    let mut readout = SeatReadout { records: vec![], unreadable: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
+    io.allow_dialog(false);
+    let mut readout = SeatReadout { records: vec![], unreadable: vec![], read_once: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
     for row in io.list(OWNERSHIP_MARKER)? {
-        match io.read(&row) {
+        let mut read = io.read(&row);
+        if interaction && read.is_err() {
+            read = read_and_keep(&row, io, &mut readout.read_once);
+        }
+        match read {
             Ok(Some(data)) => readout.records.push(SeatRecord {
                 service: row.service,
                 account: row.account,
@@ -509,7 +516,43 @@ fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> 
             }),
         }
     }
-    Ok(finish_scan(readout, interaction, || read_bundles(io)))
+    // Process-wide, so it is open for the bundles and never left open behind a
+    // re-trust for a background read to find.
+    io.allow_dialog(interaction);
+    let readout = finish_scan(readout, interaction, || read_bundles(io));
+    io.allow_dialog(false);
+    Ok(readout)
+}
+
+/// The operator's read of one seat this build cannot open, made to last.
+///
+/// macOS pins an item to the exact build that last wrote it (a `cdhash` in its
+/// partition list, for a signer with no Apple team), so after every install each
+/// seat refuses the new build, the same signing identity or not. Allow in the
+/// dialog lets one read through and the next poll is refused again. Writing the
+/// seat back unchanged pins it to this build, so one Allow is enough.
+///
+/// What a write does not change is the list of apps the item trusts. An item an
+/// ad hoc build made names that build alone; only Always Allow adds this one.
+/// The silent read at the end finds those, and `read_once` names them.
+fn read_and_keep(row: &ListedRow, io: &dyn SeatOs, read_once: &mut Vec<String>) -> Result<Option<Vec<u8>>, OSStatus> {
+    io.allow_dialog(true);
+    let read = io.read(row);
+    io.allow_dialog(false);
+    if let Ok(Some(data)) = &read {
+        let seat = SeatRecord {
+            service: row.service.clone(),
+            account: row.account.clone(),
+            label: row.label.clone(),
+            data: data.clone(),
+        };
+        // A refused write leaves the item as it was, and the read below says so.
+        let _ = io.write(&seat);
+        if io.read(row).is_err() {
+            read_once.push(row.account.clone());
+        }
+    }
+    read
 }
 
 /// The last step of every scan: only the operator's re-trust copies the
@@ -793,6 +836,7 @@ mod tests {
                 account: "locked@example.com".to_string(),
                 status: -25308,
             }],
+            read_once: vec![],
             adopted: vec![],
             pending: vec![],
             bundle_errors: vec![],
@@ -858,9 +902,83 @@ mod tests {
         assert_eq!(io.dialog.get(), Some(false), "a background scan shuts the dialog off");
         assert!(quiet.pending.is_empty(), "a background scan copies nothing");
         let retrust = scan_with(true, &io).unwrap();
-        assert_eq!(io.dialog.get(), Some(true), "re-trust may show it");
+        assert_eq!(io.dialog.get(), Some(false), "re-trust shuts it off when it ends");
         assert_eq!(retrust.pending.iter().map(|p| p.account.as_str()).collect::<Vec<_>>(), vec!["new@example.com"]);
         assert_eq!(retrust.records.len(), 1, "a pending seat is not a record until it is copied");
+    }
+
+    /// macOS as measured on 2026-12-21: a build reads an item silently only when
+    /// the item is pinned to it (`pinned`) and its access list names it
+    /// (`named`). Writing an item pins it to the writer and changes no list. The
+    /// dialog's plain Allow lets one read through and records nothing.
+    struct PinnedKeychain {
+        accounts: Vec<&'static str>,
+        named: Vec<&'static str>,
+        pinned: std::cell::RefCell<Vec<String>>,
+        dialog: std::cell::Cell<bool>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl SeatOs for PinnedKeychain {
+        fn allow_dialog(&self, allowed: bool) {
+            self.dialog.set(allowed);
+        }
+        fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+            let row = |a: &&str| ListedRow { service: seat_service(a), account: a.to_string(), label: label.into() };
+            Ok(if label == OWNERSHIP_MARKER { self.accounts.iter().map(row).collect() } else { vec![] })
+        }
+        fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
+            let silent = self.named.contains(&row.account.as_str()) && self.pinned.borrow().contains(&row.account);
+            if !silent && !self.dialog.get() {
+                return Err(-25293);
+            }
+            if !silent {
+                self.asked.borrow_mut().push(row.account.clone());
+            }
+            Ok(Some(row.account.clone().into_bytes()))
+        }
+        fn write(&self, seat: &SeatRecord) -> Option<String> {
+            assert_eq!(seat.data, seat.account.as_bytes(), "the seat goes back unchanged");
+            self.pinned.borrow_mut().push(seat.account.clone());
+            None
+        }
+        fn remove(&self, _service: &str, _account: &str, _label: &str) -> Option<String> {
+            panic!("a scan removed")
+        }
+    }
+
+    fn after_an_install(named: Vec<&'static str>) -> PinnedKeychain {
+        PinnedKeychain {
+            accounts: vec!["a@example.com", "b@example.com"],
+            named,
+            pinned: Default::default(),
+            dialog: Default::default(),
+            asked: Default::default(),
+        }
+    }
+
+    /// After an install every seat is pinned to the old build. One Re-trust,
+    /// answered with a plain Allow, has to be enough.
+    #[test]
+    fn one_retrust_keeps_every_seat_readable() {
+        let io = after_an_install(vec!["a@example.com", "b@example.com"]);
+        assert_eq!(scan_with(false, &io).unwrap().unreadable.len(), 2);
+        assert_eq!(scan_with(true, &io).unwrap().records.len(), 2);
+        let next = scan_with(false, &io).unwrap();
+        assert_eq!((next.records.len(), next.unreadable.len()), (2, 0), "the next poll reads them all");
+        scan_with(true, &io).unwrap();
+        assert_eq!(io.asked.borrow().len(), 2, "one dialog per seat, and none once it reads");
+    }
+
+    /// yaig on 2026-12-21: an ad hoc build made the item, so its list names that
+    /// build alone and a plain Allow cannot last. Re-trust has to name the seat.
+    #[test]
+    fn a_seat_that_opened_once_only_is_named() {
+        let io = after_an_install(vec!["a@example.com"]);
+        let readout = scan_with(true, &io).unwrap();
+        assert_eq!(readout.records.len(), 2, "this read still counts");
+        assert_eq!(readout.read_once, ["b@example.com"]);
+        assert!(!io.dialog.get(), "no background read may find the dialog open");
     }
 
     #[test]

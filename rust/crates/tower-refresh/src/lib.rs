@@ -345,6 +345,21 @@ pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, Stri
     retrust_with(store, || tower_keychain::seats::read_seats(true), tower_keychain::seats::copy_seat)
 }
 
+/// What a Re-trust that ended still leaves for the person, or None. Counting
+/// these as done is why it took several tries: the button said nothing, and the
+/// next poll was refused again.
+pub fn retrust_leftover(readout: &tower_keychain::seats::SeatReadout) -> Option<String> {
+    let seats: Vec<&str> = readout
+        .unreadable
+        .iter()
+        .map(|u| u.account.as_str())
+        .chain(readout.read_once.iter().map(String::as_str))
+        .collect();
+    (!seats.is_empty()).then(|| {
+        format!("macOS will not keep {} open for Tower. Press re-trust and choose Always Allow, not Allow", seats.join(", "))
+    })
+}
+
 /// Under the seat lock from the read to the last copy, so no poll sees a seat
 /// half done. The hold is saved before any seat is copied: a copy never exists
 /// without it, even after a crash between the two. A hold for a seat whose copy
@@ -1408,10 +1423,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retrust_names_the_seats_it_did_not_keep() {
+        let mut readout = pending("done@example.com");
+        assert_eq!(retrust_leftover(&readout), None);
+        readout.read_once = vec!["once@example.com".into()];
+        readout.unreadable = vec![tower_keychain::seats::UnreadableSeat {
+            service: tower_keychain::seats::seat_service("denied@example.com"),
+            account: "denied@example.com".into(),
+            status: -25293,
+        }];
+        let said = retrust_leftover(&readout).unwrap();
+        assert!(said.contains("denied@example.com, once@example.com") && said.contains("Always Allow"), "{said}");
+    }
+
     fn pending(account: &str) -> tower_keychain::seats::SeatReadout {
         tower_keychain::seats::SeatReadout {
             records: vec![],
             unreadable: vec![],
+            read_once: vec![],
             adopted: vec![],
             bundle_errors: vec![],
             pending: vec![tower_keychain::seats::SeatRecord {
@@ -1607,6 +1637,7 @@ mod tests {
                     })
                     .collect(),
                 unreadable: vec![],
+                read_once: vec![],
                 adopted: vec![],
             bundle_errors: vec![],
                 pending: vec![],

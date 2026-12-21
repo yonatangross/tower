@@ -149,7 +149,9 @@ panel, or run `tower-rs retrust`. Launches, background refreshes, `tower-rs stat
 and `tower-rs mcp` never show it. The dialog is macOS's own and may ask for your
 login keychain password; Tower never sees that password. Seat items are readable
 only by the build that wrote them, so a new build, and the Swift app next to the
-Rust one, each need one re-trust.
+Rust one, each need one re-trust. The Rust app writes each seat back as it reads
+it, so one **Allow** per seat lasts until the next build. If the panel still names
+a seat afterwards, an unsigned build made that item: choose **Always Allow** for it.
 
 | Situation | Keychain prompts |
 | --- | --- |

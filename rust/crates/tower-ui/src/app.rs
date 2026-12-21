@@ -69,12 +69,12 @@ pub fn retrust_and_refresh() {
     let dialog = DialogHold::new();
     std::thread::spawn(move || {
         let Some(store) = store else { return };
-        let trusted = tower_refresh::retrust(&store).map(|_| ());
+        let trusted = tower_refresh::retrust(&store);
         drop(dialog);
         if trusted.is_ok() {
             let _ = tower_refresh::refresh_active(&store);
         }
-        note("re-trust", trusted.err());
+        note("re-trust", trusted.map_or_else(Some, |readout| tower_refresh::retrust_leftover(&readout)));
     });
 }
 
