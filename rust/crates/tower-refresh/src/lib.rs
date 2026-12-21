@@ -358,8 +358,9 @@ pub fn retrust_leftover(readout: &tower_keychain::seats::SeatReadout) -> Option<
             NotKeptWhy::WriteRefused(e) => {
                 said.push(format!("{} was read but not saved for the next read: {e}. Press re-trust again", seat.account))
             }
-            NotKeptWhy::NotTheSame => {
-                said.push(format!("{} is not in the keychain as it was saved. Log in to that seat again", seat.account))
+            NotKeptWhy::Gone => said.push(format!("{} is not in the keychain any more. Log in to that seat again", seat.account)),
+            NotKeptWhy::Changed => {
+                said.push(format!("{} changed while re-trust ran. Press re-trust again", seat.account))
             }
         }
     }
@@ -463,6 +464,7 @@ fn copy_pending(
         match copy(&seat) {
             None => {
                 readout.adopted.push(seat.account.clone());
+                readout.not_kept.retain(|n| !n.account.eq_ignore_ascii_case(&seat.account));
                 readout.records.retain(|r| !r.account.eq_ignore_ascii_case(&seat.account));
                 readout.records.push(seat);
             }
@@ -1449,12 +1451,23 @@ mod tests {
         readout.not_kept = vec![
             seat("once@example.com", NotKeptWhy::StillRefused(-25293)),
             seat("full@example.com", NotKeptWhy::WriteRefused("keychain write failed (-61)".into())),
-            seat("gone@example.com", NotKeptWhy::NotTheSame),
+            seat("gone@example.com", NotKeptWhy::Gone),
+            seat("other@example.com", NotKeptWhy::Changed),
         ];
         let said = retrust_leftover(&readout).unwrap();
         assert!(said.contains("denied@example.com, once@example.com open") && said.contains("Always Allow"), "{said}");
         assert!(said.contains("full@example.com was read but not saved") && said.contains("(-61)"), "{said}");
         assert!(said.contains("gone@example.com is not in the keychain") && said.contains("Log in"), "{said}");
+
+        assert!(said.contains("other@example.com changed while re-trust ran"), "{said}");
+
+        // A seat the Swift app's copy puts back is not missing any more.
+        let store = scratch_store("retrust-restored");
+        let mut lost = pending("gone@example.com");
+        lost.not_kept = vec![seat("gone@example.com", NotKeptWhy::Gone)];
+        let after = retrust_with(&store, || Ok(lost), |_| None).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(after.adopted, ["gone@example.com"]);
+        assert_eq!(retrust_leftover(&after), None);
 
         // A copy step that fails says both.
         let store = scratch_store("retrust-leftover");

@@ -282,16 +282,19 @@ pub enum NotKeptWhy {
     StillRefused(OSStatus),
     /// The write itself was refused, with the keychain's own reason.
     WriteRefused(String),
-    /// The item is gone, or holds other bytes than the ones written.
-    NotTheSame,
+    /// No item answers any more.
+    Gone,
+    /// The item reads, with other bytes than the ones written.
+    Changed,
 }
 
 #[derive(Clone)]
 pub struct SeatReadout {
     pub records: Vec<SeatRecord>,
     pub unreadable: Vec<UnreadableSeat>,
-    /// Seats the dialog opened whose write-back did not hold, and how. Their
-    /// bytes are in `records` still. Re-trust only.
+    /// Seats the dialog opened whose write-back did not hold, and how. Re-trust
+    /// only. `records` has what the keychain holds now: nothing for one that is
+    /// gone, the other bytes for one that changed.
     pub not_kept: Vec<NotKept>,
     /// Seats copied from the Swift app's bundle; `tower_refresh::retrust`
     /// fills it once their renewal hold is saved.
@@ -572,17 +575,18 @@ fn read_and_keep(row: &ListedRow, io: &dyn SeatOs, not_kept: &mut Vec<NotKept>) 
     io.allow_dialog(true);
     let read = io.read(row);
     io.allow_dialog(false);
-    if let Ok(Some(data)) = &read {
-        if let Err(why) = keep(row, data, io) {
-            not_kept.push(NotKept { account: row.account.clone(), why });
-        }
+    let Ok(Some(data)) = read else { return read };
+    let (now, kept) = keep(row, data, io);
+    if let Err(why) = kept {
+        not_kept.push(NotKept { account: row.account.clone(), why });
     }
-    read
+    Ok(now)
 }
 
 /// Write one seat back unchanged, and prove the next silent read gives the same
-/// bytes.
-fn keep(row: &ListedRow, data: &[u8], io: &dyn SeatOs) -> Result<(), NotKeptWhy> {
+/// bytes. Gives back the bytes to go on with: what the item holds now, so an
+/// older copy is never used over a newer one, or over no item at all.
+fn keep(row: &ListedRow, data: Vec<u8>, io: &dyn SeatOs) -> (Option<Vec<u8>>, Result<(), NotKeptWhy>) {
     // From the write to the end of its check, and not while the dialog is open: a
     // stop waits for this, and must not wait for the person.
     let _unbroken = unbroken();
@@ -593,15 +597,16 @@ fn keep(row: &ListedRow, data: &[u8], io: &dyn SeatOs) -> Result<(), NotKeptWhy>
             service: row.service.clone(),
             account: row.account.clone(),
             label: row.label.clone(),
-            data: data.to_vec(),
+            data: data.clone(),
         })
     } else {
         None
     };
     match io.read(row) {
-        Ok(Some(back)) if back == data => Ok(()),
-        Ok(_) => Err(NotKeptWhy::NotTheSame),
-        Err(status) => Err(refused.map_or(NotKeptWhy::StillRefused(status), NotKeptWhy::WriteRefused)),
+        Ok(Some(back)) if back == data => (Some(data), Ok(())),
+        Ok(None) => (None, Err(NotKeptWhy::Gone)),
+        Ok(Some(other)) => (Some(other), Err(NotKeptWhy::Changed)),
+        Err(status) => (Some(data), Err(refused.map_or(NotKeptWhy::StillRefused(status), NotKeptWhy::WriteRefused))),
     }
 }
 
@@ -976,6 +981,7 @@ mod tests {
         None,
         Refused,
         Gone,
+        RefusedAndGone,
         OtherBytes,
     }
 
@@ -990,7 +996,7 @@ mod tests {
         fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
             let written = self.pinned.borrow().contains(&row.account);
             match self.fault {
-                Fault::Gone if written => return Ok(None),
+                Fault::Gone | Fault::RefusedAndGone if written => return Ok(None),
                 Fault::OtherBytes if written => return Ok(Some(b"other".to_vec())),
                 _ => {}
             }
@@ -1006,7 +1012,10 @@ mod tests {
         fn write(&self, seat: &SeatRecord) -> Option<String> {
             assert_eq!(seat.data, seat.account.as_bytes(), "the seat goes back unchanged");
             assert!(!self.dialog.get(), "a write never raises the dialog");
-            if self.fault == Fault::Refused {
+            if self.fault == Fault::RefusedAndGone {
+                self.pinned.borrow_mut().push(seat.account.clone());
+            }
+            if matches!(self.fault, Fault::Refused | Fault::RefusedAndGone) {
                 return Some("keychain write failed (-25308)".into());
             }
             self.pinned.borrow_mut().push(seat.account.clone());
@@ -1056,21 +1065,23 @@ mod tests {
     }
 
     /// Only the same bytes read back count as kept. Whatever else happened is
-    /// said, and the seat's bytes are still in the readout.
+    /// said, and the readout holds what the keychain does, never an older copy.
     #[test]
     fn a_write_back_that_went_wrong_is_never_a_success() {
         let refused = || NotKeptWhy::WriteRefused("keychain write failed (-25308)".into());
-        for (fault, why) in [
-            (Fault::Refused, refused()),
-            (Fault::Gone, NotKeptWhy::NotTheSame),
-            (Fault::OtherBytes, NotKeptWhy::NotTheSame),
+        for (fault, why, now) in [
+            (Fault::Refused, refused(), Some("a@example.com")),
+            (Fault::Gone, NotKeptWhy::Gone, None),
+            (Fault::RefusedAndGone, NotKeptWhy::Gone, None),
+            (Fault::OtherBytes, NotKeptWhy::Changed, Some("other")),
         ] {
             let mut io = after_an_install(vec!["a@example.com"]);
             io.accounts = vec!["a@example.com"];
             io.fault = fault;
             let readout = scan_with(true, &io).unwrap();
             assert_eq!(readout.not_kept, [NotKept { account: "a@example.com".into(), why }]);
-            assert_eq!(readout.records[0].data, b"a@example.com");
+            let held: Vec<&[u8]> = readout.records.iter().map(|r| r.data.as_slice()).collect();
+            assert_eq!(held, now.map(str::as_bytes).into_iter().collect::<Vec<_>>());
         }
     }
 
@@ -1083,7 +1094,7 @@ mod tests {
             account: "a@example.com".into(),
             label: OWNERSHIP_MARKER.into(),
         };
-        assert_eq!(keep(&row, b"a@example.com", &io), Err(NotKeptWhy::StillRefused(-25293)));
+        assert_eq!(keep(&row, b"a@example.com".to_vec(), &io).1, Err(NotKeptWhy::StillRefused(-25293)));
         assert!(io.pinned.borrow().is_empty());
     }
 
