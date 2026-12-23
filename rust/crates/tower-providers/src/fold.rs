@@ -117,9 +117,7 @@ pub fn apply_openrouter_budget(snap: &mut AccountSnapshot, budget: &crate::openr
     snap.last_error = None;
 }
 
-/// One Codex reading with limits, folded. The primary window is the 5-hour
-/// quota, the secondary the weekly one; both land in the fields every consumer
-/// already reads, and a prepaid credit balance rides along as text.
+/// Codex can put a weekly window in either slot. Match by duration only.
 pub fn apply_codex_reading(snap: &mut AccountSnapshot, reading: &crate::codex::Reading, now: AppleTime) {
     let Some(limits) = &reading.limits else {
         // Nothing this answer measured survives, so nothing old is carried:
@@ -138,10 +136,18 @@ pub fn apply_codex_reading(snap: &mut AccountSnapshot, reading: &crate::codex::R
     // The windows come from this answer alone. A window it does not carry is
     // unknown, whatever an earlier capture said.
     snap.plan = limits.plan_type.clone().unwrap_or_else(|| snap.plan.clone());
-    snap.five_hour_pct = limits.primary.as_ref().and_then(|w| w.used_percent);
-    snap.five_hour_resets_at = limits.primary.as_ref().and_then(|w| w.reset_date());
-    snap.weekly_pct = limits.secondary.as_ref().and_then(|w| w.used_percent);
-    snap.weekly_resets_at = limits.secondary.as_ref().and_then(|w| w.reset_date());
+    let window = |minutes| {
+        [limits.primary.as_ref(), limits.secondary.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|w| w.window_minutes == Some(minutes))
+    };
+    let five = window(300);
+    let week = window(10080);
+    snap.five_hour_pct = five.and_then(|w| w.used_percent);
+    snap.five_hour_resets_at = five.and_then(|w| w.reset_date());
+    snap.weekly_pct = week.and_then(|w| w.used_percent);
+    snap.weekly_resets_at = week.and_then(|w| w.reset_date());
     snap.credit_balance = limits.credits.as_ref().and_then(|c| c.balance.clone());
     snap.captured_at = Some(reading.captured_at.max(now));
     snap.last_error = None;
@@ -296,9 +302,43 @@ mod tests {
         assert_eq!(s.plan, "balance");
     }
 
+    fn previous_codex_snapshot() -> AccountSnapshot {
+        let mut s = snap();
+        s.five_hour_pct = Some(17.0);
+        s.five_hour_resets_at = Some(NOW + 17.0);
+        s.weekly_pct = Some(23.0);
+        s.weekly_resets_at = Some(NOW + 23.0);
+        s
+    }
+
     #[test]
-    fn codex_fold_maps_primary_to_five_hour() {
-        let reading = crate::codex::Reading {
+    fn codex_weekly_primary_clears_old_short_window() {
+        let line = br#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":42,"windowDurationMins":10080,"resetsAt":2000000000},"secondary":null}}}"#;
+        let reading = crate::codex::parse(line, NOW).unwrap();
+        let mut s = previous_codex_snapshot();
+        apply_codex_reading(&mut s, &reading, NOW);
+        assert_eq!((s.five_hour_pct, s.five_hour_resets_at), (None, None));
+        assert_eq!(s.weekly_pct, Some(42.0));
+        assert_eq!(s.weekly_resets_at, Some(2_000_000_000.0 - tower_core::APPLE_EPOCH_OFFSET));
+    }
+
+    #[test]
+    fn codex_unrecognized_duration_clears_old_windows() {
+        for line in [
+            br#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":42,"resetsAt":2000000000}}}}"#.as_slice(),
+            br#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":42,"windowDurationMins":1440,"resetsAt":2000000000}}}}"#.as_slice(),
+        ] {
+            let reading = crate::codex::parse(line, NOW).unwrap();
+            let mut s = previous_codex_snapshot();
+            apply_codex_reading(&mut s, &reading, NOW);
+            assert_eq!((s.five_hour_pct, s.five_hour_resets_at), (None, None));
+            assert_eq!((s.weekly_pct, s.weekly_resets_at), (None, None));
+        }
+    }
+
+    #[test]
+    fn codex_maps_both_durations() {
+        let mut reading = crate::codex::Reading {
             limits: Some(crate::codex::RateLimits {
                 primary: Some(crate::codex::Window {
                     used_percent: Some(72.0),
@@ -320,12 +360,18 @@ mod tests {
             exhaustion: None,
             captured_at: NOW,
         };
-        let mut s = snap();
-        apply_codex_reading(&mut s, &reading, NOW);
-        assert_eq!(s.five_hour_pct, Some(72.0));
-        assert_eq!(s.weekly_pct, Some(10.0));
-        assert_eq!(s.credit_balance.as_deref(), Some("12.50"));
-        assert_eq!(s.plan, "pro");
+        for _ in 0..2 {
+            let mut s = previous_codex_snapshot();
+            apply_codex_reading(&mut s, &reading, NOW);
+            assert_eq!(s.five_hour_resets_at, Some(NOW + 3600.0));
+            assert_eq!(s.weekly_resets_at, Some(NOW + 86_400.0));
+            assert_eq!(s.five_hour_pct, Some(72.0));
+            assert_eq!(s.weekly_pct, Some(10.0));
+            assert_eq!(s.credit_balance.as_deref(), Some("12.50"));
+            assert_eq!(s.plan, "pro");
+            let limits = reading.limits.as_mut().unwrap();
+            std::mem::swap(&mut limits.primary, &mut limits.secondary);
+        }
     }
 
     fn exhausted(message: &str) -> crate::codex::Reading {
