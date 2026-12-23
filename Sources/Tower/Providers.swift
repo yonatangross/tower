@@ -306,10 +306,8 @@ enum CodexReader {
         return nil
     }
 
-    /// Fold a reading into a snapshot. The 7d window lands in `weeklyPct`/`weeklyResetsAt`
-    /// so every existing consumer (trust, effective, ranked, thresholds) works unchanged.
-    /// `fiveHourPct` is deliberately left nil, and `Provider.hasFiveHourWindow` stops the UI
-    /// from drawing a meter for it.
+    /// A weekly window can occupy either slot. Only a reported duration
+    /// identifies a window, and absent windows clear their old values.
     ///
     /// An exhaustion is folded in as `weeklyPct = 100`, which is the honest translation: the
     /// window IS spent. Writing the number rather than leaving it nil is what makes the row
@@ -333,10 +331,14 @@ enum CodexReader {
         }
 
         guard let limits = reading.limits else { return }
-        let w = limits.primary
+        let windows = [limits.primary, limits.secondary].compactMap { $0 }
+        let five = windows.first { $0.window_minutes == 300 }
+        let week = windows.first { $0.window_minutes == 10080 }
         snap.plan = limits.plan_type ?? snap.plan
-        snap.weeklyPct = w?.used_percent
-        snap.weeklyResetsAt = w?.resetDate
+        snap.fiveHourPct = five?.used_percent
+        snap.fiveHourResetsAt = five?.resetDate
+        snap.weeklyPct = week?.used_percent
+        snap.weeklyResetsAt = week?.resetDate
         snap.lastError = nil
         if let c = limits.credits, c.has_credits == true {
             snap.creditBalance = c.unlimited == true ? "unlimited" : c.balance

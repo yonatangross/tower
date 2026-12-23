@@ -1796,12 +1796,34 @@ enum CLI {
         check("codex plan_type read", decoded?.plan_type == "prolite")
 
         var applied = AccountSnapshot(email: "c@c", nickname: "c", plan: "?")
+        applied.fiveHourPct = 17
+        applied.fiveHourResetsAt = t0
         if let d = decoded {
             CodexReader.apply(CodexReader.Reading(limits: d, capturedAt: t0), to: &applied)
         }
         check("codex maps onto the weekly window", applied.weeklyPct == 6.0)
         check("codex leaves the 5h window empty", applied.fiveHourPct == nil)
         check("codex with no credits reports no balance", applied.creditBalance == nil)
+
+        check("weekly only clears the old short reset", applied.fiveHourResetsAt == nil &&
+              applied.weeklyResetsAt == decoded?.primary?.resetDate)
+        let short = CodexReader.Window(used_percent: 72, window_minutes: 300, resets_at: 2_000_000_000)
+        let week = CodexReader.Window(used_percent: 10, window_minutes: 10080, resets_at: 2_000_100_000)
+        for (first, second) in [(short, week), (week, short)] {
+            let pair = CodexReader.RateLimits(primary: first, secondary: second, credits: nil, plan_type: nil)
+            CodexReader.apply(.init(limits: pair, capturedAt: t0), to: &applied)
+            check("codex matches both durations in either order",
+                  applied.fiveHourPct == 72 && applied.fiveHourResetsAt == short.resetDate &&
+                  applied.weeklyPct == 10 && applied.weeklyResetsAt == week.resetDate)
+        }
+        for minutes in [nil, 1440] as [Int?] {
+            let unknown = CodexReader.Window(used_percent: 42, window_minutes: minutes, resets_at: 2_000_000_000)
+            let limits = CodexReader.RateLimits(primary: unknown, secondary: nil, credits: nil, plan_type: nil)
+            CodexReader.apply(.init(limits: limits, capturedAt: t0), to: &applied)
+            check("codex clears windows for missing or unknown duration",
+                  applied.fiveHourPct == nil && applied.fiveHourResetsAt == nil &&
+                  applied.weeklyPct == nil && applied.weeklyResetsAt == nil)
+        }
 
         // ── Resting drawer: age precision and time-gating ────────────────────
         // Live 2026-08-03: alt4 was 47.5h stale and rendered "stale 1d", understating its own
