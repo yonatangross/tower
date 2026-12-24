@@ -135,9 +135,10 @@ Re-trust can ask for your login keychain password **once per remembered
 account** after a build change. macOS handles the prompt. Tower does not see
 your password. Use the panel button or run the retrust command in an
 interactive terminal. MCP cannot start Re-trust. A first read of the active
-Claude Code login may still prompt through macOS security. A refusal or
-15 seconds without an answer pauses that item until its modification date
-changes or you choose Re-trust.
+Claude Code login may still prompt through macOS security. In the Rust app,
+a refusal or 15 seconds without an answer pauses that item until its
+modification date changes or you choose Re-trust. The legacy Swift app
+can ask again on each refresh.
 
 ## Build from source
 

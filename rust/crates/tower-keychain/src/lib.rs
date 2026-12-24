@@ -372,22 +372,19 @@ fn active_with(
     if !unlocked() { return Err(ReadFailure::Unavailable); }
     let Some(dump) = security(&["dump-keychain"])? else { return Ok(None) };
     let refs = parse_item_refs(&dump, service);
-    let mut failure = None;
     for item in ordered_item_refs(&refs, preferred) {
-        let result = guarded_read(&item, pauses, &unlocked, || {
+        // An unreadable login might be active. Picking an older one instead
+        // would let the roster renew the real active account's token.
+        let raw = guarded_read(&item, pauses, &unlocked, || {
             security(&["find-generic-password", "-s", service, "-a", &item.account, "-w"])
-        });
-        match result {
-            Ok(Some(raw)) => {
-                if let Some(cred) = parse_credential(raw.trim().as_bytes(), service, None) {
-                    return Ok(Some(cred));
-                }
+        })?;
+        if let Some(raw) = raw {
+            if let Some(cred) = parse_credential(raw.trim().as_bytes(), service, None) {
+                return Ok(Some(cred));
             }
-            Ok(None) => {}
-            Err(e) => failure = Some(e),
         }
     }
-    failure.map_or(Ok(None), Err)
+    Ok(None)
 }
 
 /// The account name Claude Code writes under: $USER, or "unknown" when the
@@ -455,6 +452,32 @@ attributes:
     "acct"<blob>="other"
     "svce"<blob>="Claude Code-credentials"
 "#;
+
+    #[test]
+    fn active_search_stops_before_an_older_login_on_refusal_or_pause() {
+        use std::cell::Cell;
+        let dump = ["older", "desk"].map(|account| format!(
+            "class: \"genp\"\n\"acct\"<blob>=\"{account}\"\n\"svce\"<blob>=\"{DEFAULT_SERVICE}\"\n"
+        )).concat();
+        let reads = Cell::new(0);
+        let fake = |args: &[&str]| {
+            if args == ["dump-keychain"] {
+                return Ok(Some(dump.clone()));
+            }
+            reads.set(reads.get() + 1);
+            match args[4] {
+                "desk" => Err(ReadFailure::Refused),
+                "older" => Ok(Some(r#"{"claudeAiOauth":{"accessToken":"old"}}"#.into())),
+                _ => panic!("unexpected account"),
+            }
+        };
+        let mut paused = LoginPauses::new();
+        for expected in [ReadFailure::Refused, ReadFailure::Paused] {
+            let result = active_with(DEFAULT_SERVICE, Some("desk"), &mut paused, || true, fake);
+            assert_eq!(result.err(), Some(expected));
+            assert_eq!(reads.get(), 1);
+        }
+    }
 
     #[test]
     fn fake_security_pauses_refusal_and_timeout_but_not_exit_44() {

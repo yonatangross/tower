@@ -1054,8 +1054,19 @@ fn cursor_read_with(
     if !saved && read.is_err() { return Err(PAUSE_SAVE); }
     read.map_err(|e| match e {
         ReadFailure::Unavailable => "Cursor sign-in unavailable. Check the Keychain.",
-        _ => "Cursor needs your click. Press Re-trust or connect Cursor again.",
+        _ => "Connect Cursor in Tower again.",
     })
+}
+
+fn cursor_login_error(store: &Store, label: &Option<CursorLabel>, reason: &'static str) -> RefreshReport {
+    // A Swift-created item can stay unreadable to this build. Offer the
+    // action on the Cursor row without repeating a warning on every poll.
+    if tower_providers::cursor::needs_connect(Some(reason)) {
+        return write_cursor_error(store, label, reason);
+    }
+    let mut report = RefreshReport::err(vec![], reason.into());
+    report.warn(reason);
+    report
 }
 
 /// The Cursor half of a refresh cycle: Tower's own sign-in from the keychain,
@@ -1074,11 +1085,7 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
     let label = cursor_label(&home);
     let raw = match with_seat_lock(store, || cursor_login(store)) {
         Ok(Ok(raw)) => raw,
-        Ok(Err(reason)) => {
-            let mut report = RefreshReport::err(vec![], reason.into());
-            report.warn(reason);
-            return report;
-        }
+        Ok(Err(reason)) => return cursor_login_error(store, &label, reason),
         Err(e) => return RefreshReport::err(vec![e.clone()], e),
     };
     let Some(raw) = raw else {
@@ -2015,13 +2022,26 @@ mod tests {
     }
 
     #[test]
+    fn refused_cursor_item_offers_reconnect_on_the_row_without_repeating_a_panel_warning() {
+        let store = scratch_store("cursor-reconnect");
+        for _ in 0..2 {
+            let reason = cursor_read_with(&store, Some(10.0), || true, || Err(-25293)).unwrap_err();
+            let report = cursor_login_error(&store, &None, reason);
+            assert!(report.warnings.is_empty());
+            let rows = store.load().unwrap().accounts;
+            let row = &rows["cursor:cursor@tower.local"];
+            assert!(tower_providers::cursor::needs_connect(row.last_error.as_deref()));
+        }
+    }
+
+    #[test]
     fn cursor_pause_survives_reopening_until_change_or_explicit_retrust() {
         use tower_keychain::seats::fake;
         let _installed = fake::install(std::rc::Rc::new(fake::MemoryKeychain::default()));
         let store = scratch_store("cursor-pause");
         let other = Store::new(store.dir.clone());
         let deny = || Err(-25293);
-        assert!(cursor_read_with(&store, Some(10.0), || true, deny).is_err());
+        assert_eq!(cursor_read_with(&store, Some(10.0), || true, deny), Err("Connect Cursor in Tower again."));
         assert!(cursor_read_with(&other, Some(10.0), || true, || panic!("repeated refused read")).is_err());
         let bytes = || Ok(Some(vec![7]));
         assert_eq!(cursor_read_with(&store, Some(11.0), || true, bytes), Ok(Some(vec![7])));
