@@ -182,8 +182,17 @@ fn toggle_from_hotkey() {
 }
 
 fn perform(act: Act) {
+    dispatch(act, show_panel, order_out, render_warm_panel);
+}
+
+fn dispatch(act: Act, show_panel: impl FnOnce(), order_out: impl FnOnce(), refresh: impl FnOnce()) {
     match act {
-        Act::Show => show_panel(),
+        Act::Show => {
+            show_panel();
+            // The hidden timer may have slept through a reset or login change.
+            // Reveal the warm panel first, then re-read the local store once.
+            refresh();
+        }
         Act::Hide => order_out(),
         Act::Nothing => {}
     }
@@ -258,8 +267,6 @@ fn show_panel() {
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     panel.makeKeyAndOrderFront(None);
     GATE.with(|g| g.borrow_mut().shown());
-    // Navigation and the store watch keep the page warm. No file or
-    // preference reads on this path, even if the provider is offline.
 }
 
 /// Re-render the panel rows from the persisted store. Reads no network and
@@ -279,8 +286,8 @@ fn render_into(state: &mut UiState) {
     state.last_feed_json = json;
 }
 
-/// Warm the hidden page as soon as its initial load finishes. The first click
-/// then reveals an already populated panel instead of a blank webview.
+/// Send a complete feed on initial navigation and on every reveal.
+/// The normal timer can still skip identical updates.
 pub(crate) fn render_warm_panel() {
     let _ = with_state(|state| {
         state.last_feed_json.clear();
@@ -486,6 +493,20 @@ pub fn run(store: Store) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_rechecks_the_feed_once_after_showing_the_warm_panel() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        for action in [super::Act::Show, super::Act::Hide, super::Act::Nothing] {
+            super::dispatch(action,
+                || calls.borrow_mut().push("show"),
+                || calls.borrow_mut().push("hide"),
+                || calls.borrow_mut().push("refresh"),
+            );
+        }
+        assert_eq!(calls.into_inner(), ["show", "refresh", "hide"]);
+    }
 
     #[test]
     fn either_swift_build_keeps_the_rust_app_from_starting() {

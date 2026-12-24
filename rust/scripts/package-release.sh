@@ -5,7 +5,7 @@
 #   rust/scripts/package-release.sh [out-dir]
 #
 # TOWER_RS_VERSION   the version shown in Finder (default 0.2.0)
-# TOWER_RS_SKIP_BUILD=1   reuse rust/target/release/tower-rs
+# TOWER_RS_SKIP_BUILD=1   reuse a public rust/target/release/tower-rs only
 #
 # Signing is ad hoc on purpose, the same reality as the Swift release: no
 # Developer ID identity exists and no signing secret is referenced anywhere in
@@ -20,13 +20,33 @@ export TOWER_RS_VERSION="${TOWER_RS_VERSION:-0.2.0}"
 APP="$OUT/Tower-rs.app"
 ZIP="$OUT/Tower-rs.app.zip"
 
+# A release must not inherit artwork from a developer's private build.
+unset TOWER_BRAND_MARKS_DIR
 if [ "${TOWER_RS_SKIP_BUILD:-0}" != "1" ]; then
   echo "==> cargo build --release"
   (cd "$ROOT/rust" && cargo build --release --locked -p tower-cli)
 fi
 
+# Private marks are inline CSS in the binary, including builds made before
+# this guard existed. Check the exact file used by the bundle assembler.
+check_public_binary() {
+  if LC_ALL=C grep -aFq -- '--logo:url(data:image/svg+xml,' "$1"; then
+    echo "ERROR: private artwork embedded. Rebuild without TOWER_RS_SKIP_BUILD." >&2
+    exit 1
+  else
+    result=$?
+    if [ "$result" -ne 1 ]; then
+      echo "ERROR: could not inspect the release binary" >&2
+      exit 1
+    fi
+  fi
+}
+check_public_binary "$ROOT/rust/target/release/tower-rs"
+
 echo "==> assemble the bundle"
 TOWER_RS_ADHOC=1 /bin/bash "$ROOT/rust/scripts/build-app-rs.sh" "$OUT"
+
+check_public_binary "$APP/Contents/MacOS/tower-rs"
 
 echo "==> verify the ad hoc signature"
 codesign --verify --deep --strict "$APP"

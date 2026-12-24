@@ -61,6 +61,7 @@ pub struct Feed {
     pub detail: String,
     pub switch_target: Option<String>,
     pub forecast: Option<Forecast>,
+    pub reset_key: &'static str,
     pub lanes: Vec<FeedLane>,
     pub sign_ins: Vec<FeedLane>,
     pub credits: Vec<FeedCredit>,
@@ -161,8 +162,13 @@ fn percent(pct: f64) -> String {
     }
 }
 
+fn short_limit_only(a: &AccountSnapshot, used: Option<f64>) -> bool {
+    used == Some(100.0) && a.weekly_pct.is_some_and(|u| u < 100.0)
+}
+
 fn lane(a: &AccountSnapshot, active: bool, now: AppleTime) -> FeedLane {
-    let room = used_now(a, now).map(|used| 100.0 - used);
+    let used = used_now(a, now);
+    let room = used.map(|used| 100.0 - used);
     let stale = a.captured_at.is_some_and(|t| now - t > FRESHNESS_TTL);
     let amount = match room {
         Some(100.0) => "Full".into(),
@@ -170,10 +176,19 @@ fn lane(a: &AccountSnapshot, active: bool, now: AppleTime) -> FeedLane {
         None if stale => "Stale".into(),
         None => "Unknown".into(),
     };
-    let reset = a.weekly_resets_at.filter(|t| t.is_finite());
+    // When the short limit alone stops work, the weekly refill is not
+    // the time at which the displayed zero clears.
+    let short_block = short_limit_only(a, used);
+    let reset = if short_block {
+        a.five_hour_resets_at
+    } else {
+        a.weekly_resets_at
+    }
+    .filter(|t| t.is_finite());
     let next = reset.filter(|t| *t > now && *t - now <= WEEK_SECONDS);
     let description = match reset {
         Some(t) if t <= now => format!("Reset {} at {}", weekday(local(t).date()), clock(t)),
+        Some(t) if short_block => format!("5-hour limit resets {}", when(t, now)),
         Some(t) => format!("Resets {} at {}", weekday(local(t).date()), clock(t)),
         None => "Reset unknown".into(),
     };
@@ -221,6 +236,14 @@ pub fn build_feed(
             .then_with(|| next_reset(a).total_cmp(&next_reset(b)))
             .then_with(|| a.id().cmp(&b.id()))
     });
+    let reset_key = if rows
+        .iter()
+        .any(|row| short_limit_only(row, used_now(row, now)))
+    {
+        "Limit resets"
+    } else {
+        "Full again"
+    };
     let mut lanes = Vec::new();
     let mut sign_ins = Vec::new();
     let mut commands = vec![plan.target.map(|a| crate::login_command::command(&a.email))];
@@ -258,6 +281,7 @@ pub fn build_feed(
         detail: plan.detail,
         switch_target: plan.target.map(|a| a.nickname.clone()),
         forecast: plan.forecast,
+        reset_key,
         lanes,
         sign_ins,
         freshness: reading(captured, now),

@@ -226,7 +226,7 @@ button:hover { background-color:var(--edge) }
           <rect width="22" height="12" rx="3" fill="url(#stripes)"/>
         </svg>Forecast
       </span>
-      <span class="key"><svg width="17" height="17" style="color:var(--reserve)" aria-hidden="true"><use href="#full"/></svg>Full again</span>
+      <span class="key"><svg width="17" height="17" style="color:var(--reserve)" aria-hidden="true"><use href="#full"/></svg><span id="resetKey">Full again</span></span>
     </figcaption>
     <div class="chart">
 
@@ -375,6 +375,7 @@ function calendar(feed) {
     grid.append(element("i"));
   }
   $("#forecastKey").hidden = !feed.forecast;
+  $("#resetKey").textContent = feed.resetKey;
   $(".accounts").replaceChildren();
   $(".plot").replaceChildren(grid);
   for (const a of feed.lanes) lane(a, feed.verdict !== "yes" && a.roomPct != null);

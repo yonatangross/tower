@@ -95,9 +95,7 @@ fn projection(a: &AccountSnapshot, burn: &Burn, now: AppleTime) -> Option<(Apple
     {
         burn.weekly_per_hour?;
         // A short window may still bind before the week refills.
-        if a.five_hour_pct.is_some() && burn.five_hour_per_hour.is_none() {
-            return None;
-        }
+        burn.five_hour_per_hour?;
         return Some((reset, true));
     }
     (end < now + WEEK_SECONDS).then_some((end, false))
@@ -245,12 +243,22 @@ pub(super) fn decide<'a>(
     let target = needs_move
         .then(|| best_other(rows, a, used, now, burn.as_ref()))
         .flatten();
+    let no_alternative = if rows.iter().any(|r| r.email != a.email)
+        && !rows
+            .iter()
+            .any(|r| r.email != a.email && used_now(r, now).is_some())
+    {
+        "No other account has a current reading."
+    } else {
+        "No better account is ready."
+    };
     let mut plan = if used >= 100.0 {
-        Plan::plain(
-            "out",
-            format!("{nick} has run out"),
-            "No better account is ready.",
-        )
+        let headline = if short_limit_only(a, Some(used)) {
+            format!("{nick} hit the 5-hour limit")
+        } else {
+            format!("{nick} has run out")
+        };
+        Plan::plain("out", headline, no_alternative)
     } else if let Some((at, safe)) = estimate {
         let label = when(at, now);
         let mut p = if safe {
@@ -263,7 +271,7 @@ pub(super) fn decide<'a>(
             Plan::plain(
                 "risk",
                 format!("{nick} runs out around {label}"),
-                "No better account is ready.",
+                no_alternative,
             )
         };
         let through_week = safe
@@ -286,7 +294,7 @@ pub(super) fn decide<'a>(
             format!("{nick} has {} left", percent(100.0 - used))
         };
         let detail = if a.five_hour_pct.is_none() {
-            "Weekly reading only. No forecast yet."
+            "Weekly reading only. 5-hour usage unknown."
         } else {
             "No forecast yet."
         };

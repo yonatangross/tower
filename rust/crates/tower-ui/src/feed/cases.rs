@@ -78,8 +78,15 @@ fn two_logins_do_not_hide_the_current_account() {
 
 #[test]
 fn healthy_pace_reaches_reset() {
-    let rows = [account("Work", 31.0), account("Reserve", 0.0)];
-    let feed = panel(&rows, "Work", &history(&rows[0], 0.5));
+    let mut work = account("Work", 31.0);
+    work.five_hour_pct = Some(11.0);
+    work.five_hour_resets_at = Some(NOW + 7200.0);
+    let mut samples = history(&work, 0.5);
+    for (s, used) in samples.iter_mut().zip([9.0, 11.0]) {
+        s.five_hour = Some(used);
+        s.five_hour_resets_at = work.five_hour_resets_at;
+    }
+    let feed = panel(&[work, account("Reserve", 0.0)], "Work", &samples);
     assert_eq!(feed.sentence, "Keep using Work");
     assert!(feed.switch_target.is_none());
     assert_eq!(feed.verdict, "yes");
@@ -244,4 +251,58 @@ fn an_incomplete_rate_span_is_not_a_forecast() {
     let mut samples = history(&a, 4.5);
     samples[0].weekly_resets_at = None;
     assert!(panel(&[a], "Desk", &samples).forecast.is_none());
+}
+
+#[test]
+fn exhausted_short_allowance_shows_its_own_reset() {
+    let mut row = account("Studio", 15.0);
+    row.five_hour_pct = Some(100.0);
+    row.five_hour_resets_at = Some(NOW + 1200.0);
+    let feed = panel(&[row.clone()], "Studio", &[]);
+    let lane = &feed.lanes[0];
+    assert_eq!(lane.amount, "0% left");
+    assert_eq!(lane.clock.as_deref(), Some(clock(NOW + 1200.0).as_str()));
+    assert_eq!(lane.reset_day, Some(day_index(NOW + 1200.0, NOW)));
+    assert!(lane.reset.contains("5-hour"));
+    assert_eq!(
+        serde_json::to_value(&feed).unwrap()["resetKey"],
+        "Limit resets"
+    );
+    assert!(feed.sentence.contains("5-hour"));
+    row.five_hour_resets_at = None;
+    assert_eq!(
+        panel(&[row.clone()], "Studio", &[]).lanes[0].reset,
+        "Reset unknown"
+    );
+    row.weekly_pct = Some(100.0);
+    assert_eq!(panel(&[row], "Studio", &[]).lanes[0].reset_day, Some(3));
+}
+
+#[test]
+fn a_weekly_rate_cannot_clear_a_missing_short_window() {
+    let row = account("Home", 16.0);
+    let feed = panel(std::slice::from_ref(&row), "Home", &history(&row, 0.1));
+    assert_eq!(feed.sentence, "Home has 84% left");
+    assert!(feed.detail.contains("5-hour usage unknown"));
+    assert!(feed.forecast.is_none());
+    assert!(feed.switch_target.is_none());
+}
+
+#[test]
+fn stale_alternatives_are_not_known_to_be_worse() {
+    let mut other = account("Spare", 4.0);
+    other.captured_at = Some(NOW - 1800.0);
+    for used in [84.0, 100.0] {
+        let active = account("Desk", used);
+        let samples = history(&active, 8.0);
+        let feed = panel(&[active.clone(), other.clone()], "Desk", &samples);
+        assert_eq!(feed.detail, "No other account has a current reading.");
+        assert!(feed.switch_target.is_none());
+        let feed = panel(
+            &[active, other.clone(), account("Studio", 100.0)],
+            "Desk",
+            &samples,
+        );
+        assert_eq!(feed.detail, "No better account is ready.");
+    }
 }
