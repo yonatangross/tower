@@ -7,13 +7,13 @@ Tower does not decide that for you.
 
 ## Claude Code seats
 
-Claude Code keeps exactly one live credential at a time. Tower works with that:
+Claude Code renews the active login.
 
-- It reads usage for the seat you are signed into now, every 5 minutes, on
-  wake, and when you open the panel.
-- When it verifies a seat, it keeps that seat's access token in its own
-  Keychain item, so it can still read the seat after you switch away, until the
-  token expires.
+- The Swift app checks usage every 5 minutes, on wake and when you open
+  the panel after a pause.
+- With **Remember Claude seats** on, Swift keeps verified logins in a
+  `Tower-seats-v2` Keychain bundle. Tower can renew a remembered seat only
+  if it has a refresh token and can verify that a different account is active.
 - A seat it has never seen shows as **never captured** (or as an empty slot if
   you listed it in `known-accounts.json`). Sign into it once with `/login`.
 
@@ -21,7 +21,7 @@ Claude Code keeps exactly one live credential at a time. Tower works with that:
 | --- | --- | --- |
 | a percent, green to red | live reading, at most 15 minutes old | nothing |
 | `unknown since <age>` | the last reading is older than 15 minutes | open the panel, or switch into it |
-| `needs login` | the stored token expired | `/login` into that account once |
+| `needs login` | Tower could not use a saved login for this account. | Run `/login` in Claude Code for the affected account, then refresh Tower. |
 | `active seat unknown` | Tower cannot prove which seat the CLI holds | open the panel after a `/login`, or run `tower status` |
 
 ### Switching in two clicks

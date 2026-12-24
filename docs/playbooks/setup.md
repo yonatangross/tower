@@ -42,20 +42,19 @@ Start at login: the checkbox in the panel, or `tower login-item on`.
 
 ## 3. Keychain trust
 
-Tower reads the Claude Code credential through Apple's own `security` tool, so
-a fresh install shows **no** Keychain dialog. It then keeps each signed in
-seat's access token in a Keychain item it owns (`Tower-seat-<email>`), so it
-can read that seat after you switch away.
+Tower reads the active Claude Code login through Apple’s `security` tool.
+macOS can ask for permission, including during a refresh. Enter your Mac
+password only in the system dialog. Tower never sees it.
 
-| Situation | Keychain prompts |
-| --- | --- |
-| Fresh install | 0 |
-| A new release (ad hoc signed, so a new identity) | 1, when you press **Re-trust** in the panel |
-| Background refresh, `tower status`, `tower mcp` | 0, always |
+With **Remember Claude seats** on, the Swift app saves each verified seat’s
+access token and any available refresh token in a `Tower-seats-v2` Keychain
+bundle. **Re-trust** may prompt for access after a build change. **Forget**
+deletes saved seats. Turning off **Remember Claude seats** also stops the
+Swift app from saving new ones.
 
-Tower never asks for your login password, never stores a refresh token and
-never renews a token. To delete what it stored, press **Forget**, or turn off
-**Remember Claude seats**.
+The Rust app uses individual `Tower-seat-*` items and has no Remember switch.
+Its Forget operation leaves Swift bundles intact. See [Security](../../SECURITY.md)
+for details on renewal and deletion.
 
 ## 4. Add your accounts
 
@@ -66,8 +65,9 @@ one once:
 2. Open the Tower panel (opening it refreshes).
 3. Repeat for the next account.
 
-Each seat stays readable until its access token expires; after that the row
-reads **needs login** until you sign into it again.
+Claude Code renews the active login. Tower can renew a remembered seat
+when it has a refresh token and can verify that a different account is
+active. If the row says **needs login**, sign in to that account again.
 
 Optional: list accounts before you have signed into them, so they show as empty
 slots, and give them short names:
@@ -78,9 +78,8 @@ echo '["work@example.com", "side@example.com"]' > known-accounts.json
 echo '{"work@example.com": "work", "side@example.com": "side"}' > nicknames.json
 ```
 
-Codex and Cursor need no setup: Tower reads them from their own local state
-when they are installed and signed in. See the
-[multi-account playbook](multi-account.md).
+Tower reads the local Codex sign-in. For Cursor, choose **Connect Cursor**
+in Tower to create a separate sign-in. See the [multi-account playbook](multi-account.md).
 
 ## 5. Check it
 
