@@ -61,6 +61,7 @@ pub struct Feed {
     pub detail: String,
     pub switch_target: Option<String>,
     pub forecast: Option<Forecast>,
+    pub reset_key: &'static str,
     pub lanes: Vec<FeedLane>,
     pub sign_ins: Vec<FeedLane>,
     pub credits: Vec<FeedCredit>,
@@ -121,13 +122,6 @@ fn reading(captured: Option<AppleTime>, now: AppleTime) -> String {
     }
 }
 
-fn blocked(a: &AccountSnapshot) -> bool {
-    a.needs_login()
-        && a.last_error
-            .as_deref()
-            .is_some_and(|e| e.contains("unreadable ("))
-}
-
 fn used_now(a: &AccountSnapshot, now: AppleTime) -> Option<f64> {
     // The store normalizes an expired window to zero. Only a subsequent
     // capture can tell us that the account really is full.
@@ -161,19 +155,35 @@ fn percent(pct: f64) -> String {
     }
 }
 
+fn short_limit_only(a: &AccountSnapshot, used: Option<f64>) -> bool {
+    used == Some(100.0) && a.weekly_pct.is_some_and(|u| u < 100.0)
+}
+
 fn lane(a: &AccountSnapshot, active: bool, now: AppleTime) -> FeedLane {
-    let room = used_now(a, now).map(|used| 100.0 - used);
-    let stale = a.captured_at.is_some_and(|t| now - t > FRESHNESS_TTL);
+    let used = used_now(a, now);
+    let room = used.map(|used| 100.0 - used);
+    let blocked = a.needs_retrust();
+    let stale = !blocked && a.captured_at.is_some_and(|t| now - t > FRESHNESS_TTL);
     let amount = match room {
         Some(100.0) => "Full".into(),
         Some(n) => format!("{} left", percent(n)),
+        None if blocked => "needs your click".into(),
         None if stale => "Stale".into(),
         None => "Unknown".into(),
     };
-    let reset = a.weekly_resets_at.filter(|t| t.is_finite());
+    // When the short limit alone stops work, the weekly refill is not
+    // the time at which the displayed zero clears.
+    let short_block = short_limit_only(a, used);
+    let reset = if short_block {
+        a.five_hour_resets_at
+    } else {
+        a.weekly_resets_at
+    }
+    .filter(|t| t.is_finite());
     let next = reset.filter(|t| *t > now && *t - now <= WEEK_SECONDS);
     let description = match reset {
         Some(t) if t <= now => format!("Reset {} at {}", weekday(local(t).date()), clock(t)),
+        Some(t) if short_block => format!("5-hour limit resets {}", when(t, now)),
         Some(t) => format!("Resets {} at {}", weekday(local(t).date()), clock(t)),
         None => "Reset unknown".into(),
     };
@@ -184,10 +194,10 @@ fn lane(a: &AccountSnapshot, active: bool, now: AppleTime) -> FeedLane {
         amount,
         reset_day: next.map(|t| day_index(t, now)),
         clock: next.map(clock),
-        reset: description,
+        reset: if blocked { "needs your click".into() } else { description },
         stale,
         reading: reading(a.captured_at, now),
-        blocked: blocked(a),
+        blocked,
     }
 }
 
@@ -221,12 +231,20 @@ pub fn build_feed(
             .then_with(|| next_reset(a).total_cmp(&next_reset(b)))
             .then_with(|| a.id().cmp(&b.id()))
     });
+    let reset_key = if rows
+        .iter()
+        .any(|row| short_limit_only(row, used_now(row, now)))
+    {
+        "Limit resets"
+    } else {
+        "Full again"
+    };
     let mut lanes = Vec::new();
     let mut sign_ins = Vec::new();
     let mut commands = vec![plan.target.map(|a| crate::login_command::command(&a.email))];
     for row in rows {
         let dest = if row.needs_login() {
-            commands.push((!blocked(row)).then(|| crate::login_command::command(&row.email)));
+            commands.push((!row.needs_retrust()).then(|| crate::login_command::command(&row.email)));
             &mut sign_ins
         } else {
             &mut lanes
@@ -258,6 +276,7 @@ pub fn build_feed(
         detail: plan.detail,
         switch_target: plan.target.map(|a| a.nickname.clone()),
         forecast: plan.forecast,
+        reset_key,
         lanes,
         sign_ins,
         freshness: reading(captured, now),
@@ -461,10 +480,14 @@ mod tests {
     fn a_blocked_key_asks_for_retrust_and_a_missing_login_for_sign_in() {
         let now = 1_000_000.0;
         let mut row = seat("work", "work", Some(35.0), 86400.0, now);
+        row.captured_at = Some(now - 3600.0);
         row.last_error = Some("needs login: Keychain item unreadable (-25293)".into());
         let feed = build_feed(&[row.clone()], "work", &[], vec![], now);
         assert!(feed.detail.contains("Re-trust"));
         assert!(feed.sign_ins[0].blocked);
+        assert_eq!(feed.sign_ins[0].amount, "needs your click");
+        assert_eq!(feed.sign_ins[0].reset, "needs your click");
+        assert!(!feed.sign_ins[0].stale);
         row.last_error = Some(tower_core::snapshot::NEEDS_LOGIN_TEXT.into());
         let feed = build_feed(&[row], "work", &[], vec![], now);
         assert!(feed.sentence.contains("Sign in"));

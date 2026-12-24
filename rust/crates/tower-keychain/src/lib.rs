@@ -6,8 +6,8 @@
 //!    Apple-signed `/usr/bin/security` binary, so reads shell out:
 //!    `security find-generic-password -s <service> [-a <account>] -w`.
 //!    A direct Security-framework read from Tower's own ad-hoc-signed build
-//!    would re-prompt on every rebuild. Background reads must never raise the
-//!    dialog; only the operator's explicit Re-trust may.
+//!    may need new permission after a rebuild. A first external read can
+//!    prompt. Remember refusals until the item changes or the user retries.
 //!
 //! 2. TOWER-OWNED SEAT ITEMS. Written with a legacy Keychain ACL trusting ONLY
 //!    the running Tower build's designated code requirement - never the security
@@ -66,25 +66,21 @@ pub struct ItemRef {
     pub modified_at: Option<f64>,
 }
 
-/// Run the security binary. Returns stdout on exit 0, None otherwise.
-/// The caller decides whether user interaction is allowed; the Swift app gates
-/// it process-wide with SecKeychainSetUserInteractionAllowed, which is deprecated
-/// but still the only switch. Reads in this crate are always silent.
-///
-/// Why a subprocess at all: Claude Code writes its credential through this
-/// binary, so the item trusts it and the read is silent. Read in-process, the
-/// item would refuse every Tower build. The gate above cannot reach another
-/// process, so a credential whose access list was changed by hand can still
-/// raise the dialog here. That read is bounded: a dialog nobody answers ends
-/// with the subprocess after SECURITY_TIMEOUT and reads as no credential, so a
-/// poll that holds the seat lock is never stuck behind it.
-pub fn security(args: &[&str]) -> Option<String> {
-    bounded("/usr/bin/security", args, SECURITY_TIMEOUT)
+/// The external security process does not inherit our interaction gate.
+/// Exit 44 means a missing item, not a denied read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFailure {
+    Refused,
+    Timeout,
+    Unavailable,
+    Paused,
 }
+
+pub type LoginPauses = std::collections::HashMap<String, Option<f64>>;
 
 const SECURITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn bounded(program: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+fn bounded(program: &str, args: &[&str], timeout: std::time::Duration) -> Result<Option<String>, ReadFailure> {
     use std::io::Read;
     let mut child = Command::new(program)
         .args(args)
@@ -92,8 +88,8 @@ fn bounded(program: &str, args: &[&str], timeout: std::time::Duration) -> Option
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .map_err(|_| ReadFailure::Unavailable)?;
+    let mut stdout = child.stdout.take().ok_or(ReadFailure::Unavailable)?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut text = String::new();
@@ -106,37 +102,47 @@ fn bounded(program: &str, args: &[&str], timeout: std::time::Duration) -> Option
     let text = rx.recv_timeout(timeout).ok();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return text.filter(|_| status.success()),
+            Ok(Some(status)) if status.code() == Some(44) => return Ok(None),
+            Ok(Some(status)) if !status.success() => return Err(ReadFailure::Refused),
+            Ok(Some(_)) => return text.map(Some).ok_or(ReadFailure::Timeout),
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10))
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(ReadFailure::Timeout);
             }
         }
     }
 }
 
-/// One item of `service`, narrowed to `account` when given. The `-a` is not
-/// decoration: two items share the service, and the unscoped query returns
-/// whichever sorts first, which can be the tokenless stub a session with no
-/// $USER wrote under the account name "unknown".
-pub fn read_credential(service: &str, account: Option<&str>) -> Option<Vec<u8>> {
-    let mut args = vec!["find-generic-password", "-s", service];
-    if let Some(account) = account {
-        args.push("-a");
-        args.push(account);
+/// A missing timestamp is not evidence of a change. Only a confirmed
+/// change or a user retry can release a paused item.
+pub fn guarded_read<T>(
+    item: &ItemRef,
+    pauses: &mut LoginPauses,
+    unlocked: impl Fn() -> bool,
+    read: impl FnOnce() -> Result<Option<T>, ReadFailure>,
+) -> Result<Option<T>, ReadFailure> {
+    let key = sha256_hex(&format!("{}\0{}", item.service, item.account));
+    if let Some(previous) = pauses.get(&key) {
+        if !matches!((*previous, item.modified_at), (Some(a), Some(b)) if a != b) {
+            return Err(ReadFailure::Paused);
+        }
     }
-    args.push("-w");
-    let raw = security(&args)?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.as_bytes().to_vec())
+    if !unlocked() {
+        return Err(ReadFailure::Unavailable);
     }
+    let result = read();
+    match result {
+        Err(ReadFailure::Refused | ReadFailure::Timeout) if unlocked() => {
+            pauses.insert(key, item.modified_at);
+        }
+        Ok(_) => { pauses.remove(&key); }
+        _ => {}
+    }
+    result
 }
 
 /// Parse `security dump-keychain` output into item refs for one service.
@@ -344,17 +350,41 @@ pub fn first_credential(
     None
 }
 
-/// The full active-credential scan against the real keychain: dump the item
-/// list without secret bytes, walk newest-first with the preferred account
-/// leading, and return the first item that parses to a token-bearing
-/// credential. Silent always: background reads never raise the dialog.
-pub fn active_credential(service: &str, preferred_account: Option<&str>) -> Option<ClaudeCredential> {
-    let dump = security(&["dump-keychain"])?;
+/// The metadata query contains no payload. Both refresh and manual renewal
+/// use the same item gate, under the cross-process seat lock.
+pub fn active_credential(
+    service: &str,
+    preferred: Option<&str>,
+    pauses: &mut LoginPauses,
+) -> Result<Option<ClaudeCredential>, ReadFailure> {
+    active_with(service, preferred, pauses, seats::unlocked, |args| {
+        bounded("/usr/bin/security", args, SECURITY_TIMEOUT)
+    })
+}
+
+fn active_with(
+    service: &str,
+    preferred: Option<&str>,
+    pauses: &mut LoginPauses,
+    unlocked: impl Fn() -> bool,
+    security: impl Fn(&[&str]) -> Result<Option<String>, ReadFailure>,
+) -> Result<Option<ClaudeCredential>, ReadFailure> {
+    if !unlocked() { return Err(ReadFailure::Unavailable); }
+    let Some(dump) = security(&["dump-keychain"])? else { return Ok(None) };
     let refs = parse_item_refs(&dump, service);
-    if refs.is_empty() {
-        return None;
+    for item in ordered_item_refs(&refs, preferred) {
+        // An unreadable login might be active. Picking an older one instead
+        // would let the roster renew the real active account's token.
+        let raw = guarded_read(&item, pauses, &unlocked, || {
+            security(&["find-generic-password", "-s", service, "-a", &item.account, "-w"])
+        })?;
+        if let Some(raw) = raw {
+            if let Some(cred) = parse_credential(raw.trim().as_bytes(), service, None) {
+                return Ok(Some(cred));
+            }
+        }
     }
-    first_credential(&refs, preferred_account, |account| read_credential(service, Some(account)), service, None)
+    Ok(None)
 }
 
 /// The account name Claude Code writes under: $USER, or "unknown" when the
@@ -390,17 +420,17 @@ mod tests {
     fn the_bound_covers_a_child_that_closed_its_output() {
         let start = std::time::Instant::now();
         let got = bounded("/bin/sh", &["-c", "exec >&-; sleep 30"], std::time::Duration::from_millis(100));
-        assert_eq!(got, None);
+        assert_eq!(got, Err(ReadFailure::Timeout));
         assert!(start.elapsed() < std::time::Duration::from_millis(900), "waited {:?}", start.elapsed());
     }
 
     #[test]
     fn a_read_nobody_answers_ends_at_its_bound() {
         let start = std::time::Instant::now();
-        assert_eq!(bounded("/bin/sleep", &["30"], std::time::Duration::from_secs(1)), None);
+        assert_eq!(bounded("/bin/sleep", &["30"], std::time::Duration::from_secs(1)), Err(ReadFailure::Timeout));
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
-        assert_eq!(bounded("/bin/echo", &["ok"], std::time::Duration::from_secs(5)).as_deref(), Some("ok\n"));
-        assert_eq!(bounded("/usr/bin/false", &[], std::time::Duration::from_secs(5)), None);
+        assert_eq!(bounded("/bin/echo", &["ok"], std::time::Duration::from_secs(5)).unwrap().as_deref(), Some("ok\n"));
+        assert_eq!(bounded("/usr/bin/false", &[], std::time::Duration::from_secs(5)), Err(ReadFailure::Refused));
     }
 
     const DUMP: &str = r#"keychain: "/Users/x/Library/Keychains/login.keychain-db"
@@ -422,6 +452,86 @@ attributes:
     "acct"<blob>="other"
     "svce"<blob>="Claude Code-credentials"
 "#;
+
+    #[test]
+    fn active_search_stops_before_an_older_login_on_refusal_or_pause() {
+        use std::cell::Cell;
+        let dump = ["older", "desk"].map(|account| format!(
+            "class: \"genp\"\n\"acct\"<blob>=\"{account}\"\n\"svce\"<blob>=\"{DEFAULT_SERVICE}\"\n"
+        )).concat();
+        let reads = Cell::new(0);
+        let fake = |args: &[&str]| {
+            if args == ["dump-keychain"] {
+                return Ok(Some(dump.clone()));
+            }
+            reads.set(reads.get() + 1);
+            match args[4] {
+                "desk" => Err(ReadFailure::Refused),
+                "older" => Ok(Some(r#"{"claudeAiOauth":{"accessToken":"old"}}"#.into())),
+                _ => panic!("unexpected account"),
+            }
+        };
+        let mut paused = LoginPauses::new();
+        for expected in [ReadFailure::Refused, ReadFailure::Paused] {
+            let result = active_with(DEFAULT_SERVICE, Some("desk"), &mut paused, || true, fake);
+            assert_eq!(result.err(), Some(expected));
+            assert_eq!(reads.get(), 1);
+        }
+    }
+
+    #[test]
+    fn fake_security_pauses_refusal_and_timeout_but_not_exit_44() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let service = "demo-login";
+        for (script, failure) in [
+            ("exit 44", None),
+            ("exit 1", Some(ReadFailure::Refused)),
+            ("exec /bin/sleep 3", Some(ReadFailure::Timeout)),
+        ] {
+            let attempts = Cell::new(0);
+            let year = Cell::new(2025);
+            let fake = |args: &[&str]| {
+                if args == ["dump-keychain"] {
+                    return Ok(Some(format!(
+                        "class: \"genp\"\n\"acct\"<blob>=\"desk\"\n\"svce\"<blob>=\"demo-login\"\n\"mdat\"<timedate>=\"{}-01-01 00:00:00 +0000\"\n",
+                        year.get()
+                    )));
+                }
+                assert_eq!(args, ["find-generic-password", "-s", service, "-a", "desk", "-w"]);
+                attempts.set(attempts.get() + 1);
+                bounded("/bin/sh", &["-c", script], Duration::from_millis(200))
+            };
+            let mut paused = LoginPauses::new();
+            let mut poll = || active_with(service, Some("desk"), &mut paused, || true, fake).err();
+            assert_eq!(poll(), failure);
+            assert_eq!(poll(), failure.map(|_| ReadFailure::Paused));
+            assert_eq!(attempts.get(), if failure.is_some() { 1 } else { 2 });
+            year.set(2026);
+            assert_eq!(poll(), failure);
+            assert_eq!(attempts.get(), if failure.is_some() { 2 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn login_pause_requires_a_proven_change_and_an_unlocked_keychain() {
+        use std::cell::Cell;
+        let mut paused = LoginPauses::new();
+        let mut item = ItemRef { service: "demo".into(), account: "desk".into(), modified_at: Some(20.0) };
+        let unlocked = Cell::new(true);
+        let refused = || Err::<Option<()>, _>(ReadFailure::Refused);
+        let _ = guarded_read(&item, &mut paused, || unlocked.get(), || {
+            unlocked.set(false);
+            refused()
+        });
+        assert!(paused.is_empty());
+        assert_eq!(guarded_read::<()>(&item, &mut paused, || false, || panic!("locked")), Err(ReadFailure::Unavailable));
+        let _ = guarded_read(&item, &mut paused, || true, refused);
+        item.modified_at = None;
+        assert_eq!(guarded_read::<()>(&item, &mut paused, || true, || panic!("no date")), Err(ReadFailure::Paused));
+        item.account = "other".into();
+        assert_eq!(guarded_read(&item, &mut paused, || true, || Ok(Some(1))), Ok(Some(1)));
+    }
 
     #[test]
     fn parses_generic_items_only() {

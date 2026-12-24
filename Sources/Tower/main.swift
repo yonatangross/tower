@@ -80,8 +80,10 @@ case .rotate:
     exit(CLI.rotate())
 
 case .retrust:
-    // The one read that may show the Keychain dialog, started from a terminal or an agent.
-    // macOS asks Always Allow once per seat; the user answers it.
+    guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else {
+        fputs("Run Re-trust in your terminal or click Re-trust in Tower.\n", stderr)
+        exit(1)
+    }
     let report = CLI.retrustReport(ClaudeSeatVault.shared.retrust())
     report.lines.forEach { print($0) }
     exit(report.code)

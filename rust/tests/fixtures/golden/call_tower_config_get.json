@@ -50,9 +50,9 @@
       "paths": {
         "accounts": "/tmp/tower-fixtures/store/accounts.json",
         "claudeConfigDir": null,
-        "executable": "/Users/yonatangross/Applications/Tower.app/Contents/MacOS/Tower",
+        "executable": "/Users/demo/Applications/Tower.app/Contents/MacOS/Tower",
         "knownAccounts": "/tmp/tower-fixtures/store/known-accounts.json",
-        "mirror": "/Users/yonatangross/.claude/quota-cache.json",
+        "mirror": "/Users/demo/.claude/quota-cache.json",
         "retiredAccounts": "/tmp/tower-fixtures/store/retired-accounts.json",
         "supportDirectory": "/tmp/tower-fixtures/store"
       },
@@ -62,7 +62,7 @@
           "lanes.open",
           "rest.claude",
           "rest.codex",
-          "seat.biz2@yonyon.ai",
+          "seat.seat6@example.com",
           "seat.seat2@example.com",
           "seats.stale",
           "sessions.list"

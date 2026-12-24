@@ -374,10 +374,13 @@ pub fn read_seats(interaction: bool) -> Result<SeatReadout, String> {
     outcome
 }
 
-/// A silent read that skips the launch cache. For a caller about to renew: a
-/// cached payload may hold a refresh token another process already spent.
-pub fn read_seats_now() -> Result<SeatReadout, String> {
-    scan_seats(false)
+/// Never reuse a cached token for renewal. The caller holds the seat lock
+/// and persists only the refused item identifiers and their OS status.
+pub fn scan_retained(
+    interaction: bool,
+    paused: &mut std::collections::HashMap<String, i32>,
+) -> Result<SeatReadout, String> {
+    with_os(|os| scan_with_pauses(interaction, os, paused))
 }
 
 #[cfg(test)]
@@ -417,6 +420,7 @@ pub fn copy_seat(seat: &SeatRecord) -> Option<String> {
 /// trait so a test can run the public functions against an invented keychain
 /// (the `fake-keychain` feature); a normal build has only the real one.
 pub trait SeatOs {
+    fn unlocked(&self) -> bool { true }
     /// The dialog gate is process-wide, so every scan pins it both ways: a
     /// background scan must never raise the dialog, and the operator's
     /// re-trust must be able to even if a scan ran earlier in this process.
@@ -428,6 +432,10 @@ pub trait SeatOs {
 }
 
 struct SystemKeychain;
+
+pub fn unlocked() -> bool {
+    with_os(|os| os.unlocked())
+}
 
 #[cfg(feature = "fake-keychain")]
 thread_local! {
@@ -512,6 +520,11 @@ pub mod fake {
 }
 
 impl SeatOs for SystemKeychain {
+    fn unlocked(&self) -> bool {
+        let mut status = 0;
+        // SecKeychain.h defines kSecUnlockStateStatus as bit zero.
+        unsafe { SecKeychainGetStatus(std::ptr::null(), &mut status) == ERR_SEC_SUCCESS && status & 1 != 0 }
+    }
     fn write(&self, seat: &SeatRecord) -> Option<String> {
         write_seat_system(&seat.service, &seat.account, &seat.label, &seat.data)
     }
@@ -530,12 +543,47 @@ impl SeatOs for SystemKeychain {
 }
 
 fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> {
+    scan_with_pauses(interaction, io, &mut Default::default())
+}
+
+fn scan_with_pauses(
+    interaction: bool,
+    io: &dyn SeatOs,
+    paused: &mut std::collections::HashMap<String, i32>,
+) -> Result<SeatReadout, String> {
     io.allow_dialog(false);
     let mut readout = SeatReadout { records: vec![], unreadable: vec![], not_kept: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
-    for row in io.list(OWNERSHIP_MARKER)? {
-        let mut read = io.read(&row);
-        if interaction && read.is_err() {
-            read = read_and_keep(&row, io, &mut readout.not_kept);
+    if !io.unlocked() {
+        return Err("Unlock the Keychain to check remembered accounts.".into());
+    }
+    let rows = io.list(OWNERSHIP_MARKER)?;
+    if interaction {
+        paused.clear();
+    }
+    for row in rows {
+        let key = crate::sha256_hex(&format!("{}\0{}", row.service, row.account));
+        // Still report a skipped item so its row keeps the recovery action.
+        // Only listing metadata is allowed before checking this gate.
+        let mut read = paused.get(&key).map_or_else(|| io.read(&row), |&status| Err(status));
+        if let Err(status) = read {
+            if interaction {
+                let before = readout.not_kept.len();
+                read = read_and_keep(&row, io, &mut readout.not_kept);
+                // A one-time Allow may return bytes even though the follow-up
+                // silent read failed. It must not restart automatic attempts.
+                if io.unlocked() && matches!(
+                    readout.not_kept.get(before).map(|n| &n.why),
+                    Some(NotKeptWhy::StillRefused(_) | NotKeptWhy::WriteRefused(_))
+                ) {
+                    paused.insert(key.clone(), status);
+                }
+            }
+            if let Err(code) = read {
+                if !io.unlocked() {
+                    return Err("Keychain locked during refresh.".into());
+                }
+                paused.insert(key, code);
+            }
         }
         match read {
             Ok(Some(data)) => readout.records.push(SeatRecord {
@@ -788,41 +836,37 @@ unsafe fn read_one(service: &str, account: &str, label: &str) -> Result<Option<V
     Ok(Some(bytes))
 }
 
-/// Whether an item exists under service+account, whoever wrote it. Existence
-/// needs no data access, so it answers true even for an item whose ACL trusts
-/// a different signer: callers use it to tell "absent" apart from "present
-/// but owned by another build", which must never read as absence.
-pub fn owned_item_exists(service: &str, account: &str) -> bool {
+/// Fetch only the Cursor item's modification date. Looking at metadata
+/// must not attempt a payload read or show a dialog while it is paused.
+pub fn owned_item_date(service: &str, account: &str) -> Result<Option<f64>, OSStatus> {
     unsafe {
         SecKeychainSetUserInteractionAllowed(0);
-        let Some(svc) = cf_string(service) else { return false };
-        let Some(acct) = cf_string(account) else { return false };
-        let one = k_sec_match_limit_one();
+        let svc = cf_string(service).ok_or(-50)?;
+        let acct = cf_string(account).ok_or(-50)?;
         let q = cf_dictionary(&[
-            (k_sec_class() as CFTypeRef, k_sec_class_generic_password() as CFTypeRef),
-            (k_sec_attr_service() as CFTypeRef, svc.0),
-            (k_sec_attr_account() as CFTypeRef, acct.0),
-            (k_sec_match_limit() as CFTypeRef, one as CFTypeRef),
+            (k_sec_class(), k_sec_class_generic_password()),
+            (k_sec_attr_service(), svc.0),
+            (k_sec_attr_account(), acct.0),
+            (k_sec_match_limit(), k_sec_match_limit_one()),
+            (k_sec_return_attributes(), k_cf_boolean_true()),
         ]);
-        let mut item: CFTypeRef = std::ptr::null();
-        let status = SecItemCopyMatching(q.0 as CFDictionaryRef, &mut item);
-        if !item.is_null() {
-            let _obj = CFObject(item);
-        }
-        status == ERR_SEC_SUCCESS || status == ERR_SEC_INTERACTION_NOT_ALLOWED
+        let mut item = std::ptr::null();
+        let status = SecItemCopyMatching(q.0, &mut item);
+        if status != ERR_SEC_SUCCESS { return Err(status); }
+        if item.is_null() { return Ok(None); }
+        let obj = CFObject(item);
+        let date = CFDictionaryGetValue(obj.0, k_sec_attr_modification_date());
+        Ok((!date.is_null() && CFGetTypeID(date) == CFDateGetTypeID())
+            .then(|| CFDateGetAbsoluteTime(date)))
     }
 }
 
-/// Read one Tower-owned item's payload by service and account, in-process with
-/// interaction suppressed. Used for items outside the seat family (the Cursor
-/// sign-in), which share the trust-only-the-running-build ACL. Returns None for
-/// missing or unreadable alike: the caller's vocabulary separates absence from
-/// refusal where it matters.
-pub fn read_owned_item(service: &str, account: &str) -> Option<Vec<u8>> {
+/// Keep absence distinct from a denied Cursor sign-in read.
+pub fn read_owned_item(service: &str, account: &str) -> Result<Option<Vec<u8>>, OSStatus> {
     unsafe {
         SecKeychainSetUserInteractionAllowed(0);
-        let svc = cf_string(service)?;
-        let acct = cf_string(account)?;
+        let svc = cf_string(service).ok_or(-50)?;
+        let acct = cf_string(account).ok_or(-50)?;
         let one = k_sec_match_limit_one();
         let true_val = k_cf_boolean_true();
         let q = cf_dictionary(&[
@@ -834,16 +878,19 @@ pub fn read_owned_item(service: &str, account: &str) -> Option<Vec<u8>> {
         ]);
         let mut item: CFTypeRef = std::ptr::null();
         let status = SecItemCopyMatching(q.0 as CFDictionaryRef, &mut item);
-        if status != ERR_SEC_SUCCESS || item.is_null() {
-            return None;
+        if status != ERR_SEC_SUCCESS && status != ERR_SEC_ITEM_NOT_FOUND {
+            return Err(status);
+        }
+        if status == ERR_SEC_ITEM_NOT_FOUND || item.is_null() {
+            return Ok(None);
         }
         let obj = CFObject(item);
         let len = CFDataGetLength(obj.0 as CFDataRef);
         let ptr = CFDataGetBytePtr(obj.0 as CFDataRef);
         if ptr.is_null() || len <= 0 {
-            return None;
+            return Ok(None);
         }
-        Some(std::slice::from_raw_parts(ptr, len as usize).to_vec())
+        Ok(Some(std::slice::from_raw_parts(ptr, len as usize).to_vec()))
     }
 }
 
@@ -967,6 +1014,7 @@ mod tests {
     /// (`named`). Writing an item pins it to the writer and changes no list. The
     /// dialog's plain Allow lets one read through and records nothing.
     struct PinnedKeychain {
+        locked: bool,
         accounts: Vec<&'static str>,
         named: Vec<&'static str>,
         pinned: std::cell::RefCell<Vec<String>>,
@@ -986,6 +1034,7 @@ mod tests {
     }
 
     impl SeatOs for PinnedKeychain {
+        fn unlocked(&self) -> bool { !self.locked }
         fn allow_dialog(&self, allowed: bool) {
             self.dialog.set(allowed);
         }
@@ -1028,6 +1077,7 @@ mod tests {
 
     fn after_an_install(named: Vec<&'static str>) -> PinnedKeychain {
         PinnedKeychain {
+            locked: false,
             accounts: vec!["a@example.com", "b@example.com"],
             named,
             pinned: Default::default(),
@@ -1052,6 +1102,35 @@ mod tests {
 
     /// An ad hoc build made the item, so its list names that build alone and a
     /// plain Allow cannot last. Re-trust has to name the seat.
+    #[test]
+    fn a_locked_scan_never_pauses_unrelated_items() {
+        let mut io = after_an_install(vec![]);
+        io.locked = true;
+        let mut paused = std::collections::HashMap::new();
+        assert!(scan_with_pauses(false, &io, &mut paused).is_err());
+        assert!(paused.is_empty());
+        io.locked = false;
+        assert_eq!(scan_with_pauses(false, &io, &mut paused).unwrap().unreadable.len(), 2);
+        assert_eq!(paused.len(), 2);
+    }
+
+    #[test]
+    fn one_time_permission_does_not_resume_automatic_reads() {
+        let io = after_an_install(vec!["a@example.com"]);
+        let mut paused = Default::default();
+        let once = scan_with_pauses(true, &io, &mut paused).unwrap();
+        assert_eq!(once.not_kept.len(), 1);
+        assert_eq!(paused.len(), 1);
+        // Even if the OS would now allow the read, only a new click may retry it.
+        let mut io = io;
+        io.named.push("b@example.com");
+        let poll = scan_with_pauses(false, &io, &mut paused).unwrap();
+        assert_eq!(poll.records.len(), 1);
+        assert_eq!(poll.unreadable[0].account, "b@example.com");
+        assert_eq!(scan_with_pauses(true, &io, &mut paused).unwrap().records.len(), 2);
+        assert!(paused.is_empty());
+    }
+
     #[test]
     fn a_seat_that_opened_once_only_is_named() {
         let io = after_an_install(vec!["a@example.com"]);

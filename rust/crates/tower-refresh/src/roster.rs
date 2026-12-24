@@ -314,6 +314,11 @@ pub fn apply(observation: &Observation, accounts: &mut std::collections::HashMap
             row.last_error = Some("needs login".to_string());
         }
     }
+    apply_observed(observation, accounts, now);
+}
+
+/// Update only rows the walk actually saw when the retained list failed.
+pub(super) fn apply_observed(observation: &Observation, accounts: &mut std::collections::HashMap<String, AccountSnapshot>, now: AppleTime) {
     for cred in &observation.expired {
         let Some(email) = cred.email_hint.as_deref().filter(|e| !e.is_empty()) else { continue };
         let mut snap = accounts.get(email).cloned().unwrap_or_else(|| blank_row(email, &cred.subscription_type));

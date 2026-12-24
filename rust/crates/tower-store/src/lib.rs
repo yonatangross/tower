@@ -39,6 +39,18 @@ pub const SWIFT_GUI_LOCK_FILE: &str = ".gui-instance.lock";
 /// spend yet: the Swift app still holds the same one, and a renewal here
 /// would sign it out there.
 pub const RENEWAL_HELD_FILE: &str = "renewal-held.json";
+const READ_PAUSES_FILE: &str = "seat-read-pauses.json";
+const LOGIN_PAUSES_FILE: &str = "login-read-pauses.json";
+
+// Only failed writes need a fallback. Successful writes must remain visible
+// across processes, especially when Re-trust runs in a different process.
+static UNSAVED_PAUSES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Vec<u8>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+// A damaged login file should neither drop known pauses nor stop other logins.
+type LoginPauses = HashMap<String, Option<f64>>;
+static LAST_LOGIN_PAUSES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, LoginPauses>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// The active login's email as last proven by a profile fetch, with when.
 /// `~/.claude.json`'s oauthAccount is only a hint: every session rewrites it, so
@@ -295,6 +307,74 @@ impl Store {
             }
         }
         GuiClaim::Held(held)
+    }
+
+    /// Stored alongside the seat lock so the app, CLI and MCP observe the
+    /// same refusals, even with different support directories. Keys are item
+    /// fingerprints. No login, payload or token is written to this file.
+    fn load_pauses<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<HashMap<String, T>, String> {
+        let path = self.seats_file(name).map_err(|e| e.to_string())?;
+        let memory = UNSAVED_PAUSES.lock().unwrap_or_else(|e| e.into_inner());
+        let data = match memory.get(&path) {
+            Some(data) => data.clone(),
+            None => match fs::read(path) {
+                Ok(data) => data,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+                Err(e) => return Err(format!("Cannot check the paused items: {e}")),
+            },
+        };
+        serde_json::from_slice(&data)
+            .map_err(|_| "Cannot read the paused items. Press Re-trust in Tower.".into())
+    }
+
+    fn save_pauses<T: Serialize>(&self, name: &str, paused: &HashMap<String, T>) -> Result<(), String> {
+        let path = self.seats_file(name).map_err(|e| e.to_string())?;
+        let data = serde_json::to_vec(paused).map_err(|e| e.to_string())?;
+        let result = if paused.is_empty() {
+            self.remove_seats_file(name)
+        } else {
+            atomic_write(&path, &data).map_err(|e| format!("Cannot save the paused items: {e}"))
+        };
+        let mut memory = UNSAVED_PAUSES.lock().unwrap_or_else(|e| e.into_inner());
+        if result.is_err() {
+            memory.insert(path, data);
+        } else {
+            memory.remove(&path);
+        }
+        result
+    }
+
+    pub fn read_pauses(&self) -> Result<HashMap<String, i32>, String> {
+        self.load_pauses(READ_PAUSES_FILE)
+    }
+
+    pub fn save_read_pauses(&self, paused: &HashMap<String, i32>) -> Result<(), String> {
+        self.save_pauses(READ_PAUSES_FILE, paused)
+    }
+
+    // Kept separate so a damaged retained-seat file cannot stop the active login.
+    pub fn login_pauses(&self) -> (LoginPauses, bool) {
+        let Ok(path) = self.seats_file(LOGIN_PAUSES_FILE) else { return (HashMap::new(), false) };
+        let read = self.load_pauses::<Option<f64>>(LOGIN_PAUSES_FILE);
+        let mut memory = LAST_LOGIN_PAUSES.lock().unwrap_or_else(|e| e.into_inner());
+        match read {
+            Ok(pauses) => {
+                memory.insert(path, pauses.clone());
+                (pauses, true)
+            }
+            Err(_) => (memory.get(&path).cloned().unwrap_or_default(), false),
+        }
+    }
+
+    pub fn remember_login_pauses(&self, paused: &LoginPauses) {
+        if let Ok(path) = self.seats_file(LOGIN_PAUSES_FILE) {
+            LAST_LOGIN_PAUSES.lock().unwrap_or_else(|e| e.into_inner()).insert(path, paused.clone());
+        }
+    }
+
+    pub fn save_login_pauses(&self, paused: &LoginPauses) -> Result<(), String> {
+        self.remember_login_pauses(paused);
+        self.save_pauses(LOGIN_PAUSES_FILE, paused)
     }
 
     /// Seat accounts whose renewal waits for `release_renewals`. A file that

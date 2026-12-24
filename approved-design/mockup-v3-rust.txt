@@ -8,8 +8,8 @@ against it and nothing else.
 LAYOUT, top to bottom (one panel, dark)
 ----------------------------------------------------------------------
 1. VERDICT - the only big type on screen: YES / SWITCH / CAN'T TELL
-   plus one human sentence ("yai2g has the whole week ahead of it",
-   "y2g runs out in ~10h. yai2g is ready.")
+   plus one human sentence ("lab has the whole week ahead of it",
+   "work runs out in ~10h. lab is ready.")
 2. SWITCH ACTION - when the verdict is SWITCH, one big primary
    button: [ /login to <target> ]. Absent in YES state.
 3. ACTIVE SEAT CARD - big room percent, reset time + countdown,
@@ -37,7 +37,7 @@ ROUND 2 APPROVAL (same session, operator word "ok go")
 ----------------------------------------------------------------------
 The hierarchy correction, approved as rendered in the browser:
 1. verdict is a small letterspaced STATE TAG, color carries it
-2. the hero is TIME-WORDS at 21px: "fine for 4 days · then yai2g
+2. the hero is TIME-WORDS at 21px: "fine for 4 days · then lab
    refills Wednesday" - the unit the operator thinks in
 3. THE ATTENTION STRIP directly under: the few things needing the
    operator, each with its inline action button. Actionable rows

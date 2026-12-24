@@ -9,7 +9,7 @@ import Security
 /// -128 after Deny, while the same read after `SecKeychainSetUserInteractionAllowed(false)`
 /// failed at once with -25293 and no dialog. That switch is per process, so every Tower
 /// process (app, CLI, MCP) turns it off before its first Keychain call and turns it on only
-/// inside the operator's Re-trust (panel button, `tower retrust`, `tower_retrust`).
+/// inside the operator's Re-trust (panel button, `tower retrust`).
 ///
 /// Not a substitute for the LAContext the reads still attach: that one is what the data
 /// protection keychain honours, this one is what the file keychain honours.

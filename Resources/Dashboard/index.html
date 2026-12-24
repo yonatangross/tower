@@ -436,7 +436,7 @@ const outTxt=s=>s.bucket==='full'?'capped':s.runout==null?'-':s.runout>(s.at-NOW
    "runs out" it read "runs out lasts" (18.11.2026). */
 const runsOutTxt=s=>s.bucket==='full'?'is capped':s.runout==null?'run-out unknown':s.runout>(s.at-NOW)?'lasts past its reset':'runs out in ~'+short(s.runout);
 /* A seat at or over Tower's cap, or with no room left, as words that carry the number. The bare word "full" was read as
-   100 % (18.11.2026: yg at 96 %). */
+   100 % even when the demo account west had some room left. */
 const cappedTxt=s=>(s.room==null?'?':Math.max(0,s.room))+' % left, capped';
 /* The resting line (Core.restingStaleTTL, 24 h): a reading older than it is no number at all, only the time it was read. */
 const RESTING=DAY;

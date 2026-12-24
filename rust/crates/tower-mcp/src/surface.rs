@@ -41,18 +41,11 @@ pub const READ_TOOLS: &[&str] = &[
 pub const WRITE_TOOLS: &[&str] = &[
     "tower_refresh",
     "tower_alert_ack",
-    "tower_retrust",
     "tower_forget_seats",
     "tower_renew",
 ];
 
 pub const WRITE_TOOLS_NOT_YET: &[&str] = &["tower_renew", "tower_config_set"];
-
-/// Retrust may raise the Keychain dialog at most once per minute per server
-/// process, so an agent cannot prompt the operator again and again. The CLI
-/// verb and the panel button are not limited. Unix seconds of the last run.
-static LAST_RETRUST_UNIX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const RETRUST_COOLDOWN_SECS: u64 = 60;
 
 impl Service {
     fn now(&self) -> AppleTime {
@@ -447,6 +440,7 @@ impl Service {
                     json!({
                         "generatedAt": now,
                         "outcome": "captured",
+                        "warnings": report.warnings.iter().chain(&cursor_report.warnings).collect::<Vec<_>>(),
                         "activeEmail": captured,
                         "keychainCalls": 1,
                         "alerts": alerts,
@@ -532,43 +526,6 @@ impl Service {
                     &format!("ack {window} {level}"),
                 ))
             }
-            "tower_retrust" => {
-                if self.store.dir.demo {
-                    return Err("RetrustRefused: a demo store may never show the dialog".to_string());
-                }
-                if !tower_keychain::seats::running_signed() {
-                    return Err("RetrustRefused: keychain access requires a signed build".to_string());
-                }
-                use std::sync::atomic::Ordering;
-                let now_unix = (now + tower_core::APPLE_EPOCH_OFFSET) as u64;
-                let last = LAST_RETRUST_UNIX.load(Ordering::SeqCst);
-                if last > 0 && now_unix.saturating_sub(last) < RETRUST_COOLDOWN_SECS {
-                    return Err(format!(
-                        "RetrustCooldown: retrust ran {}s ago; the panel button and tower retrust are not limited",
-                        now_unix - last
-                    ));
-                }
-                match tower_refresh::retrust(&self.store) {
-                    Ok(readout) => {
-                        LAST_RETRUST_UNIX.store(now_unix, Ordering::SeqCst);
-                        Ok(tool_result(
-                            json!({
-                                "generatedAt": now,
-                                "readable": readout.records.len(),
-                                "unreadable": readout.unreadable.len(),
-                                "leftover": tower_refresh::retrust_leftover(&readout),
-                            }),
-                            &format!(
-                                "{} readable, {} unreadable{}",
-                                readout.records.len(),
-                                readout.unreadable.len(),
-                                tower_refresh::retrust_leftover(&readout).map(|l| format!(". {l}")).unwrap_or_default()
-                            ),
-                        ))
-                    }
-                    Err(e) => Err(format!("KeychainRefused: {e}")),
-                }
-            }
             "tower_renew" => {
                 if self.store.dir.demo {
                     return Err("NotRetained: a demo store owns no real seat items".to_string());
@@ -618,13 +575,16 @@ fn iso(at: Option<AppleTime>) -> Option<String> {
 /// Why a row rests: capture trust first, then the cap, the order `partition` uses.
 fn resting_json(row: &AccountSnapshot, now: AppleTime) -> Value {
     use tower_core::RestReason;
-    let reason = if row.kind().is_rankable() && !row.is_recommendable(now) {
+    let reason = if row.needs_retrust() {
+        Some(RestReason::NeedsRetrust)
+    } else if row.kind().is_rankable() && !row.is_recommendable(now) {
         Some(row.captured_at.map_or(RestReason::NeverCaptured, |t| RestReason::Stale((now - t).max(0.0))))
     } else {
         row.resting_reason(RestRule::Either, now)
     };
     let Some(reason) = reason else { return Value::Null };
     let kind = match reason {
+        RestReason::NeedsRetrust => "needsRetrust",
         RestReason::Capped(_) => "capped",
         RestReason::MeteredCapped(_) => "meteredCapped",
         RestReason::Stale(_) => "stale",
@@ -801,7 +761,6 @@ fn tool_description(name: &str) -> &'static str {
         "tower_freshness" => "Per-window trust model: the freshness TTL and why inactive seats drift.",
         "tower_refresh" => "One refresh cycle of the machine's active login: keychain read, probe, fold, atomic save. Refused with a named error when the preconditions fail.",
         "tower_alert_ack" => "Record a threshold level as already announced for one account window, so the app will not announce it again until the window resets.",
-        "tower_retrust" => "One keychain read of the remembered Claude seats with the system dialog allowed; macOS asks Always Allow once per seat. Cooldown-limited per server process.",
         "tower_forget_seats" => "Delete every Tower-owned seat item from the keychain. Destructive and irreversible: seats must be retained again from a verified login.",
         "tower_renew" => "Renew one retained seat from its refresh token and store the new pair, exactly as the poll does. Refused with a named error outside the 30-minute lead, for the active login, or when retention is off.",
         _ => "Tower tool",
@@ -1007,10 +966,11 @@ mod tests {
     }
 
     #[test]
-    fn retrust_and_forget_refuse_demo_mode_with_named_errors() {
+    fn retrust_is_unavailable_even_by_direct_call_and_forget_refuses_demo() {
         let svc = demo_service();
         let err = svc.call_tool("tower_retrust", &Map::new()).unwrap_err();
-        assert!(err.starts_with("RetrustRefused"), "named refusal: {err}");
+        assert!(err.starts_with("unknown"), "{err}");
+        assert!(!tools_list()["tools"].as_array().unwrap().iter().any(|t| t["name"] == "tower_retrust"));
         let err = svc.call_tool("tower_forget_seats", &Map::new()).unwrap_err();
         assert!(err.starts_with("KeychainRefused"), "named refusal: {err}");
     }

@@ -174,6 +174,7 @@ impl AccountSnapshot {
     pub fn resting_state_text(&self, why: RestReason, now: AppleTime) -> String {
         let mut parts: Vec<String> = Vec::new();
         match why {
+            RestReason::NeedsRetrust => return "needs your click · Re-trust in Tower".into(),
             RestReason::Capped(_) => {
                 parts.push(self.resting_cap_words(now).unwrap_or_else(|| why.text()));
                 if let Some(cause) = self.resting_cause() {
@@ -287,7 +288,9 @@ pub fn partition(
     let mut resting: Vec<(AccountSnapshot, RestReason)> = Vec::new();
     for a in accounts {
         // Display preferences must never promote unknown usage into the room list.
-        if a.kind().is_rankable() && !a.is_recommendable(now) {
+        if a.needs_retrust() {
+            resting.push((a.clone(), RestReason::NeedsRetrust));
+        } else if a.kind().is_rankable() && !a.is_recommendable(now) {
             let reason = match a.captured_at {
                 Some(c) => RestReason::Stale((now - c).max(0.0)),
                 None => RestReason::NeverCaptured,

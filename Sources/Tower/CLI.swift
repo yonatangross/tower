@@ -2812,24 +2812,6 @@ enum CLI {
             check("tower retrust prints the refusal and exits 1",
                   retrustNo.code == 1 && retrustNo.lines == ["Re-trust failed: Re-trust needs the signed Tower app"],
                   "\(retrustNo)")
-            let demoRetrust = TowerMCPService(env: .demo(supportDirectory: demoDir)).retrust()
-            check("tower_retrust in a demo is refused, with no Keychain dialog",
-                  demoRetrust.isError && demoRetrust.structuredContent?["error"]["code"] == "RetrustRefused",
-                  "\(demoRetrust.content)")
-            // b87 on #22: an agent may raise the Re-trust dialog at most once a minute.
-            var coolEnv = TowerMCPService.Environment.demo(supportDirectory: demoDir)
-            var coolNow = Date(timeIntervalSince1970: 1_800_000_000)
-            coolEnv.now = { coolNow }
-            let cooled = TowerMCPService(env: coolEnv, retrustCooldown: RetrustCooldown())
-            _ = cooled.retrust()
-            coolNow = coolNow.addingTimeInterval(10)
-            let second = cooled.retrust()
-            coolNow = coolNow.addingTimeInterval(RetrustCooldown.window)
-            let later = cooled.retrust()
-            check("tower_retrust refuses a second call within a minute, then allows one",
-                  second.structuredContent?["error"]["code"] == "RetrustCooldown"
-                      && later.structuredContent?["error"]["code"] != "RetrustCooldown",
-                  "\(second.content) / \(later.content)")
             // b87 on #23: the MCP render's size comes from the PNG, so the new `wrote` line
             // (points and pixels) cannot zero it, and the server's scale does not leak in.
             let tinyRep = PanelShot.bitmap(for: NSRect(x: 0, y: 0, width: 3, height: 2), scale: 2)
@@ -2958,10 +2940,9 @@ enum CLI {
                       allowedAtRetrustEnd && !backgroundSawDialogs,
                       "retrust end allowed \(allowedAtRetrustEnd), background saw \(backgroundSawDialogs)")
             }
-            let retrustSpec = TowerMCPService.tools.first { $0.name == "tower_retrust" }
-            check("tower_retrust is listed as a user-interactive write, not idempotent",
-                  retrustSpec?.annotations.readOnlyHint == false && retrustSpec?.annotations.idempotentHint == false
-                      && (retrustSpec?.description.contains("Always Allow") ?? false))
+            check("Re-trust stays out of MCP",
+                  !TowerMCPService.tools.contains { $0.name == "tower_retrust" }
+                      && TowerMCPService.verbToTool["retrust"] == nil)
             // After a CLI retrust grants access, the running app finds the seat by itself:
             // while any seat is unreadable its silent read is due again after the backoff.
             let pickup = ClaudeSeatLaunchCache()
@@ -3030,9 +3011,9 @@ enum CLI {
                   DemoMode.openRouterLastSuccess(env: demoEnv, defaults: demoPrefs) == nil
                       && DemoMode.openRouterLastSuccess(env: [:], defaults: demoPrefs) != nil)
             // Same contract as MCPSurfaceTests.testEveryCLIVerbHasATool, runnable without XCTest.
-            let cliVerbs = DemoMode.Verb.allCases.filter { $0 != .app }
+            let cliVerbs = DemoMode.Verb.allCases.filter { $0 != .app && $0 != .retrust }
             let toolNames = Set(TowerMCPService.tools.map(\.name))
-            check("every CLI verb dispatches to itself and maps to a listed MCP tool",
+            check("every noninteractive CLI verb dispatches to itself and maps to a listed MCP tool",
                   cliVerbs.allSatisfy { DemoMode.dispatched(args: [$0.rawValue]) == $0 }
                       && cliVerbs.allSatisfy { TowerMCPService.verbToTool[$0.rawValue].map(toolNames.contains) == true }
                       && Set(TowerMCPService.verbToTool.keys) == Set(cliVerbs.map(\.rawValue)))

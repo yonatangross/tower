@@ -2486,7 +2486,7 @@ final class Store {
             dirForEmail[email] = dir
             // The DISPLAY NAME, not the directory. "Profile 10" is Chrome's on-disk folder
             // and appears nowhere in its UI; the profile switcher shows the name the
-            // operator gave it, which here is already the account nickname ("YAI2G"). A
+            // operator gave it, which here is already the account nickname ("Studio"). A
             // hint the operator cannot see on screen is not a hint. Falls back to the
             // directory only when a profile has no name at all.
             let shown = (info["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }

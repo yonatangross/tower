@@ -46,8 +46,10 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift build
 
 ## A seat says `needs login`
 
-Its stored access token expired. Run `/login` in Claude Code with that account
-once and open the panel. Tower never renews tokens by design.
+Tower could not use a saved login for this account. It can renew a remembered
+seat only if it has a refresh token and can verify that a different account
+is active. Run `/login` in Claude Code for the affected account, then refresh
+Tower. Claude Code renews the active login.
 
 ## A seat says `unknown since <age>`
 

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="452" height="576" viewBox="0 0 452 576" role="img" aria-labelledby="title desc">
+  <title id="title">A week of work across four invented Claude accounts</title>
+  <desc id="desc">Work has 6% left. The striped forecast changes to Side at 14:30 today and continues through next Monday. Diamonds mark resets.</desc>
+  <defs>
+    <pattern id="stripes" patternUnits="userSpaceOnUse" width="7" height="7">
+      <rect width="7" height="7" fill="#293f62"/>
+      <path d="M-2 2L2-2M0 7L7 0M5 9L9 5" stroke="#85b4ff" stroke-width="2"/>
+    </pattern>
+    <path id="reset" d="M0 -9L9 0 0 9 -9 0Z" fill="#bbc2cd" stroke="#282b30" stroke-width="2" stroke-linejoin="round"/>
+    <style>
+      text{font-family:-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;fill:#f6f7fa;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+      .headline{font-size:21px;letter-spacing:-.5px}.dim,.day,.small{fill:#bdc3cd;font-size:13px;font-weight:400}
+      .day,.small{font-size:12px}.blue{fill:#91bfff}.red{fill:#ff9f95}.mid{text-anchor:middle}.bold{font-weight:600}
+    </style>
+  </defs>
+  <rect x=".5" y=".5" width="451" height="575" rx="21" stroke="#494c52" fill="#1e2024"/>
+  <text class="headline" x="21" y="42">work runs out around 14:30</text>
+  <text class="dim" x="21" y="68">side should cover the week.</text>
+  <rect x="325" y="28" width="106" height="39" rx="11" fill="#89b8ff"/>
+  <text x="378" y="53" class="mid" style="fill:#0a1c34">Use side →</text>
+  <rect x="15" y="88" width="422" height="330" rx="15" fill="#282b30" stroke="#393c42"/>
+  <text x="30" y="117" style="font-size:16px">Claude</text>
+  <rect x="225" y="106" width="22" height="12" rx="3" fill="url(#stripes)"/>
+  <text x="253" y="117" class="dim">Forecast</text>
+  <use href="#reset" x="332" y="112"/>
+  <text x="347" y="117" class="dim">Full again</text>
+  <rect x="98" y="139" width="41" height="43" rx="8" fill="#313f56"/>
+  <rect x="98" y="188" width="41" height="218" rx="8" fill="#313f56"/>
+  <text x="30" y="166" class="dim bold">May</text>
+  <g class="mid">
+    <text x="118" y="157" class="day blue bold">Now</text><text x="118" y="174" class="blue">3</text>
+    <text x="159" y="157" class="day">Tue</text><text x="159" y="174">4</text>
+    <text x="200" y="157" class="day">Wed</text><text x="200" y="174">5</text>
+    <text x="241" y="157" class="day">Thu</text><text x="241" y="174">6</text>
+    <text x="282" y="157" class="day">Fri</text><text x="282" y="174">7</text>
+    <text x="323" y="157" class="day">Sat</text><text x="323" y="174">8</text>
+    <text x="364" y="157" class="day">Sun</text><text x="364" y="174">9</text>
+    <text x="405" y="157" class="day">Mon</text><text x="405" y="174">10</text>
+  </g>
+  <path d="M139 188V406M180 188V406M221 188V406M262 188V406M303 188V406M344 188V406M385 188V406" stroke="#363b43"/>
+  <path d="M108 206H415M108 262H415M108 318H415M108 374H415" stroke="#494e57" stroke-width="2"/>
+  <text x="30" y="210" class="blue">work ●</text><text class="dim red bold" x="30" y="228">6% left</text>
+  <text x="30" y="266">side</text><text class="dim" x="30" y="284">Full</text>
+  <text x="30" y="322">lab</text><text class="dim" x="30" y="340">Full</text>
+  <text x="30" y="378">desk</text><text class="dim" x="30" y="396">51% left</text>
+  <path d="M107 206H116Q124 206 124 214V252Q124 262 134 262H416" stroke="url(#stripes)" stroke-width="17" fill="none" stroke-linecap="round"/>
+  <rect x="98" y="197.5" width="23" height="17" rx="8.5" fill="#85b4ff"/>
+  <rect x="115.5" y="226" width="17" height="16" fill="#85b4ff"/>
+  <path d="M119 232l5 5 5-5" stroke="#0a1c34" fill="none" stroke-width="2"/>
+  <text x="147" y="238" class="dim blue bold">Switch to side by 14:30</text>
+  <g class="mid">
+    <use href="#reset" x="364" y="206"/><text x="364" y="234" class="small">08:00</text>
+    <use href="#reset" x="282" y="262"/><text x="282" y="290" class="small">11:30</text>
+    <use href="#reset" x="323" y="318"/><text x="323" y="346" class="small">17:00</text>
+    <use href="#reset" x="405" y="374"/><text x="405" y="402" class="small">09:00</text>
+  </g>
+  <g fill="none" stroke="#ff938d" stroke-width="1.5"><rect x="24" y="451" width="11" height="8" rx="2"/><path d="M26 451v-3a3.5 3.5 0 0 1 7 0v3"/></g>
+  <text x="47" y="458">mint</text><text x="100" y="458" class="dim">Resets Wed at 16:00</text>
+  <rect x="322" y="438" width="109" height="31" rx="7" fill="#35383f"/>
+  <text x="376" y="458" class="mid">Sign in again</text>
+  <path d="M15 484H437M15 534H437" stroke="#393c42"/>
+  <g class="mid">
+    <text x="83" y="503" class="small">Codex</text><text x="83" y="521">52% left</text>
+    <text x="226" y="503" class="small">Cursor</text><text x="226" y="521" class="dim">Not linked</text>
+    <text x="369" y="503" class="small">OpenRouter</text><text x="369" y="521" class="dim">No reading</text>
+  </g>
+  <text x="21" y="560" class="small">Checked at 11:00</text>
+  <text x="250" y="560" class="small">Re-trust</text><text x="325" y="560" class="small">Refresh</text><text x="406" y="560" class="small">Quit</text>
+</svg>

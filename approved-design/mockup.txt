@@ -12,7 +12,7 @@ MENUBAR TITLE · the three states it rotates through
 
 THE PANEL · click the title, this drops down (320px wide)
 ┌──────────────────────────────────────────────────────────┐
-│ yonaigross · max · ACTIVE                        ⌂ 42%   │
+│ studio-one · max · ACTIVE                        ⌂ 42%   │
 │ 5h      ▓▓▓▓▓▓▓▓░░░░░░░░░░  42%   resets 14:00 (1h 12m)   │
 │ weekly  ▓▓▓▓▓▓▓▓▓▓▓░░░░░░░  61%   resets Thu 04:00        │
 │ pace    ━━━━━━━╸━━━━━━━━━━  on pace, 3h of headroom       │
