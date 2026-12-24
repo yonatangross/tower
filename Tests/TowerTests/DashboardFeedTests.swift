@@ -447,7 +447,7 @@ final class DashboardFeedTests: XCTestCase {
         XCTAssertFalse(markup.contains("alt used"), "the signed-out seat is not")
     }
 
-    /// Live capture 2026-11-11 (round 6): yai2g needed a login but its row said "full", because the page
+    /// The demo account lab needed a login but its row said "full", because the page
     /// checked the old full reading before the error. The fix for a signed-out seat is the sign-in.
     func testASignedOutSeatWithAFullReadingAsksForTheLogin() throws {
         let out = """
@@ -1342,7 +1342,7 @@ final class DashboardFeedTests: XCTestCase {
         XCTAssertTrue(alt.contains(">6 %<") && !alt.contains("capped"), alt)
     }
 
-    /// Row 6, yai2g: the live active seat at 76 % used reads as it did before (24 % left, no stale, no capped).
+    /// The active demo account lab at 76 % used still reads 24 % left, without stale or capped labels.
     func testTheLiveActiveSeatRowIsUnchanged() throws {
         let f = "(function() { var f = feed(); f.accounts.accounts[0].windows = wins(76); return f; })()"
         let markup = try stage(f, surface: "dial")

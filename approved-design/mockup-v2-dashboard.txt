@@ -25,16 +25,16 @@ HEADLINE   verdict word in display type + one line of state:
            window · burn multiple of even pace (or pace unknown) ·
            run-out estimate (or run-out unknown)
 action     right-aligned on the headline row, dot + imperative:
-           "Next: Switch to yai2g with /login, then refresh"
-           "Next: Stay on yai2g, 7d resets Wed 20:00"
-           the switch variant carries a button: [/login to yai2g]
+           "Next: Switch to lab with /login, then refresh"
+           "Next: Stay on lab, 7d resets Wed 20:00"
+           the switch variant carries a button: [/login to lab]
 
 SEAT TABLE left column, providers stacked:
  Claude Code · N seats          chips: 1 in use · 4 ready · 1 full
    rows: <seat> [model] read <age>, no 5h | <reset weekday HH:MM> |
          <room %> colored (green ok, orange low, red "N% left, capped")
- Codex · 1 seat    "1 full"     yaig gpt-6.2-astra · Sat 11:02 · 0% left, capped
- Cursor · 1 seat   "1 cached"   y2g claude-opus-5 read 47d · no reset due · ?
+ Codex · 1 seat    "1 full"     desk gpt-6.2-astra · Sat 11:02 · 0% left, capped
+ Cursor · 1 seat   "1 cached"   work claude-opus-5 read 47d · no reset due · ?
                                  (unknown never zero, the repo rule in the ui)
  Antigravity · 1 seat "1 ready" agy · Mon 07:48 · 76%
                                  (+ "cached, at most this much room" qualifier)
@@ -48,7 +48,7 @@ WEEK DIAL  right column, the signature visual:
            week timeline: green room, orange low, red capped
    sweep   a white "now" hand from center to the current weekday
    center  countdown to the next full seat: "3d / next full seat
-           back / yaig, Sat 11:02"
+           back / desk, Sat 11:02"
    labels  weekdays around the rim (Wed Thu Fri Sat Sun Mon Tue)
    legend  bottom-right, colored squares per provider:
            Claude Code · Codex · Cursor · Antigravity
