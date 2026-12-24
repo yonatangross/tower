@@ -5,11 +5,8 @@ Cursor. It shows what you have used, what is left and when it resets, and says i
 one line whether to stay on this account or switch. Your agent reads the same
 numbers over MCP, and Tower runs only on your Mac. Tower is written in Rust.
 
-![The Tower panel with invented demo accounts](docs/images/panel-rust.png)
-
-*Invented accounts (`rust/scripts/panel-shot.sh`). The panel shows a state tag, one
-sentence in time-words, what needs you, the active seat with its pace, and the
-week as one lane per seat.*
+The weekly panel shows one lane per Claude account. Generate a preview with
+invented data using `rust/scripts/panel-shot.sh`.
 
 ## Status: Rust is the app we run, with gaps
 
@@ -91,14 +88,16 @@ that names a feature from the gap list above does not apply to the Rust app yet.
 
 ## What it does
 
-- **Verdict.** YES, SWITCH or CAN'T TELL, with one sentence: how long the active
-  seat is fine for and what refills next. SWITCH comes with a `/login to <seat>`
-  button.
-- **Seats.** Real Claude Code usage for each account you have signed into: usage
-  per window, what is left, the next reset, and whether the seat is burning faster
-  than its window refills. Codex, Cursor and the OpenRouter balance sit beside them.
-- **The week.** Every seat as one lane by when it refills, so clustered refills are
-  visible at a glance.
+- **Current account.** Tower shows how much is left and when it last checked.
+  A reading over 15 minutes old is marked stale. Missing usage stays unknown.
+- **The week.** Diamonds mark weekly resets. Stripes show a forecast based on
+  recent readings. When another account can help, the chart names the next
+  change. With too little data, Tower leaves out the forecast.
+- **Changing accounts.** Use and Sign in again copy a Claude login command.
+  Paste it in Terminal and press Enter to start sign-in. Completing it changes
+  the active login for this Mac. Tower waits for a verified reading before
+  marking the new account active.
+- **Other tools.** Codex, Cursor and the OpenRouter balance appear below the chart.
 - **MCP server.** `tower-rs mcp` answers the same questions over the Model Context
   Protocol, so any agent can read the same numbers.
 - **CLI.** `tower-rs status`, `refresh`, `rotate`, `retrust`, `mcp`, `ui`.

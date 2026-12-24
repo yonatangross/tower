@@ -58,7 +58,7 @@ case "$BROWSER" in
     ;;
   agent-browser)
     # The body element is the panel: its box is the PNG, so no height probe.
-    agent-browser set viewport 720 1400 "$SCALE" >/dev/null
+    agent-browser set viewport 452 1400 "$SCALE" >/dev/null
     agent-browser open "file://$WORK/panel.html" >/dev/null
     agent-browser wait 500 >/dev/null
     agent-browser screenshot body "$OUT" >/dev/null
@@ -78,11 +78,11 @@ probe = ('<script>setTimeout(function(){document.title="H"+Math.ceil('
          'document.body.getBoundingClientRect().height)},300);</script>\n</body>')
 open(sys.argv[2], "w").write(page.replace("</body>", probe))
 PY
-    H="$("$CHROME" "${flags[@]}" --window-size=720,2000 --virtual-time-budget=3000 \
+    H="$("$CHROME" "${flags[@]}" --window-size=452,2000 --virtual-time-budget=3000 \
           --dump-dom "file://$WORK/height.html" 2>/dev/null \
           | sed -n 's/.*<title>H\([0-9][0-9]*\)<\/title>.*/\1/p' | head -1 || true)"
     [ -n "$H" ] || { echo "panel-shot: could not measure the page height" >&2; exit 1; }
-    "$CHROME" "${flags[@]}" --window-size="720,$((H + 8))" --virtual-time-budget=3000 \
+    "$CHROME" "${flags[@]}" --window-size="452,$((H + 8))" --virtual-time-budget=3000 \
       --screenshot="$OUT" "file://$WORK/panel.html" >/dev/null 2>&1 || true
     ;;
   *)

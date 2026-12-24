@@ -6,6 +6,7 @@ pub mod dash;
 pub mod dismiss;
 pub mod feed;
 pub mod hotkey;
+mod login_command;
 pub mod panel;
 pub mod webpanel;
 pub mod render;

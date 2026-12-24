@@ -12,9 +12,15 @@ The Swift app grew three UI generations (SwiftUI panel, AppKit shell, a WKWebVie
 dashboard driven by 913 lines of inline HTML/JS) and the operator experience suffered
 for it. The rewrite is Rust end to end: one domain core, one CLI/MCP surface, and a
 native macOS shell through `objc2`/`objc2-app-kit`. No Swift. The panel is the one
-web part: a single self-contained page (`crates/tower-ui/assets/panel.html`, the design
-in `approved-design/mockup-v3-rust.txt`) in a locked-down WKWebView with no
-subresources, fed one JSON feed by the Rust host and talking back in one-word actions.
+web part. A self-contained page (`crates/tower-ui/assets/panel.html`) receives
+JSON from the host in a locked-down WKWebView. The [headline cases](crates/tower-ui/HEADLINES.md)
+describe when the weekly chart can show a forecast. Clipboard commands stay
+in the native host. The page refers to an action by its feed revision and index.
+
+Builds show tool names by default. For local artwork, set `TOWER_BRAND_MARKS_DIR`
+at build time to a directory of trusted monochrome SVGs named by provider key
+(for example `claude.svg` and `codex.svg`). The build embeds the supplied marks.
+Keep third-party artwork outside this repository.
 
 ## Invariants (the product, not the implementation)
 
