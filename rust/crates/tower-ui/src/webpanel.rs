@@ -1,5 +1,5 @@
 //! The web panel host: a locked-down WKWebView carrying the approved face
-//! (assets/panel.html, the design of approved-design/mockup-v3-rust.txt).
+//! (assets/panel.html).
 //! Same architecture the Swift app proved: one self-contained page, one JSON
 //! feed pushed through window.towerUpdate, one-word actions back over the
 //! script-message bridge. The page never touches the network; the host owns
@@ -17,7 +17,7 @@ use crate::feed::{build_feed, Feed, FeedCredit};
 
 /// The approved page, embedded verbatim. Self-contained by design: no
 /// subresources, so the webview has nothing network-shaped to request.
-const PANEL_HTML: &str = include_str!("../assets/panel.html");
+const PANEL_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/panel.html"));
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -75,6 +75,17 @@ impl TowerNavigation {
 fn handle_verb(verb: &str) {
     match verb {
         "quit" => crate::app::quit_when_idle(),
+        _ if verb.starts_with("copy-login:") => {
+            if let Some((revision, index)) = verb["copy-login:".len()..].split_once(':') {
+                if let (Ok(revision), Ok(index)) = (revision.parse(), index.parse()) {
+                    crate::app::copy_login(revision, index);
+                }
+            }
+        }
+        "refresh" => crate::app::request_refresh(),
+        _ if crate::app::store().is_some_and(|s| s.dir.demo) && !verb.starts_with("panel-height:") => {
+            crate::app::note("Demo", Some("Account changes are unavailable in demo mode.".into()));
+        }
         _ if verb.starts_with("panel-height:") => {
             if let Ok(height) = verb.trim_start_matches("panel-height:").parse::<f64>() {
                 crate::app::fit_panel_height(height);
@@ -95,7 +106,6 @@ fn handle_verb(verb: &str) {
                 crate::app::note("cursor", connected.err());
             });
         }
-        "classic" => {}
         _ if verb.starts_with("set-credit:") => {
             // "set-credit:NAME:USD" - the page ran the editor, the host owns
             // the write. Same keys the swift app writes, so the two reads
@@ -178,7 +188,7 @@ pub fn new_web_panel(mtm: MainThreadMarker) -> WebPanel {
     }
     let frame = objc2_core_foundation::CGRect::new(
         objc2_core_foundation::CGPoint::new(0.0, 0.0),
-        objc2_core_foundation::CGSize::new(720.0, 860.0),
+        objc2_core_foundation::CGSize::new(crate::app::PANEL_WIDTH, crate::app::PANEL_HEIGHT),
     );
     let view = unsafe {
         let alloc = mtm.alloc::<WKWebView>();
@@ -201,8 +211,8 @@ pub fn new_web_panel(mtm: MainThreadMarker) -> WebPanel {
 
 /// Push one serialized feed into the page. evaluateJavaScript is asynchronous,
 /// so this never blocks the click that opened the panel.
-pub fn push_feed_json(view: &WKWebView, json: &str) {
-    let js = format!("window.towerUpdate({})", json);
+pub fn push_feed_json(view: &WKWebView, json: &str, revision: u64) {
+    let js = format!("window.towerUpdate({json}, {revision})");
     unsafe {
         view.evaluateJavaScript_completionHandler(&NSString::from_str(&js), None);
     }
@@ -212,10 +222,26 @@ pub fn push_feed_json(view: &WKWebView, json: &str) {
 /// preferences. Pure glue; every derivation lives in feed.rs.
 pub fn live_feed(store: &tower_store::Store) -> Feed {
     let now = tower_core::snapshot::apple_now();
-    let active_email = store.load_active_seat().map(|s| s.email).unwrap_or_default();
-    let mut feed = feed_from_store(store, &active_email, read_credits(now), now);
-    feed.attention.extend(crate::app::notes().iter().map(|(name, why)| crate::feed::problem(name, why, None)));
+    let active = verified_login(store, now);
+    let credits = if store.dir.demo { Vec::new() } else { read_credits(now) };
+    let mut feed = feed_from_store(store, &active, credits, now);
+    feed.notes = crate::app::notes().iter().map(|(name, why)| format!("{name}: {why}")).collect();
     feed
+}
+
+pub(crate) fn verified_login(store: &tower_store::Store, now: f64) -> String {
+    store.load_active_seat()
+        .filter(|s| current_profile(s, now, store.dir.demo))
+        .map(|s| s.email)
+        .unwrap_or_default()
+}
+
+fn current_profile(s: &tower_store::VerifiedActiveSeat, now: f64, demo: bool) -> bool {
+    use tower_store::VerifiedActiveSeat as Seat;
+    // The invented store predates the versioned profile record.
+    (demo || (s.schema == Seat::SCHEMA && s.source == Seat::PROFILE_SOURCE))
+        && !s.token_digest.is_empty()
+        && (0.0..=Seat::MAX_AGE).contains(&(now - s.verified_at))
 }
 
 /// The same feed with the login and the credit entries handed in, so a
@@ -231,42 +257,13 @@ pub fn feed_from_store(
         .load()
         .map(|o| o.accounts.into_values().collect())
         .unwrap_or_default();
-    let active_email = active_email.to_string();
     let all_samples = store.pace_samples();
-    let samples: Vec<tower_core::pace::PaceSample> = all_samples
-        .get(&active_email)
-        .cloned()
+    let samples = accounts.iter()
+        .find(|a| a.kind() == tower_core::Provider::Claude && a.email.eq_ignore_ascii_case(active_email))
+        .and_then(|a| all_samples.get(&a.id()))
+        .map(Vec::as_slice)
         .unwrap_or_default();
-
-    // The switch verdict derives from the same rule the MCP advice uses:
-    // switch_away at the 90 percent line.
-    use tower_core::advice::{switch_away, Advice};
-    use tower_core::snapshot::RestRule;
-    let burn = accounts
-        .iter()
-        .find(|a| a.email == active_email && a.kind() == tower_core::Provider::Claude)
-        .and_then(|a| tower_core::pace::burn(&samples, tower_core::pace::size_of(a), now));
-    let advice = switch_away(&active_email, &accounts, 90.0, RestRule::Either, now, burn.as_ref())
-        .and_then(|sw| {
-            sw.target.map(|t| Advice::SwitchTo {
-                nick: t.nickname.clone(),
-                pct: Some(sw.pct),
-            })
-        });
-
-    let cursor_connected = accounts.iter().any(|a| {
-        a.kind() == tower_core::Provider::Cursor && a.trusted_used_pct(now).is_some()
-    });
-
-    build_feed(
-        &accounts,
-        &active_email,
-        &samples,
-        advice.as_ref(),
-        cursor_connected,
-        credits,
-        now,
-    )
+    build_feed(&accounts, active_email, samples, credits, now)
 }
 
 /// The decision-model credit entries from the operator's preferences:
@@ -309,8 +306,7 @@ fn read_credits(now: f64) -> Vec<FeedCredit> {
     out
 }
 
-/// Age of an ISO date entry in the words the attention strip keys on:
-/// past two weeks the word "stale" must appear, or the strip stays silent.
+/// Age shown in the credit editor, with stale entries marked after two weeks.
 fn credit_age_words(iso: &str, now: f64, offset: time::UtcOffset) -> String {
     let entered = time::Date::parse(iso, time::macros::format_description!("[year]-[month]-[day]")).ok();
     let (Some(entered), Some(today)) = (entered, local_date(now, offset)) else {
@@ -327,6 +323,22 @@ fn credit_age_words(iso: &str, now: f64, offset: time::UtcOffset) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_uses_only_a_current_verified_profile() {
+        use tower_store::VerifiedActiveSeat as Seat;
+        let now = 1_000_000.0;
+        let mut s = Seat::from_profile("Desk", "demo".into(), now);
+        assert!(current_profile(&s, now, false));
+        assert!(!current_profile(&s, now + Seat::MAX_AGE + 1.0, false));
+        assert!(!current_profile(&s, now - 1.0, false));
+        s.source.clear();
+        assert!(!current_profile(&s, now, false));
+        s.schema = 0;
+        assert!(current_profile(&s, now, true));
+        s.token_digest.clear();
+        assert!(!current_profile(&s, now, true));
+    }
 
     #[test]
     fn stale_entry_names_itself() {
@@ -359,7 +371,7 @@ mod tests {
             .email;
         let feed = feed_from_store(&store, &active_email, Vec::new(), now);
         assert_eq!(feed.verdict, "canttell");
-        let active = feed.active.expect("the active seat is on the card");
+        let active = feed.lanes.iter().chain(&feed.sign_ins).find(|a| a.in_use).expect("active login");
         assert_eq!(active.nick, "work");
         assert_eq!(active.room_pct, None, "stale reading is unknown, not zero");
         assert!(!feed.lanes.is_empty(), "the week still lists the seats");

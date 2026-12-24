@@ -1,5 +1,4 @@
-//! The AppKit shell. Deliberately thin: every row is a monospaced text
-//! field whose contents come from render.rs, and the only state handoff
+//! The AppKit shell hosts a preloaded weekly panel. The only state handoff
 //! between the UI and the refresh machinery is the atomic store file, so
 //! no background thread ever touches AppKit and nothing needs marshaling
 //! onto the main thread.
@@ -27,9 +26,9 @@ use crate::render;
 /// asked more often; 15 minute freshness needs no more than this.
 const POLL_INTERVAL: Duration = Duration::from_secs(300);
 
-const PANEL_WIDTH: CGFloat = 720.0;
-const PANEL_HEIGHT: CGFloat = 860.0;
-const MIN_PANEL_HEIGHT: CGFloat = 420.0;
+pub(crate) const PANEL_WIDTH: CGFloat = 452.0;
+pub(crate) const PANEL_HEIGHT: CGFloat = 680.0;
+const MIN_PANEL_HEIGHT: CGFloat = 120.0;
 const SCREEN_PANEL_MARGIN: CGFloat = 18.0;
 
 struct UiState {
@@ -38,6 +37,9 @@ struct UiState {
     web: crate::webpanel::WebPanel,
     store: Store,
     last_feed_json: String,
+    revision: u64,
+    commands: Vec<Option<String>>,
+    refresh: mpsc::SyncSender<()>,
 }
 
 thread_local! {
@@ -79,7 +81,7 @@ pub fn retrust_and_refresh() {
 }
 
 /// What a button the person pressed could not do, by name, until it works. Shown
-/// in the attention strip: stderr is nowhere for a menu bar app.
+/// in the panel, since a menu bar app has no visible standard error.
 static NOTES: std::sync::Mutex<Vec<(&str, String)>> = std::sync::Mutex::new(Vec::new());
 
 pub fn note(name: &'static str, why: Option<String>) {
@@ -97,6 +99,30 @@ pub fn notes() -> Vec<(&'static str, String)> {
 
 pub fn store() -> Option<Store> {
     with_state(|state| state.store.clone())
+}
+
+/// Ignore a click that raced a roster reorder. The page can name only an
+/// index in the current native list, never arbitrary clipboard text.
+pub(crate) fn copy_login(revision: u64, index: usize) {
+    let _ = with_state(|state| {
+        let command = state.commands.get(index).and_then(Option::as_ref)
+            .filter(|_| state.revision == revision);
+        let copied = command.is_some_and(|text| {
+            crate::login_command::write(&objc2_app_kit::NSPasteboard::generalPasteboard(), text)
+        });
+        let js = NSString::from_str(&format!("window.towerCopied({copied}, {index})"));
+        unsafe { state.web.view.evaluateJavaScript_completionHandler(&js, None) };
+    });
+}
+
+/// Wake the existing poller. Coalesce repeat presses and never compete with
+/// another refresh or wait on provider I/O on the AppKit thread.
+pub(crate) fn request_refresh() {
+    let _ = with_state(|state| {
+        if let Err(mpsc::TrySendError::Disconnected(())) = state.refresh.try_send(()) {
+            note("Refresh", Some("Restart Tower to resume checks.".into()));
+        }
+    });
 }
 
 // The click target for the status item and panel buttons. All state lives
@@ -232,9 +258,8 @@ fn show_panel() {
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     panel.makeKeyAndOrderFront(None);
     GATE.with(|g| g.borrow_mut().shown());
-    // The page is already warm from the background ticks, so the first paint is
-    // the last feed. This push refreshes it without blocking the open.
-    let _ = with_state(render_into);
+    // Navigation and the store watch keep the page warm. No file or
+    // preference reads on this path, even if the provider is offline.
 }
 
 /// Re-render the panel rows from the persisted store. Reads no network and
@@ -245,10 +270,12 @@ fn render_into(state: &mut UiState) {
         Ok(j) => j,
         Err(_) => return,
     };
-    if json == state.last_feed_json {
+    if json == state.last_feed_json && feed.commands == state.commands {
         return;
     }
-    crate::webpanel::push_feed_json(&state.web.view, &json);
+    state.commands = feed.commands;
+    state.revision += 1;
+    crate::webpanel::push_feed_json(&state.web.view, &json, state.revision);
     state.last_feed_json = json;
 }
 
@@ -276,7 +303,7 @@ pub(crate) fn fit_panel_height(content_height: CGFloat) {
             .unwrap_or(PANEL_HEIGHT);
         let max_height = screen_height.max(MIN_PANEL_HEIGHT);
         let target = content_height.clamp(MIN_PANEL_HEIGHT, max_height).ceil();
-        if (frame.size.height - target).abs() < 2.0 {
+        if !target.is_finite() || frame.size.height == target {
             return;
         }
         let top = frame.origin.y + frame.size.height;
@@ -296,13 +323,10 @@ fn retitle(state: &UiState, mtm: MainThreadMarker) {
         .load()
         .map(|o| o.accounts.into_values().collect())
         .unwrap_or_default();
-    let active_email = state.store.load_active_seat().map(|s| s.email);
+    let active_email = crate::webpanel::verified_login(&state.store, tower_core::snapshot::apple_now());
     let active = accounts.iter().find(|a| {
         a.kind() == tower_core::Provider::Claude
-            && active_email
-                .as_deref()
-                .map(|e| e.eq_ignore_ascii_case(&a.email))
-                .unwrap_or(false)
+            && !active_email.is_empty() && active_email.eq_ignore_ascii_case(&a.email)
     });
     let ahead = active
         .and_then(|a| {
@@ -391,13 +415,17 @@ pub fn run(store: Store) -> Result<(), String> {
     );
     panel.contentView().unwrap().addSubview(&web.view);
 
+    let (refresh, requests) = mpsc::sync_channel(1);
     STATE.with(|s| {
         *s.borrow_mut() = Some(UiState {
+            refresh,
             panel: panel.clone(),
             status_item: status_item.clone(),
             web,
             store: store.clone(),
             last_feed_json: String::new(),
+            revision: 0,
+            commands: Vec::new(),
         });
     });
 
@@ -443,12 +471,14 @@ pub fn run(store: Store) -> Result<(), String> {
     // atomic store file as the only handoff. Never touches AppKit.
     let refresh_store = store.clone();
     std::thread::spawn(move || loop {
-        let _ = tower_refresh::refresh_all(&refresh_store);
-        std::thread::sleep(POLL_INTERVAL);
+        if !refresh_store.dir.demo {
+            let report = tower_refresh::refresh_all(&refresh_store);
+            note("Refresh", report.error.map(|_| "Couldn’t update Claude. Showing the last reading.".into()));
+        }
+        if requests.recv_timeout(POLL_INTERVAL) == Err(mpsc::RecvTimeoutError::Disconnected) {
+            break;
+        }
     });
-
-    // Silence unused-import warnings in builds where some pieces are cfg'd.
-    let _ = mpsc::channel::<()>();
     app.run();
     Ok(())
 }
