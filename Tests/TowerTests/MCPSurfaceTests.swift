@@ -243,11 +243,12 @@ final class MCPSurfaceTests: XCTestCase {
         XCTAssertEqual(realVerbs, ["status", "selftest", "rotate", "login-item", "retrust", "panelshot", "mcp",
                                    "dashboard-feed", "dashboardshot"])
         let toolNames = Set(TowerMCPService.tools.map(\.name))
-        for verb in realVerbs {
+        XCTAssertFalse(toolNames.contains("tower_retrust"))
+        for verb in realVerbs.subtracting(["retrust"]) {
             let tool = try XCTUnwrap(TowerMCPService.verbToTool[verb], "verb \(verb) has no tool")
             XCTAssertTrue(toolNames.contains(tool), "verb \(verb) maps to unknown tool \(tool)")
         }
-        XCTAssertEqual(Set(TowerMCPService.verbToTool.keys), realVerbs)
+        XCTAssertEqual(Set(TowerMCPService.verbToTool.keys), realVerbs.subtracting(["retrust"]))
     }
 
     /// docs/mcp-surface.md has one row per tool, resource and prompt, and names no
@@ -293,7 +294,7 @@ final class MCPSurfaceTests: XCTestCase {
     /// The reads say so and the writes say so: annotations are the contract a client
     /// uses to decide whether to ask before calling.
     func testAnnotationsSeparateReadsFromWrites() {
-        let writes: Set<String> = ["tower_refresh", "tower_retrust", "tower_renew", "tower_forget_seats", "tower_config_set", "tower_alert_ack"]
+        let writes: Set<String> = ["tower_refresh", "tower_renew", "tower_forget_seats", "tower_config_set", "tower_alert_ack"]
         for tool in TowerMCPService.tools {
             if writes.contains(tool.name) {
                 XCTAssertFalse(tool.annotations.readOnlyHint, tool.name)
@@ -305,8 +306,6 @@ final class MCPSurfaceTests: XCTestCase {
         }
         XCTAssertTrue(spec("tower_forget_seats").annotations.destructiveHint)
         // Re-trust opens a Keychain dialog for the user each call: not idempotent, deletes nothing.
-        XCTAssertFalse(spec("tower_retrust").annotations.idempotentHint)
-        XCTAssertFalse(spec("tower_retrust").annotations.destructiveHint)
         XCTAssertTrue(spec("tower_renew").annotations.destructiveHint)
         XCTAssertTrue(spec("tower_renew").annotations.openWorldHint)
         XCTAssertTrue(spec("tower_refresh").annotations.openWorldHint)

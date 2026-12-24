@@ -10,7 +10,7 @@ mod rotate;
 mod stop;
 mod switch;
 
-use std::io::{BufReader, Write};
+use std::io::{BufReader, IsTerminal, Write};
 use std::process::exit;
 use tower_core::{advise, partition, snapshot::apple_now, AccountSnapshot, RestRule, SWITCH_THRESHOLD_DEFAULT_PCT};
 use tower_store::Store;
@@ -143,12 +143,12 @@ fn main() {
             exit(report.code);
         }
         "retrust" => {
-            // The one read that may show the Keychain dialog, started from a
-            // terminal or an agent; macOS asks Always Allow once per seat and
-            // the user answers it. Demo stores and unsigned builds refuse:
-            // neither may show the dialog.
             if dir.demo {
                 eprintln!("Re-trust failed: demo mode never reads the real keychain");
+                exit(1);
+            }
+            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                eprintln!("Run Re-trust in your terminal or click Re-trust in Tower.");
                 exit(1);
             }
             if !tower_keychain::seats::running_signed() {

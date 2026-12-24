@@ -110,7 +110,7 @@ final class DashboardFeedTests: XCTestCase {
     }
 
     func testFeedNeverCallsAWriteOrRefreshTool() {
-        let writes: Set<String> = ["tower_refresh", "tower_rotate", "tower_retrust", "tower_forget_seats",
+        let writes: Set<String> = ["tower_refresh", "tower_rotate", "tower_forget_seats",
                                    "tower_config_set", "tower_alert_ack", "tower_seats", "tower_panelshot", "tower_selftest"]
         XCTAssertTrue(Set(DashboardFeed.toolNames).isDisjoint(with: writes), "the feed is reads only")
     }

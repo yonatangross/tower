@@ -67,8 +67,7 @@ pending: retrust wiring, renewal, the ACL repair pass, forget-seats.
   reads: the daemon never raises the dialog.
 - Only the operator's explicit Re-trust verb enables interaction, performs one
   read, and writes the retained seat item with the Tower-only ACL.
-- RetrustCooldown: 60s per-process before a second interactive retrust is
-  allowed (named error in MCP write refusals).
+- Re-trust is unavailable over MCP.
 
 ## Demo mode
 

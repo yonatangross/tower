@@ -14,7 +14,7 @@ The Rust app is the one we use every day. It is not at full parity with the
 original Swift app, so the Swift app stays available as the
 [legacy app](#legacy-swift-app). What Rust does not do yet:
 
-- **MCP:** 13 of the 23 tools in the Swift surface, 1 of 4 resources, no
+- **MCP:** 12 of the 22 tools in the Swift surface, 1 of 4 resources, no
   prompts. Missing: `tower_config_get`, `tower_config_set`, `tower_coverage`,
   `tower_lanes`, `tower_openrouter_history`, `tower_panelshot`, `tower_rotate`
   (use `tower-rs rotate`), `tower_seats`, `tower_selftest`, `tower_sessions`.
@@ -133,8 +133,11 @@ The Terminal alternative is in
 
 Re-trust can ask for your login keychain password **once per remembered
 account** after a build change. macOS handles the prompt. Tower does not see
-your password. The panel button, `tower-rs retrust` and the `tower_retrust`
-MCP tool can all start this process. Background refreshes use silent reads.
+your password. Use the panel button or run the retrust command in an
+interactive terminal. MCP cannot start Re-trust. A first read of the active
+Claude Code login may still prompt through macOS security. A refusal or
+15 seconds without an answer pauses that item until its modification date
+changes or you choose Re-trust.
 
 ## Build from source
 
@@ -176,7 +179,7 @@ agent prompts are in the [MCP playbook](docs/playbooks/mcp.md).
 | `tower_advice`, `tower_room` | advice on the active seat, what is left per seat |
 | `tower_status`, `tower_accounts`, `tower_account` | every account, or one, with its usage windows |
 | `tower_resets`, `tower_freshness`, `tower_alerts` | reset times, how fresh each reading is, threshold state |
-| `tower_refresh`, `tower_retrust`, `tower_renew`, `tower_forget_seats`, `tower_alert_ack` | writes, each refused with a named code when a precondition fails |
+| `tower_refresh`, `tower_renew`, `tower_forget_seats`, `tower_alert_ack` | writes, each refused with a named code when a precondition fails |
 
 Example call (`tools/call`, `tower_advice`, no arguments) and its structured
 result, from the invented demo store:

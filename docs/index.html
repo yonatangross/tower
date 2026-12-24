@@ -62,7 +62,7 @@
   <p>Claude Code, Codex and Cursor, with the OpenRouter balance and the TypeSafe Jev and Cloudflare Clef balances you enter by hand. Tower is now written in Rust and is the app we run, but it is not at full parity with the original Swift app: agent lanes (Muse, Devin, Cursor CLI, Antigravity, Pi), notifications and start at login are still Swift only. The <a href="https://github.com/yonatangross/tower#status-rust-is-the-app-we-run-with-gaps">README lists the gaps</a>.</p>
 
   <h2>Ask your agent</h2>
-  <p><code>tower-rs mcp</code> is a stdio MCP server that runs locally on your Mac. It opens no network port and sends nothing to us or anyone else. Reads never show a Keychain dialog. Plain prompts land on a tool:</p>
+  <p><code>tower-rs mcp</code> is a stdio MCP server that runs locally on your Mac. It opens no network port and sends nothing to us or anyone else. Saved usage reads never show a Keychain dialog. A refresh can prompt on the first active Claude login read. Plain prompts land on a tool:</p>
   <ul>
     <li>&ldquo;How much is left on each of my accounts?&rdquo; <code>tower_room</code></li>
     <li>&ldquo;What do you advise for my active account?&rdquo; <code>tower_advice</code></li>

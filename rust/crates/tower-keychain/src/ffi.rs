@@ -56,10 +56,14 @@ extern "C" {
     pub fn SecStaticCodeCheckValidity(staticCode: SecStaticCodeRef, flags: u32, requirement: CFTypeRef) -> OSStatus;
 
     // Process-wide interaction gate.
+    pub fn SecKeychainGetStatus(keychain: CFTypeRef, status: *mut u32) -> OSStatus;
     pub fn SecKeychainSetUserInteractionAllowed(state: u8) -> OSStatus;
 
     // CoreFoundation helpers.
     pub fn CFRelease(cf: CFTypeRef);
+    pub fn CFDateGetAbsoluteTime(date: CFTypeRef) -> f64;
+    pub fn CFDateGetTypeID() -> u64;
+    pub fn CFDictionaryGetValue(dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
     pub fn CFGetTypeID(cf: CFTypeRef) -> u64;
     pub fn CFArrayGetCount(array: CFArrayRef) -> isize;
     pub fn CFArrayGetValueAtIndex(array: CFArrayRef, idx: isize) -> CFTypeRef;
@@ -97,6 +101,8 @@ extern "C" {
     static K_SEC_CLASS_GENERIC_PASSWORD_SYM: CFStringRef;
     #[link_name = "kSecAttrService"]
     static K_SEC_ATTR_SERVICE_SYM: CFStringRef;
+    #[link_name = "kSecAttrModificationDate"]
+    static K_SEC_ATTR_MODIFICATION_DATE_SYM: CFStringRef;
     #[link_name = "kSecAttrAccount"]
     static K_SEC_ATTR_ACCOUNT_SYM: CFStringRef;
     #[link_name = "kSecAttrLabel"]
@@ -165,6 +171,7 @@ macro_rules! cfconstant {
 cfconstant!(k_sec_class, K_SEC_CLASS_SYM);
 cfconstant!(k_sec_class_generic_password, K_SEC_CLASS_GENERIC_PASSWORD_SYM);
 cfconstant!(k_sec_attr_service, K_SEC_ATTR_SERVICE_SYM);
+cfconstant!(k_sec_attr_modification_date, K_SEC_ATTR_MODIFICATION_DATE_SYM);
 cfconstant!(k_sec_attr_account, K_SEC_ATTR_ACCOUNT_SYM);
 cfconstant!(k_sec_attr_label, K_SEC_ATTR_LABEL_SYM);
 cfconstant!(k_sec_attr_access, K_SEC_ATTR_ACCESS_SYM);

@@ -12,7 +12,7 @@
 ## MCP
 
 - [MCP playbook](https://github.com/yonatangross/tower/blob/main/docs/playbooks/mcp.md): register for Claude Code, Codex and Cursor; prompts that land on each tool (written for the Swift app, read tower as tower-rs).
-- [MCP surface](https://github.com/yonatangross/tower/blob/main/docs/mcp-surface.md): every tool, resource and prompt of the Swift surface, with its fields; the Rust app serves 13 of the 23 tools.
+- [MCP surface](https://github.com/yonatangross/tower/blob/main/docs/mcp-surface.md): every tool, resource and prompt of the Swift surface, with its fields; the Rust app serves 12 of the 22 tools.
 
 ## Docs
 

@@ -44,7 +44,6 @@ from anywhere. When pulling changes from another lineage, leave these alone:
 - `Sources/Tower/CursorSignIn.swift`
 - `Sources/Tower/ProviderToggles.swift`
 - `Sources/Tower/RefreshHealth.swift`
-- `Sources/Tower/RetrustCooldown.swift`
 - `Sources/Tower/KeychainDialogGate.swift`
 - `Sources/Tower/LegacyInstallMigration.swift`
 - `Sources/Tower/StatusGlyph.swift` and `PiLane.swift`

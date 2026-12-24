@@ -129,13 +129,6 @@ struct TowerMCPService: MCPService {
     }
 
     let env: Environment
-    let retrustCooldown: RetrustCooldown
-
-    init(env: Environment, retrustCooldown: RetrustCooldown = .shared) {
-        self.env = env
-        self.retrustCooldown = retrustCooldown
-    }
-
     // MARK: MCPService identity
 
     var serverName: String { "tower" }
@@ -156,13 +149,12 @@ struct TowerMCPService: MCPService {
     // MARK: Tool catalogue
 
     /// Verb to tool: the CLI verbs in main.swift and the tool that carries each. The
-    /// surface test walks main.swift and checks this map is complete.
+    /// surface test walks main.swift and checks every noninteractive verb.
     static let verbToTool: [String: String] = [
         "status": "tower_status",
         "selftest": "tower_selftest",
         "rotate": "tower_rotate",
         "login-item": "tower_config_get",
-        "retrust": "tower_retrust",
         "panelshot": "tower_panelshot",
         "mcp": "tower_config_get",
         // The feed is the composite of ten read tools (DashboardFeed.tools), so the
@@ -752,15 +744,6 @@ struct TowerMCPService: MCPService {
             ],
             annotations: write("Refresh", destructive: false, idempotent: false, openWorld: true)),
         MCPToolSpec(
-            name: "tower_retrust", title: "Re-trust remembered seats",
-            description: "The panel's Re-trust: one Keychain read of the remembered Claude seats with the system dialog allowed. macOS then asks the USER to click Always Allow once per seat; this tool only opens those dialogs and never answers them. Use it after an upgrade or a new signing identity, when seats read needs login. Returns how many seats are readable and how many are still unreadable. Refused with RetrustRefused for an unsigned build or a demo store, which never show the dialog. The running app re-reads an unreadable seat by itself within a minute.",
-            inputSchema: noArgs,
-            outputSchema: [
-                "type": "object", "required": ["readable", "unreadable"],
-                "properties": ["readable": ["type": "integer"], "unreadable": ["type": "integer"]],
-            ],
-            annotations: write("Re-trust remembered seats", destructive: false, idempotent: false, openWorld: false)),
-        MCPToolSpec(
             name: "tower_renew", title: "Renew a seat",
             description: "Renews one retained Claude seat from its refresh token and stores the new pair, exactly as the poll does. Refused with ActiveSeat for the login the CLI holds, NotRetained, NoRefreshToken, NotDue outside the 30 minute lead, RetentionOff, RenewalRefused or RenewalUnavailable.",
             inputSchema: ["type": "object", "required": ["account"], "properties": ["account": accountRef], "additionalProperties": false],
@@ -1055,7 +1038,6 @@ struct TowerMCPService: MCPService {
             guard let ref = arguments["account"].stringValue else { return .refused("InvalidArguments", "account is required") }
             return await renew(ref)
         case "tower_forget_seats": return forgetSeats()
-        case "tower_retrust": return retrust()
         case "tower_config_set":
             guard let key = arguments["key"].stringValue else { return .refused("InvalidArguments", "key is required") }
             return configSet(key: key, value: arguments["value"])
@@ -2163,25 +2145,6 @@ struct TowerMCPService: MCPService {
             ? "refreshed; active \(active ?? "?"), \(rows.count) row(s)"
             : "refresh \(outcome): \(result.outcome.errorText ?? "")"
         return MCPToolResult(content: [.text(summary)], structuredContent: payload, isError: false)
-    }
-
-    /// The panel's Re-trust, started by an agent: one Keychain read with the system dialog
-    /// allowed, so macOS asks the USER to Always Allow once per remembered seat. The tool
-    /// only opens those dialogs; it never answers them. Refused when the vault may not
-    /// prompt (an unsigned build, or a demo, whose vault has no real Keychain).
-    func retrust() -> MCPToolResult {
-        if let wait = retrustCooldown.refusal(now: env.now()) {
-            return .refused("RetrustCooldown",
-                            "tower_retrust ran less than \(Int(RetrustCooldown.window)) s ago; try again in \(wait) s")
-        }
-        switch env.vault.retrust() {
-        case .failure(let error):
-            return .refused("RetrustRefused", error.message)
-        case .success(let counts):
-            return .ok(
-                "re-trust: \(counts.readable) readable, \(counts.unreadable) still unreadable; macOS asks Always Allow once per seat",
-                ["readable": .number(Double(counts.readable)), "unreadable": .number(Double(counts.unreadable))])
-        }
     }
 
     /// Renews one retained Claude seat from its refresh token and stores the new pair,

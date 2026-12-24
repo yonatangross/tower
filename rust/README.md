@@ -40,13 +40,14 @@ Ported from `Sources/Tower/Core.swift` and pinned by tests:
   enforced pools; provider windows are not interchangeable.
 - `accounts.json` decodes row by row: one row a newer build cannot read must never
   empty the store.
-- Background reads never show the Keychain dialog; only the operator's Re-trust may.
-  After a retained Claude item refuses a read, its row says **needs your click**.
-  Other items keep updating. The pause survives Refresh, panel opens and restarts.
-  Choose **Re-trust** to try paused items again. If you grant access only once
-  and the next silent check fails, that item stays paused.
-  Keychain access shells out to `/usr/bin/security` because item ACLs evaluate
-  against the calling process, and the Apple-signed binary is already trusted.
+- The active Claude Code login is read by /usr/bin/security. A first read
+  can prompt. A refusal or 15 seconds without an answer pauses that item
+  until its modification date changes or you press **Re-trust**. A missing
+  item (exit 44) and a locked Keychain do not count as refusals.
+- Tower reads retained Claude items and its Cursor sign-in silently. Refused
+  retained items say **needs your click**. Re-trust is available from the
+  panel or an interactive terminal, never through MCP. Pauses are shared
+  across launches when saved. If saving fails the process keeps them in memory.
 - Demo mode (`TOWER_DEMO=1` + `TOWER_SUPPORT_DIR`) reads no Keychain item, no
   network, and none of the user's settings.
 
@@ -93,7 +94,7 @@ Checked on 2026-12-17. Re-check before quoting it.
 | Menu bar app, panel (approved design v3), Cursor connect, manual credit entry | working |
 | Panel hotkey `cmd+.` (also the macOS "cancel" key, taken over while Tower runs), Esc and click outside close it; a demo store uses `ctrl+option+cmd+.` | working: rules and the panel class are tested; the key press and a real outside click were not automated |
 | `Tower-rs.app` packaging, ad hoc signed, release artifact workflow | working |
-| MCP tools: status, accounts, account, room, advice, resets, freshness, alerts, refresh, retrust, renew, forget_seats, alert_ack (13) | working |
+| MCP tools: status, accounts, account, room, advice, resets, freshness, alerts, refresh, renew, forget_seats, alert_ack (12) | working |
 | MCP tools: config_get, config_set, coverage, lanes, openrouter_history, panelshot, rotate, seats, selftest, sessions (10) | **not yet** (`rotate` is the CLI verb `tower-rs rotate`) |
 | MCP resources `accounts/{id}`, `config`, `surface`; MCP prompts | **not yet** (the server advertises `prompts` but answers "method not found") |
 | Agent lanes: Devin (its CLI's status cache) and Antigravity (`agy -p /quota`) rows | working |

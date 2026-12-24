@@ -481,7 +481,7 @@ extension OnboardingSelfTest {
                               outcome: .ok(email: "m-claude@marker.test"),
                               openRouterOutcome: .notConfigured, openRouterFoldCommitted: false)
             }
-            let service = TowerMCPService(env: env, retrustCooldown: RetrustCooldown())
+            let service = TowerMCPService(env: env)
             return blocking {
                 var out = ""
                 func add(_ r: MCPToolResult?) {

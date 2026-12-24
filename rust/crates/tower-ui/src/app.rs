@@ -480,7 +480,9 @@ pub fn run(store: Store) -> Result<(), String> {
     std::thread::spawn(move || loop {
         if !refresh_store.dir.demo {
             let report = tower_refresh::refresh_all(&refresh_store);
-            note("Refresh", report.error.map(|_| "Couldn’t update Claude. Showing the last reading.".into()));
+            note("Refresh", (!report.warnings.is_empty()).then(|| report.warnings.join(" ")).or_else(|| {
+                report.error.map(|_| "Couldn’t update Claude. Showing the last reading.".into())
+            }));
         }
         if requests.recv_timeout(POLL_INTERVAL) == Err(mpsc::RecvTimeoutError::Disconnected) {
             break;

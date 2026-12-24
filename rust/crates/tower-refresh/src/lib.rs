@@ -21,14 +21,16 @@ pub struct RefreshReport {
     pub captured: Option<String>,
     /// The failure text when the cycle refused or the probe failed.
     pub error: Option<String>,
+    /// Fixed copy for the panel. Raw errors may contain account identifiers.
+    pub warnings: Vec<&'static str>,
 }
 
 impl RefreshReport {
     fn ok(lines: Vec<String>, captured: Option<String>) -> Self {
-        RefreshReport { code: 0, lines, captured, error: None }
+        RefreshReport { code: 0, lines, captured, error: None, warnings: vec![] }
     }
     fn err(lines: Vec<String>, error: String) -> Self {
-        RefreshReport { code: 1, lines, captured: None, error: Some(error) }
+        RefreshReport { code: 1, lines, captured: None, error: Some(error), warnings: vec![] }
     }
 }
 
@@ -100,11 +102,57 @@ fn scan_retained(store: &Store, interaction: bool) -> Result<tower_keychain::sea
     Ok(result)
 }
 
+const PAUSED_LOGIN: &str = "Claude login needs your click. Press Re-trust in Tower.";
+const PARTIAL: &str = "Couldn’t check remembered accounts. Their last readings are shown.";
+const PAUSE_SAVE: &str = "Couldn’t save the pause. It lasts only until Tower closes.";
+
+impl RefreshReport {
+    fn warn(&mut self, warning: &'static str) {
+        self.warnings.push(warning);
+        self.lines.push(warning.into());
+    }
+}
+
+/// Login and Cursor reads run under the same seat lock as Re-trust.
+/// A failed save still updates the process-local fallback in the store.
+fn login_read<T>(
+    store: &Store,
+    read: impl FnOnce(&mut tower_keychain::LoginPauses) -> Result<Option<T>, tower_keychain::ReadFailure>,
+) -> (Result<Option<T>, tower_keychain::ReadFailure>, bool) {
+    let (old, readable) = store.login_pauses();
+    let mut paused = old.clone();
+    let result = read(&mut paused);
+    let saved = if readable {
+        paused == old || store.save_login_pauses(&paused).is_ok()
+    } else {
+        store.remember_login_pauses(&paused);
+        false
+    };
+    (result, saved)
+}
+
+fn active_login(store: &Store, service: &str) -> (Option<tower_keychain::ClaudeCredential>, Option<&'static str>) {
+    let (login, saved) = login_read(store, |paused| {
+        active_credential(service, login_account_name().as_deref(), paused)
+    });
+    let warning = if !saved {
+        Some(PAUSE_SAVE)
+    } else {
+        match login {
+            Ok(_) => None,
+            Err(tower_keychain::ReadFailure::Unavailable) => Some("Claude login unavailable. Check the Keychain."),
+            Err(_) => Some(PAUSED_LOGIN),
+        }
+    };
+    (login.ok().flatten(), warning)
+}
+
 fn roster_cycle(store: &Store) -> RefreshReport {
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
     let mut credentials: Vec<roster::RosterCredential> = Vec::new();
-    if let Some(cred) = active_credential(&service, login_account_name().as_deref()) {
+    let (login, warning) = active_login(store, &service);
+    if let Some(cred) = login {
         credentials.push(roster::RosterCredential {
             service: cred.service.clone(),
             access_token: cred.access_token.clone(),
@@ -117,7 +165,9 @@ fn roster_cycle(store: &Store) -> RefreshReport {
             is_cli: true,
         });
     }
-    refresh_retained(store, &service, credentials)
+    let mut report = refresh_retained(store, &service, credentials);
+    if let Some(warning) = warning { report.warn(warning); }
+    report
 }
 
 fn refresh_retained(
@@ -128,19 +178,22 @@ fn refresh_retained(
     // A paused seat still participates in the fold, even if no credential
     // was readable. Otherwise the panel would only show an old timestamp.
     let mut seat_items: Vec<(String, String, Vec<u8>)> = Vec::new();
-    let readout = match scan_retained(store, false) {
-        Ok(readout) => readout,
-        Err(e) => return RefreshReport::err(vec![format!("refresh: {e}")], e),
-    };
-    for record in readout.records {
-        if let Some(cred) = roster::seat_in(&record) {
-            credentials.push(cred);
-            seat_items.push((record.service, record.account, record.data));
+    let scan = scan_retained(store, false);
+    let limited = scan.is_err();
+    let mut unreadable_seats = Vec::new();
+    if let Ok(readout) = scan {
+        for record in readout.records {
+            if let Some(cred) = roster::seat_in(&record) {
+                credentials.push(cred);
+                seat_items.push((record.service, record.account, record.data));
+            }
         }
+        unreadable_seats.extend(readout.unreadable.into_iter().map(|u| (u.service, u.account, u.status)));
+    } else if credentials.is_empty() {
+        let mut report = RefreshReport::err(vec![], PARTIAL.into());
+        report.warn(PARTIAL);
+        return report;
     }
-    let unreadable_seats: Vec<_> = readout.unreadable.into_iter()
-        .map(|u| (u.service, u.account, u.status))
-        .collect();
     if credentials.is_empty() && unreadable_seats.is_empty() {
         return RefreshReport::err(
             vec![format!("refresh: no Claude credential for {service}; sign in with /login first")],
@@ -195,7 +248,7 @@ fn refresh_retained(
     };
     let save = |pair: &roster::RenewedPair| save_renewed(&seat_items, pair, &write);
     let observation = collect_cycle(store, &credentials, now_unix, &fetch, &renew, &save);
-    finish_cycle(store, &observation, &seat_items, &unreadable_seats, now_apple, &write)
+    finish_cycle(store, &observation, &seat_items, (!limited).then_some(&unreadable_seats), now_apple, &write)
 }
 
 /// Put a renewed pair into the seat's own item: None when it is there, else why
@@ -249,7 +302,7 @@ fn finish_cycle(
     store: &Store,
     observation: &roster::Observation,
     seat_items: &[(String, String, Vec<u8>)],
-    unreadable_seats: &[(String, String, i32)],
+    unreadable_seats: Option<&[(String, String, i32)]>,
     now_apple: tower_core::AppleTime,
     write: SeatWrite<'_>,
 ) -> RefreshReport {
@@ -286,7 +339,14 @@ fn finish_cycle(
             )
         }
     };
-    roster::apply(observation, &mut accounts, now_apple);
+    if unreadable_seats.is_some() {
+        roster::apply(observation, &mut accounts, now_apple);
+    } else {
+        // A failed list says nothing about the other accounts.
+        roster::apply_observed(observation, &mut accounts, now_apple);
+    }
+    let partial = unreadable_seats.is_none();
+    let unreadable_seats = unreadable_seats.unwrap_or_default();
     // An item Tower can list but not read is not a bare needs login: the row
     // names the keychain item and the status so the operator knows the seat
     // exists. A success for the same email
@@ -336,7 +396,9 @@ fn finish_cycle(
                 let first = &observation.failures[0].message;
                 return RefreshReport::err(lines, first.clone());
             }
-            RefreshReport::ok(lines, captured)
+            let mut report = RefreshReport::ok(lines, captured);
+            if partial { report.warn(PARTIAL); }
+            report
         }
         Err(e) => RefreshReport::err(
             vec![format!("refresh: the store would not save: {e}")],
@@ -366,7 +428,12 @@ fn record_active_seat(store: &Store, observation: &roster::Observation, now: tow
 /// Seats it copies from the Swift app are held from renewal until
 /// `tower-rs switch-final`, so the Swift app keeps a working token meanwhile.
 pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, String> {
-    retrust_with(store, || scan_retained(store, true), tower_keychain::seats::copy_seat)
+    retrust_with(store, || {
+        // A failed retained list must not prevent the user from retrying
+        // the independent active login and Cursor item.
+        store.save_login_pauses(&Default::default())?;
+        scan_retained(store, true)
+    }, tower_keychain::seats::copy_seat)
 }
 
 /// What a Re-trust still leaves for the person, by seat and by the step that
@@ -623,9 +690,10 @@ fn forget_with(
 /// itself, so one that fails costs its own row only. The Claude report comes
 /// back because it alone says whether a login was read.
 pub fn refresh_all(store: &Store) -> RefreshReport {
-    let report = refresh_active(store);
+    let mut report = refresh_active(store);
     let _ = refresh_codex(store);
-    let _ = refresh_cursor(store);
+    let cursor = refresh_cursor(store);
+    for warning in cursor.warnings { report.warn(warning); }
     let _ = refresh_openrouter(store);
     let _ = refresh_lanes(store);
     clear_passed_crossings(store);
@@ -954,6 +1022,42 @@ pub fn cursor_label(home: &std::path::Path) -> Option<CursorLabel> {
     Some(CursorLabel { email, plan })
 }
 
+/// Called under the seat lock, including the second read before renewal.
+fn cursor_login(store: &Store) -> Result<Option<Vec<u8>>, &'static str> {
+    use tower_keychain::{ffi::ERR_SEC_ITEM_NOT_FOUND, seats};
+    use tower_providers::cursor::{SIGNIN_ACCOUNT, SIGNIN_SERVICE};
+    if !seats::unlocked() { return Err("Cursor sign-in unavailable. Check the Keychain."); }
+    let modified_at = match seats::owned_item_date(SIGNIN_SERVICE, SIGNIN_ACCOUNT) {
+        Ok(date) => date,
+        Err(ERR_SEC_ITEM_NOT_FOUND) => return Ok(None),
+        Err(_) => return Err("Couldn’t check the Cursor sign-in."),
+    };
+    cursor_read_with(store, modified_at, seats::unlocked, || {
+        seats::read_owned_item(SIGNIN_SERVICE, SIGNIN_ACCOUNT)
+    })
+}
+
+fn cursor_read_with(
+    store: &Store,
+    modified_at: Option<f64>,
+    unlocked: impl Fn() -> bool,
+    payload: impl FnOnce() -> Result<Option<Vec<u8>>, i32>,
+) -> Result<Option<Vec<u8>>, &'static str> {
+    use tower_keychain::{ItemRef, ReadFailure};
+    use tower_providers::cursor::{SIGNIN_ACCOUNT, SIGNIN_SERVICE};
+    let item = ItemRef {
+        service: SIGNIN_SERVICE.into(), account: SIGNIN_ACCOUNT.into(), modified_at,
+    };
+    let (read, saved) = login_read(store, |paused| {
+        tower_keychain::guarded_read(&item, paused, unlocked, || payload().map_err(|_| ReadFailure::Refused))
+    });
+    if !saved && read.is_err() { return Err(PAUSE_SAVE); }
+    read.map_err(|e| match e {
+        ReadFailure::Unavailable => "Cursor sign-in unavailable. Check the Keychain.",
+        _ => "Cursor needs your click. Press Re-trust or connect Cursor again.",
+    })
+}
+
 /// The Cursor half of a refresh cycle: Tower's own sign-in from the keychain,
 /// renewed a week ahead of expiry, then the dashboard read folded into the
 /// roster. Outcome vocabulary matches Swift exactly; a refusal is loud and
@@ -968,24 +1072,16 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
     }
     let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let label = cursor_label(&home);
-    let raw = tower_keychain::seats::read_owned_item(
-        tower_providers::cursor::SIGNIN_SERVICE,
-        tower_providers::cursor::SIGNIN_ACCOUNT,
-    );
-    let Some(raw) = raw else {
-        // An item another signer wrote (the Swift app owns the sign-in until
-        // the Rust build connects its own) reads as unreadable, never as
-        // absent: writing connectNeeded over a working sign-in would send the
-        // operator to reconnect a connection that is fine.
-        if tower_keychain::seats::owned_item_exists(
-            tower_providers::cursor::SIGNIN_SERVICE,
-            tower_providers::cursor::SIGNIN_ACCOUNT,
-        ) {
-            return RefreshReport::ok(
-                vec!["cursor: sign-in owned by another build; skipped".to_string()],
-                None,
-            );
+    let raw = match with_seat_lock(store, || cursor_login(store)) {
+        Ok(Ok(raw)) => raw,
+        Ok(Err(reason)) => {
+            let mut report = RefreshReport::err(vec![], reason.into());
+            report.warn(reason);
+            return report;
         }
+        Err(e) => return RefreshReport::err(vec![e.clone()], e),
+    };
+    let Some(raw) = raw else {
         if label.is_none() {
             return RefreshReport::ok(
                 vec!["cursor: not configured".to_string()],
@@ -1012,7 +1108,7 @@ pub fn refresh_cursor(store: &Store) -> RefreshReport {
             store,
             tokens,
             now_apple,
-            || tower_keychain::seats::read_owned_item(SIGNIN_SERVICE, SIGNIN_ACCOUNT),
+            || cursor_login(store).ok().flatten(),
             tower_providers::cursor::renew,
             |data| tower_keychain::seats::write_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, CURSOR_LABEL, data),
             || tower_keychain::seats::remove_seat(SIGNIN_SERVICE, SIGNIN_ACCOUNT, CURSOR_LABEL),
@@ -1269,7 +1365,7 @@ fn renew_seat_locked(store: &Store, email: &str) -> RenewReport {
     // pair the live CLI may still be presenting.
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
-    let active_email = active_credential(&service, login_account_name().as_deref()).and_then(|cred| {
+    let active_email = active_login(store, &service).0.and_then(|cred| {
         tower_providers::claude::email(&cred.access_token).ok().flatten()
     });
     let Some(active) = active_email else {
@@ -1919,6 +2015,62 @@ mod tests {
     }
 
     #[test]
+    fn cursor_pause_survives_reopening_until_change_or_explicit_retrust() {
+        use tower_keychain::seats::fake;
+        let _installed = fake::install(std::rc::Rc::new(fake::MemoryKeychain::default()));
+        let store = scratch_store("cursor-pause");
+        let other = Store::new(store.dir.clone());
+        let deny = || Err(-25293);
+        assert!(cursor_read_with(&store, Some(10.0), || true, deny).is_err());
+        assert!(cursor_read_with(&other, Some(10.0), || true, || panic!("repeated refused read")).is_err());
+        let bytes = || Ok(Some(vec![7]));
+        assert_eq!(cursor_read_with(&store, Some(11.0), || true, bytes), Ok(Some(vec![7])));
+        assert!(cursor_read_with(&store, Some(11.0), || true, deny).is_err());
+        retrust(&other).unwrap();
+        assert_eq!(cursor_read_with(&store, Some(11.0), || true, bytes), Ok(Some(vec![7])));
+    }
+
+    #[test]
+    fn failed_pause_writes_keep_both_kinds_in_memory() {
+        let store = scratch_store("read-only-pauses");
+        let other = Store::new(store.dir.clone());
+        for file in ["login-read-pauses.json", "seat-read-pauses.json"] {
+            let tmp = store.dir.root.join(file).with_extension(format!("tmp-{}", std::process::id()));
+            std::fs::create_dir(tmp).unwrap();
+        }
+        assert_eq!(cursor_read_with(&store, Some(12.0), || true, || Err(-25308)), Err(PAUSE_SAVE));
+        assert!(cursor_read_with(&other, Some(12.0), || true, || panic!("lost pause")).is_err());
+        let paused = std::collections::HashMap::from([("demo".into(), -25293)]);
+        assert!(store.save_read_pauses(&paused).is_err());
+        assert_eq!(other.read_pauses().unwrap(), paused);
+        store.save_read_pauses(&Default::default()).unwrap();
+        assert!(other.read_pauses().unwrap().is_empty());
+    }
+
+    #[test]
+    fn damaged_pause_file_does_not_drop_the_active_result() {
+        let store = scratch_store("damaged-login-file");
+        std::fs::write(store.dir.root.join("login-read-pauses.json"), b"bad").unwrap();
+        let (result, saved) = login_read(&store, |_| Ok(Some(7)));
+        assert_eq!(result, Ok(Some(7)));
+        assert!(!saved);
+    }
+
+    #[test]
+    fn failed_retained_scan_keeps_the_active_update_and_previous_rows() {
+        let store = scratch_store("partial");
+        let first = observation("other@example.com", None);
+        finish_cycle(&store, &first, &[], Some(&[]), 100.0, &|_, _, _| None);
+        let active = observation("active@example.com", None);
+        let report = finish_cycle(&store, &active, &[], None, 200.0, &|_, _, _| None);
+        assert_eq!(report.warnings, [PARTIAL]);
+        assert_eq!(report.captured.as_deref(), Some("active@example.com"));
+        let accounts = store.load().unwrap().accounts;
+        assert_eq!(accounts["active@example.com"].captured_at, Some(200.0));
+        assert!(accounts["other@example.com"].last_error.is_none());
+    }
+
+    #[test]
     fn without_a_cli_login_even_the_last_refused_row_gets_a_click_action() {
         use tower_keychain::seats::fake;
         const DESK: &str = "desk@example.com";
@@ -2470,7 +2622,7 @@ mod tests {
     fn a_cycle_records_the_login_its_own_profile_fetch_proved() {
         let store = scratch_store("active");
         let obs = observation("live@example.com", None);
-        let report = finish_cycle(&store, &obs, &[], &[], 100.0, &|_, _, _| None);
+        let report = finish_cycle(&store, &obs, &[], Some(&[]), 100.0, &|_, _, _| None);
         assert_eq!(report.captured.as_deref(), Some("live@example.com"));
         let seat = store.load_active_seat().expect("the active seat was recorded");
         assert_eq!(seat.email, "live@example.com");
@@ -2489,7 +2641,7 @@ mod tests {
         });
         obs.unsaved = vec![("svc-seat@example.com".into(), why.expect("a failed write is reported"))];
         assert!(save_renewed(&[], &obs.renewed[0], &|_, _, _| None).is_some(), "a pair with nowhere to go is not saved");
-        finish_cycle(&store, &obs, &items, &[], 100.0, &|_, _, _| panic!("a renewed pair is saved during the walk"));
+        finish_cycle(&store, &obs, &items, Some(&[]), 100.0, &|_, _, _| panic!("a renewed pair is saved during the walk"));
         let rows = store.load().unwrap().accounts;
         let why = rows["seat@example.com"].last_error.clone().unwrap();
         assert!(why.contains("did not save") && why.contains("-25293"), "{why}");
