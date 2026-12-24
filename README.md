@@ -35,24 +35,13 @@ so does a click outside it. No permission prompt. `cmd+.` is also the macOS
 
 ## Quick start
 
-macOS 14 or later, Apple silicon:
-
-```bash
-gh release download v0.2.0 --repo yonatangross/tower --pattern 'Tower-rs.app.zip*'
-shasum -a 256 -c Tower-rs.app.zip.sha256 && ditto -x -k Tower-rs.app.zip ~/Applications
-mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
-open ~/Applications/Tower-rs.app
-```
-
-Then sign into each Claude Code account once with `/login`, and press **re-trust**
-in the panel once so macOS can ask for your remembered seats. For Cursor, press
-**connect** on its row; Tower keeps its own Cursor sign-in. Blocked on first
-launch? See [First launch](#first-launch-open-anyway). On an Intel Mac, or before
-the release is published, [build from source](#build-from-source).
+**The Rust release is coming.** The latest download is the older Swift app.
+For the weekly panel, [build from source](#build-from-source) on macOS 14 or later.
 
 ## Install with your agent
 
-Paste this into Claude Code, Codex or Cursor. The agent runs the steps in
+Once the Rust release is available, paste this into Claude Code, Codex or Cursor.
+The agent runs the steps in
 [AGENTS.md](AGENTS.md#install-tower-for-the-user) without asking you anything, and
 stops if a check fails:
 
@@ -119,9 +108,8 @@ It reads the same numbers Claude Code's `/usage` screen shows, through an
 
 ## Install
 
-Requirements: macOS 14 or later on Apple silicon. The release zip is an arm64
-build; on an Intel Mac, build from source. The commands are in
-[Quick start](#quick-start). Remove Tower with the [uninstall playbook](docs/playbooks/uninstall.md).
+See [Build from source](#build-from-source) for current installation instructions.
+Remove Tower with the [uninstall playbook](docs/playbooks/uninstall.md).
 
 ### First launch: "Open Anyway"
 
@@ -143,24 +131,15 @@ The Terminal alternative is in
 
 ### Keychain prompts
 
-Tower shows the macOS Keychain dialog only when you press **re-trust** in the
-panel, or run `tower-rs retrust`. Launches, background refreshes, `tower-rs status`
-and `tower-rs mcp` never show it. The dialog is macOS's own and may ask for your
-login keychain password; Tower never sees that password. Seat items are readable
-only by the build that wrote them, so a new build, and the Swift app next to the
-Rust one, each need one re-trust. The Rust app writes each seat back as it reads
-it, so one **Allow** per seat lasts until the next build. If the panel still names
-a seat afterwards, an unsigned build made that item: choose **Always Allow** for it.
-
-| Situation | Keychain prompts |
-| --- | --- |
-| Fresh install | 0 |
-| A new release (each release is a new ad hoc signature) | 1, when you press re-trust |
-| Background refresh, CLI, MCP | 0, always |
+Re-trust can ask for your login keychain password **once per remembered
+account** after a build change. macOS handles the prompt. Tower does not see
+your password. The panel button, `tower-rs retrust` and the `tower_retrust`
+MCP tool can all start this process. Background refreshes use silent reads.
 
 ## Build from source
 
-Requirements: a Rust toolchain (`rustup`) and the Xcode Command Line Tools.
+You need Rust and the Xcode Command Line Tools. If Tower is already installed,
+read [Keychain prompts](#keychain-prompts) before replacing it.
 
 ```bash
 git clone https://github.com/yonatangross/tower.git
@@ -172,7 +151,6 @@ tower-rs status
 ```
 
 For a quick check without the app bundle: `cd rust && cargo test --workspace`.
-Your own build is a new ad hoc signature, so press **re-trust** once.
 
 ## MCP
 

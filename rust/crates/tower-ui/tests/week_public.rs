@@ -29,3 +29,18 @@ fn packaging_excludes_private_artwork() {
         .expect("run packaging guard fixture");
     assert!(status.success());
 }
+
+#[test]
+fn site_does_not_offer_a_rust_download_before_release() {
+    let page = include_str!("../../../../docs/index.html");
+    assert!(page.contains("The Rust release is coming"));
+    assert!(page.contains("#build-from-source"));
+    for obsolete in [
+        "/releases/latest",
+        "gh release download",
+        "Tower-rs.app.zip",
+        "v0.2.0",
+    ] {
+        assert!(!page.contains(obsolete), "unavailable download: {obsolete}");
+    }
+}
