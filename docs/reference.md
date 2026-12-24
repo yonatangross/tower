@@ -197,29 +197,21 @@ permission on first launch while notifications are on.
 | Window states on disk | `accounts.json` and its mirror `~/.claude/quota-cache.json` carry three states per window. A missing pct key means not measured. A pct with no flag is a capture. A pct of 0 with `fiveHourReset: true`, `weeklyReset: true`, or `reset: true` on a scoped limit is derived: that window's `resetsAt` passed after the capture, so Tower zeroed it. The flag is written only in that case and is recomputed on every save, so a new capture clears it. |
 | Lane rows on disk | Muse, Devin and Antigravity have rows in `accounts.json` and the mirror, keys `muse:muse@local`, `devin:devin@local`, `agy:agy@local`. They are never ranked (`isRankable` is false). Percentages are percent USED. `fiveHourPct` is the lane's SHORT window (Devin: a day, Muse: "window"), `weeklyPct` the weekly one, each with its own `...ResetsAt`; the names are in `scoped` labels. `capturedAt` is when the tool observed the numbers (Devin's cache fetch time, Muse's `asOfMs`), `readAt` is when Tower looked, `source` is `live` (`muse usage --json`, one bounded call per refresh) or `cache` (Devin's own `user_status` cache). A lane row exists ONLY when it has a real `capturedAt` and a valid percent: platform validates the whole mirror at once and requires `capturedAt` on every row, so one row without it would turn every account unknown. A lane Tower cannot read (not logged in, no cache, nothing exposed) has NO row, and a row it had before is removed so an older capture cannot outlive a failed read; its reason stays in `tower_lanes` over MCP. Antigravity exposes nothing readable, so it has no row today. |
 | Pi lane | Read from Pi's own directory, `~/.pi/agent` (override with `TOWER_PI_DIR`, which tests and demos use so the real directory is never read). `settings.json` gives `defaultProvider` and `defaultModel`. Spend is summed from `sessions/<project>/<session>.jsonl`: assistant `message` entries, `message.usage.cost.total` in USD, placed in time by the entry's ISO `timestamp` (the message's epoch ms `timestamp` is the fallback), each entry id counted once across files so a forked session's copied history is not double counted. Bounded: only files modified this calendar month (local time), at most 2000 of them, at most the last 64 MB of each, streamed line by line; a partial read marks the sums as a floor ("at least"). `auth.json` holds Pi's secrets and is never opened. When the provider is `openrouter`, the row shows Pi's month spend as a percent of the OpenRouter credit Tower already reads (lifetime top-ups) and the dollars left on the key; otherwise, or when the balance is unreadable, it shows spend only with the reason. No `~/.pi/agent` directory hides the row. Pi has no row in `accounts.json` or the mirror: money is not a quota. |
-| Claude seat retention | On by default. After Tower verifies a Claude identity, it stores that seat's access token and nonsecret metadata in a Tower-owned Keychain item. Turn off **Remember Claude seats** to delete those items, or choose **Forget** to delete them while keeping future retention on. A remembered seat reads needs login once its access token expires; Tower never renews it. Seat items are read from the Keychain once per launch and kept in memory. An owned item a rebuilt (ad-hoc signed) Tower cannot read is skipped, named on its row, and re-created once from the CLI credential when it is the active seat, or at that seat's next login otherwise; see "Signing" below. The panel, `tower status` and `tower mcp` read this switch from one settings domain, the app's bundle id, even when `tower` runs through its PATH symlink (#121); `tower_config_get` reports it as `identity.settingsDomain`. |
+| Claude seat retention | On by default. After verifying a login, the Swift app saves its access token and any available refresh token in a Tower-owned Keychain bundle. Turn off **Remember Claude seats** to delete saved seats and stop saving new ones. **Forget** deletes saved seats and leaves the setting unchanged. The panel, `tower status` and `tower mcp` share the app’s settings domain. |
 | Text size | The panel footer's **Text size** picker (S 100 %, M 115 %, L 130 %, XL 150 %) scales every font and text column; a fresh install starts at M. When the boards outgrow the screen they scroll under a fixed header and footer. `TOWER_TEXT_SIZE` (s, m, l or xl) overrides it for one run, which is how `panelshot` renders a given size (#121). |
 | Cursor | Tower's own sign-in: a one-time **Connect Cursor** on the row opens `cursor.com/loginDeepControl` with a PKCE challenge, Tower polls `api2.cursor.sh/auth/poll` for the token pair and keeps it in its own Keychain item (`ai.yonyon.tower.cursor-signin`), renewed at `api2.cursor.sh/oauth/token` about a week before the JWT expires. The two monthly model pools come from `DashboardService/GetCurrentPeriodUsage` with that token. From the Cursor app's state (`state.vscdb`, read with `sqlite3 -readonly`) Tower reads only the row's label: the cached email and the plan. It never reads, sends or changes the Cursor app's sign-in, so it cannot sign you out of Cursor. The flow follows OpenUsage (MIT). |
 | Poll rate | On menu open (debounced: skipped if the last *attempt* was under 20 seconds ago, so an offline machine does not re-run request timeouts on every open), every 300 seconds on a timer, and on wake from sleep (`NSWorkspace.didWakeNotification`). The timer sits well inside the 15 minute freshness TTL, so the active account stays live with margin. |
 
-### The one real constraint
+### How remembered seats stay current
 
-**Claude Code keeps exactly one usable credential at a time.** The Keychain holds a
-single live `Claude Code-credentials` item.
+Claude Code renews its active login. Tower can renew a remembered seat only
+after verifying that a different account is active. It uses the saved refresh
+token within 30 minutes of expiry, when the expiry is unknown, or after an
+HTTP 401 response. It saves the replacement credentials in the Keychain.
 
-Verified 2026-07-26: there are 15 `Claude Code-credentials-<hash>` siblings. Fourteen
-contain only an `mcpOAuth` key, so they really are per-plugin MCP OAuth stores. One
-(`Claude Code-credentials-fbb6028b`) does contain a full `claudeAiOauth` object with
-accessToken, refreshToken, scopes and `subscriptionType: max`. That one is dead: its
-`expiresAt` is 2026-02-01, and a live `GET /api/oauth/profile` with its accessToken
-returned HTTP 401. A stray full credential can therefore exist among the siblings, but it
-is an expired leftover, which leaves the single live item as the only usable source.
-
-Tower retains each verified seat's **access token** in its own Keychain item, so it can
-read live usage for the seats it has observed until each token expires. It never stores
-or presents a refresh token and never renews a token. Retention is on by default and can
-be disabled from the panel, which deletes Tower-owned retained seats. **Forget** deletes
-them immediately while leaving future retention enabled.
+With **Remember Claude seats** off, the Swift app checks only the active
+login. Other rows can still show earlier readings. See [Security](../SECURITY.md)
+for the differences between the Swift and Rust apps.
 
 ### Signing, and why an owned item can refuse a rebuild
 
@@ -338,8 +330,8 @@ excluded from room ordering and every `next` fallback regardless of the resting 
 `tower rotate` lists unknown seats with their age and Chrome profile separately from its
 usable seats; it produces no login plan when every mapped seat is stale or capped.
 
-A remembered seat polls until its access token expires; the freshness rules here are about
-the capture age, not the credential. Staleness of seats Tower cannot poll at all remains #20.
+Renewing a remembered seat lets Tower keep checking it. Only a successful usage
+check makes its reading fresh.
 
 ## First run and Settings
 
