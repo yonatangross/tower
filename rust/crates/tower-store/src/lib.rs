@@ -39,6 +39,7 @@ pub const SWIFT_GUI_LOCK_FILE: &str = ".gui-instance.lock";
 /// spend yet: the Swift app still holds the same one, and a renewal here
 /// would sign it out there.
 pub const RENEWAL_HELD_FILE: &str = "renewal-held.json";
+const READ_PAUSES_FILE: &str = "seat-read-pauses.json";
 
 /// The active login's email as last proven by a profile fetch, with when.
 /// `~/.claude.json`'s oauthAccount is only a hint: every session rewrites it, so
@@ -295,6 +296,28 @@ impl Store {
             }
         }
         GuiClaim::Held(held)
+    }
+
+    /// Stored alongside the seat lock so the app, CLI and MCP observe the
+    /// same refusals, even with different support directories. Keys are item
+    /// fingerprints. No login, payload or token is written to this file.
+    pub fn read_pauses(&self) -> Result<HashMap<String, i32>, String> {
+        let path = self.seats_file(READ_PAUSES_FILE).map_err(|e| e.to_string())?;
+        match fs::read(path) {
+            Ok(data) => serde_json::from_slice(&data)
+                .map_err(|_| "Cannot read the paused items. Press Re-trust in Tower.".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) => Err(format!("Cannot check the paused items: {e}")),
+        }
+    }
+
+    pub fn save_read_pauses(&self, paused: &HashMap<String, i32>) -> Result<(), String> {
+        if paused.is_empty() {
+            return self.remove_seats_file(READ_PAUSES_FILE);
+        }
+        let data = serde_json::to_vec(paused).map_err(|e| e.to_string())?;
+        self.seats_file(READ_PAUSES_FILE).and_then(|p| atomic_write(&p, &data))
+            .map_err(|e| format!("Cannot save the paused items: {e}"))
     }
 
     /// Seat accounts whose renewal waits for `release_renewals`. A file that

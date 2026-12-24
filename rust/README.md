@@ -41,6 +41,10 @@ Ported from `Sources/Tower/Core.swift` and pinned by tests:
 - `accounts.json` decodes row by row: one row a newer build cannot read must never
   empty the store.
 - Background reads never show the Keychain dialog; only the operator's Re-trust may.
+  After a retained Claude item refuses a read, its row says **needs your click**.
+  Other items keep updating. The pause survives Refresh, panel opens and restarts.
+  Choose **Re-trust** to try paused items again. If you grant access only once
+  and the next silent check fails, that item stays paused.
   Keychain access shells out to `/usr/bin/security` because item ACLs evaluate
   against the calling process, and the Apple-signed binary is already trusted.
 - Demo mode (`TOWER_DEMO=1` + `TOWER_SUPPORT_DIR`) reads no Keychain item, no

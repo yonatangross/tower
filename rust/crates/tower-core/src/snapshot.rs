@@ -162,6 +162,11 @@ impl AccountSnapshot {
                 .unwrap_or(false)
     }
 
+    /// A refused retained item needs the user's Re-trust action, not a timer.
+    pub fn needs_retrust(&self) -> bool {
+        self.needs_login() && self.last_error.as_deref().is_some_and(|s| s.contains("unreadable ("))
+    }
+
     /// Reset arithmetic for the captured window: after the reset instant the number is
     /// an estimate of 0, and only a fresh capture can establish current room.
     pub fn effective(
@@ -365,6 +370,9 @@ impl AccountSnapshot {
     /// The cause a resting or unrated row leads with, or None when there is no named
     /// reason beyond age.
     pub fn resting_cause(&self) -> Option<&'static str> {
+        if self.needs_retrust() {
+            return Some("needs your click");
+        }
         if self.needs_login() {
             return Some(NEEDS_LOGIN_TEXT);
         }
@@ -426,6 +434,7 @@ pub fn cursor_needs_connect(error: &str) -> bool {
 /// no room versus no knowledge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RestReason {
+    NeedsRetrust,
     Capped(f64),
     /// Cursor's metered pool full while unmetered Auto still runs.
     MeteredCapped(f64),
@@ -460,6 +469,7 @@ impl RestReason {
 
     pub fn text(&self) -> String {
         match self {
+            RestReason::NeedsRetrust => "needs your click".into(),
             RestReason::Capped(p) => format!("capped {}%", p.round() as i64),
             RestReason::MeteredCapped(p) => {
                 format!("Opus pool capped {}% · Auto unmetered", p.round() as i64)
@@ -483,6 +493,9 @@ pub enum RestRule {
 
 impl AccountSnapshot {
     pub fn resting_reason(&self, rule: RestRule, now: AppleTime) -> Option<RestReason> {
+        if self.needs_retrust() {
+            return Some(RestReason::NeedsRetrust);
+        }
         if self.needs_login() {
             return match self.captured_at {
                 Some(c) => Some(RestReason::Stale((now - c).max(0.0))),

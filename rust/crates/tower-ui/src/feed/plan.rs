@@ -195,6 +195,13 @@ pub(super) fn decide<'a>(
     now: AppleTime,
 ) -> Plan<'a> {
     let Some(a) = active else {
+        if rows.iter().any(|row| row.needs_retrust()) {
+            return Plan::plain(
+                "canttell",
+                "Claude needs access".into(),
+                "Press Re-trust to allow access on this Mac.",
+            );
+        }
         return if rows.iter().any(|a| a.captured_at.is_some()) {
             Plan::plain(
                 "canttell",
@@ -211,7 +218,7 @@ pub(super) fn decide<'a>(
     };
     let nick = &a.nickname;
     if a.needs_login() {
-        return if blocked(a) {
+        return if a.needs_retrust() {
             Plan::plain(
                 "canttell",
                 format!("{nick} needs access"),

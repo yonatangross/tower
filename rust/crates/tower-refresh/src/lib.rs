@@ -88,6 +88,18 @@ pub fn refresh_roster(store: &Store) -> RefreshReport {
         .unwrap_or_else(|e| RefreshReport::err(vec![format!("refresh: no seat read without it: {e}")], e))
 }
 
+/// Called only under the cross-process seat lock. A failed list must
+/// preserve earlier refusals. Only explicit Re-trust may retry them.
+fn scan_retained(store: &Store, interaction: bool) -> Result<tower_keychain::seats::SeatReadout, String> {
+    let previous = if interaction { Default::default() } else { store.read_pauses()? };
+    let mut paused = previous.clone();
+    let result = tower_keychain::seats::scan_retained(interaction, &mut paused)?;
+    if interaction || paused != previous {
+        store.save_read_pauses(&paused)?;
+    }
+    Ok(result)
+}
+
 fn roster_cycle(store: &Store) -> RefreshReport {
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let service = credential_service(config_dir.as_deref());
@@ -105,22 +117,31 @@ fn roster_cycle(store: &Store) -> RefreshReport {
             is_cli: true,
         });
     }
-    // Retained seats join the walk. Items that will not decode simply have no
-    // credential this cycle; the unreadable overlay is future work.
+    refresh_retained(store, &service, credentials)
+}
+
+fn refresh_retained(
+    store: &Store,
+    service: &str,
+    mut credentials: Vec<roster::RosterCredential>,
+) -> RefreshReport {
+    // A paused seat still participates in the fold, even if no credential
+    // was readable. Otherwise the panel would only show an old timestamp.
     let mut seat_items: Vec<(String, String, Vec<u8>)> = Vec::new();
-    let mut unreadable_seats: Vec<(String, String, i32)> = Vec::new();
-    if let Ok(readout) = tower_keychain::seats::read_seats_now() {
-        for record in readout.records {
-            if let Some(cred) = roster::seat_in(&record) {
-                credentials.push(cred);
-                seat_items.push((record.service.clone(), record.account.clone(), record.data.clone()));
-            }
-        }
-        for u in readout.unreadable {
-            unreadable_seats.push((u.service.clone(), u.account.clone(), u.status));
+    let readout = match scan_retained(store, false) {
+        Ok(readout) => readout,
+        Err(e) => return RefreshReport::err(vec![format!("refresh: {e}")], e),
+    };
+    for record in readout.records {
+        if let Some(cred) = roster::seat_in(&record) {
+            credentials.push(cred);
+            seat_items.push((record.service, record.account, record.data));
         }
     }
-    if credentials.is_empty() {
+    let unreadable_seats: Vec<_> = readout.unreadable.into_iter()
+        .map(|u| (u.service, u.account, u.status))
+        .collect();
+    if credentials.is_empty() && unreadable_seats.is_empty() {
         return RefreshReport::err(
             vec![format!("refresh: no Claude credential for {service}; sign in with /login first")],
             format!("no Claude credential for {service}"),
@@ -279,7 +300,7 @@ fn finish_cycle(
             .cloned()
             .unwrap_or_else(|| crate::blank_snapshot_pub(account));
         snap.last_error = Some(format!(
-            "needs login: Keychain item {service} unreadable ({status}); the Claude Code login reads it again once you sign in there"
+            "needs login: Keychain item {service} unreadable ({status}). Press Re-trust in Tower."
         ));
         accounts.insert(account.clone(), snap);
     }
@@ -308,6 +329,9 @@ fn finish_cycle(
                 observation.expired.len(),
                 observation.renewed.len(),
             ));
+            if observation.successes.is_empty() && !unreadable_seats.is_empty() {
+                return RefreshReport::err(lines, "Claude needs your click. Press Re-trust in Tower.".into());
+            }
             if observation.successes.is_empty() && !observation.failures.is_empty() {
                 let first = &observation.failures[0].message;
                 return RefreshReport::err(lines, first.clone());
@@ -342,7 +366,7 @@ fn record_active_seat(store: &Store, observation: &roster::Observation, now: tow
 /// Seats it copies from the Swift app are held from renewal until
 /// `tower-rs switch-final`, so the Swift app keeps a working token meanwhile.
 pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, String> {
-    retrust_with(store, || tower_keychain::seats::read_seats(true), tower_keychain::seats::copy_seat)
+    retrust_with(store, || scan_retained(store, true), tower_keychain::seats::copy_seat)
 }
 
 /// What a Re-trust still leaves for the person, by seat and by the step that
@@ -395,7 +419,7 @@ fn retrust_with(
 /// Re-trust that copied every one: a copy that is missing or older would be all
 /// that is left once the Swift app is gone.
 pub fn finish_switch(store: &Store) -> Result<usize, String> {
-    finish_with(store, tower_keychain::seats::read_seats_now)
+    finish_with(store, || scan_retained(store, false))
 }
 
 fn finish_with(
@@ -559,7 +583,7 @@ pub fn exit_when_idle(code: i32) -> ! {
 /// Under the seat lock and from a fresh read, never the scan cache, so a seat
 /// Re-trust copied a moment ago is removed too. Returns how many were removed.
 pub fn forget_seats(store: &Store) -> Result<usize, String> {
-    forget_with(store, tower_keychain::seats::read_seats_now, |service, account| {
+    forget_with(store, || scan_retained(store, false), |service, account| {
         tower_keychain::seats::remove_seat(service, account, tower_keychain::seats::OWNERSHIP_MARKER)
     })
 }
@@ -588,6 +612,7 @@ fn forget_with(
             return Err(failures.join("; "));
         }
         // With the seats gone nothing is held, and the next Re-trust starts anew.
+        store.save_read_pauses(&Default::default())?;
         store.forget_renewals()?;
         Ok(coords.len())
     })?
@@ -1260,9 +1285,12 @@ fn renew_seat_locked(store: &Store, email: &str) -> RenewReport {
         );
     }
 
-    let Ok(readout) = tower_keychain::seats::read_seats_now() else {
+    let Ok(readout) = scan_retained(store, false) else {
         return RenewReport::Refused("KeychainRefused", "the seat scan was refused".to_string());
     };
+    if readout.unreadable.iter().any(|u| u.account.eq_ignore_ascii_case(email)) {
+        return RenewReport::Refused("KeychainRefused", "This account needs your click. Press Re-trust in Tower.".into());
+    }
     let Some(record) = readout
         .records
         .iter()
@@ -1888,6 +1916,87 @@ mod tests {
         fn remove(&self, s: &str, a: &str, l: &str) -> Option<String> {
             self.0.remove(s, a, l)
         }
+    }
+
+    #[test]
+    fn without_a_cli_login_even_the_last_refused_row_gets_a_click_action() {
+        use tower_keychain::seats::fake;
+        const DESK: &str = "desk@example.com";
+        let store = scratch_store("all-refused");
+        let memory = fake::MemoryKeychain::default();
+        memory.write(&pending(DESK).pending.remove(0));
+        let _installed = fake::install(std::rc::Rc::new(Locked(memory, DESK)));
+        for _ in 0..2 {
+            let report = with_seat_lock(&store, || refresh_retained(&store, "demo", vec![])).unwrap();
+            assert!(report.error.unwrap().contains("Re-trust"));
+            let rows = store.load().unwrap().accounts;
+            let row = &rows[DESK];
+            assert!(row.needs_retrust());
+            assert!(row.captured_at.is_none());
+            let (active, resting) = tower_core::partition(
+                std::slice::from_ref(row), tower_core::RestRule::Either, 42.0, None,
+            );
+            assert!(active.is_empty());
+            assert_eq!(resting[0].1.text(), "needs your click");
+            assert!(!resting[0].1.is_time_gated());
+        }
+        assert_eq!(store.read_pauses().unwrap().len(), 1);
+        assert_eq!(forget_seats(&store), Ok(1));
+        assert!(store.read_pauses().unwrap().is_empty());
+    }
+
+    #[test]
+    fn refused_item_waits_for_retrust_across_processes_and_other_seats_keep_reading() {
+        use std::{cell::Cell, rc::Rc};
+        use tower_keychain::seats::{fake, ListedRow, SeatOs, SeatRecord};
+        const BLOCKED: &str = "desk@example.com";
+        const LIVE: &str = "studio@example.com";
+        #[derive(Default)]
+        struct Counting {
+            items: fake::MemoryKeychain,
+            blocked: Cell<usize>,
+            live: Cell<usize>,
+            allow: Cell<bool>,
+            dialog: Cell<bool>,
+        }
+        impl SeatOs for Counting {
+            fn allow_dialog(&self, yes: bool) { self.dialog.set(yes); }
+            fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> { self.items.list(label) }
+            fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, i32> {
+                if row.account == BLOCKED {
+                    self.blocked.set(self.blocked.get() + 1);
+                    if !self.allow.get() { return Err(-25293); }
+                } else {
+                    self.live.set(self.live.get() + 1);
+                }
+                self.items.read(row)
+            }
+            fn write(&self, seat: &SeatRecord) -> Option<String> { self.items.write(seat) }
+            fn remove(&self, s: &str, a: &str, l: &str) -> Option<String> { self.items.remove(s, a, l) }
+        }
+        let io = Rc::new(Counting::default());
+        let _fake = fake::install(io.clone());
+        for account in [BLOCKED, LIVE] {
+            io.items.write(&pending(account).pending.remove(0));
+        }
+        let store = scratch_store("pause");
+        store.hold_renewals(&[BLOCKED.into()]).unwrap();
+        let reopened = Store::new(store.dir.clone());
+        for db in [&store, &reopened, &store] {
+            assert!(finish_switch(db).is_err());
+            assert!(!io.dialog.get());
+        }
+        assert_eq!(io.live.get(), 3);
+        assert_eq!(io.blocked.get(), 1, "a timer or another process retried a refused item");
+        let _ = retrust(&store);
+        let after_denial = io.blocked.get();
+        assert!(after_denial > 1);
+        io.allow.set(true);
+        assert!(finish_switch(&store).is_err(), "a denied click must leave the pause in place");
+        assert_eq!(io.blocked.get(), after_denial);
+        retrust(&store).unwrap();
+        assert_eq!(finish_switch(&reopened), Ok(1));
+        assert!(!io.dialog.get());
     }
 
     /// A held copy here that does not read may be stale, and the Swift app has a

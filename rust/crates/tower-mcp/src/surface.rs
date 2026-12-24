@@ -618,13 +618,16 @@ fn iso(at: Option<AppleTime>) -> Option<String> {
 /// Why a row rests: capture trust first, then the cap, the order `partition` uses.
 fn resting_json(row: &AccountSnapshot, now: AppleTime) -> Value {
     use tower_core::RestReason;
-    let reason = if row.kind().is_rankable() && !row.is_recommendable(now) {
+    let reason = if row.needs_retrust() {
+        Some(RestReason::NeedsRetrust)
+    } else if row.kind().is_rankable() && !row.is_recommendable(now) {
         Some(row.captured_at.map_or(RestReason::NeverCaptured, |t| RestReason::Stale((now - t).max(0.0))))
     } else {
         row.resting_reason(RestRule::Either, now)
     };
     let Some(reason) = reason else { return Value::Null };
     let kind = match reason {
+        RestReason::NeedsRetrust => "needsRetrust",
         RestReason::Capped(_) => "capped",
         RestReason::MeteredCapped(_) => "meteredCapped",
         RestReason::Stale(_) => "stale",

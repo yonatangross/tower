@@ -374,10 +374,13 @@ pub fn read_seats(interaction: bool) -> Result<SeatReadout, String> {
     outcome
 }
 
-/// A silent read that skips the launch cache. For a caller about to renew: a
-/// cached payload may hold a refresh token another process already spent.
-pub fn read_seats_now() -> Result<SeatReadout, String> {
-    scan_seats(false)
+/// Never reuse a cached token for renewal. The caller holds the seat lock
+/// and persists only the refused item identifiers and their OS status.
+pub fn scan_retained(
+    interaction: bool,
+    paused: &mut std::collections::HashMap<String, i32>,
+) -> Result<SeatReadout, String> {
+    with_os(|os| scan_with_pauses(interaction, os, paused))
 }
 
 #[cfg(test)]
@@ -530,12 +533,41 @@ impl SeatOs for SystemKeychain {
 }
 
 fn scan_with(interaction: bool, io: &dyn SeatOs) -> Result<SeatReadout, String> {
+    scan_with_pauses(interaction, io, &mut Default::default())
+}
+
+fn scan_with_pauses(
+    interaction: bool,
+    io: &dyn SeatOs,
+    paused: &mut std::collections::HashMap<String, i32>,
+) -> Result<SeatReadout, String> {
     io.allow_dialog(false);
     let mut readout = SeatReadout { records: vec![], unreadable: vec![], not_kept: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
-    for row in io.list(OWNERSHIP_MARKER)? {
-        let mut read = io.read(&row);
-        if interaction && read.is_err() {
-            read = read_and_keep(&row, io, &mut readout.not_kept);
+    let rows = io.list(OWNERSHIP_MARKER)?;
+    if interaction {
+        paused.clear();
+    }
+    for row in rows {
+        let key = crate::sha256_hex(&format!("{}\0{}", row.service, row.account));
+        // Still report a skipped item so its row keeps the recovery action.
+        // Only listing metadata is allowed before checking this gate.
+        let mut read = paused.get(&key).map_or_else(|| io.read(&row), |&status| Err(status));
+        if let Err(status) = read {
+            if interaction {
+                let before = readout.not_kept.len();
+                read = read_and_keep(&row, io, &mut readout.not_kept);
+                // A one-time Allow may return bytes even though the follow-up
+                // silent read failed. It must not restart automatic attempts.
+                if matches!(
+                    readout.not_kept.get(before).map(|n| &n.why),
+                    Some(NotKeptWhy::StillRefused(_) | NotKeptWhy::WriteRefused(_))
+                ) {
+                    paused.insert(key.clone(), status);
+                }
+            }
+            if let Err(code) = read {
+                paused.insert(key, code);
+            }
         }
         match read {
             Ok(Some(data)) => readout.records.push(SeatRecord {
@@ -1052,6 +1084,23 @@ mod tests {
 
     /// An ad hoc build made the item, so its list names that build alone and a
     /// plain Allow cannot last. Re-trust has to name the seat.
+    #[test]
+    fn one_time_permission_does_not_resume_automatic_reads() {
+        let io = after_an_install(vec!["a@example.com"]);
+        let mut paused = Default::default();
+        let once = scan_with_pauses(true, &io, &mut paused).unwrap();
+        assert_eq!(once.not_kept.len(), 1);
+        assert_eq!(paused.len(), 1);
+        // Even if the OS would now allow the read, only a new click may retry it.
+        let mut io = io;
+        io.named.push("b@example.com");
+        let poll = scan_with_pauses(false, &io, &mut paused).unwrap();
+        assert_eq!(poll.records.len(), 1);
+        assert_eq!(poll.unreadable[0].account, "b@example.com");
+        assert_eq!(scan_with_pauses(true, &io, &mut paused).unwrap().records.len(), 2);
+        assert!(paused.is_empty());
+    }
+
     #[test]
     fn a_seat_that_opened_once_only_is_named() {
         let io = after_an_install(vec!["a@example.com"]);
