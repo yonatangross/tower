@@ -113,28 +113,48 @@ fn row_action(
 // entire roster in response to an individual permission request.
 static RETRIES: std::sync::Mutex<Vec<(String, Retry)>> = std::sync::Mutex::new(Vec::new());
 
+// Own the checking state from before spawn. Dropping the worker on a failed
+// spawn or unwinding a panic must leave the row available for another click.
+struct RetryAttempt {
+    account: String,
+    outcome: Retry,
+}
+
+impl RetryAttempt {
+    fn begin(account: &str) -> Option<Self> {
+        let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+        if retries.iter().any(|(id, status)| id == account && *status != Retry::Failed) {
+            return None;
+        }
+        retries.retain(|(id, _)| id != account);
+        retries.push((account.into(), Retry::Checking));
+        Some(Self { account: account.into(), outcome: Retry::Failed })
+    }
+}
+
+impl Drop for RetryAttempt {
+    fn drop(&mut self) {
+        let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, status)) = retries.iter_mut().find(|(id, _)| id == &self.account) {
+            *status = self.outcome;
+        }
+    }
+}
+
 pub(crate) fn retrust_one(revision: u64, index: usize) {
     if DialogHold::any() { return; }
     let _ = with_state(|state| {
         let Some(RowAction::Retrust(account)) = row_action(&state.actions, state.revision, revision, index)
         else { return };
         if state.store.dir.demo { return; }
-        let account = account.clone();
+        let Some(mut attempt) = RetryAttempt::begin(account) else { return };
         let store = state.store.clone();
-        let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
-        if retries.iter().any(|(id, status)| id == &account && *status != Retry::Failed) {
-            return;
-        }
-        retries.retain(|(id, _)| id != &account);
-        retries.push((account.clone(), Retry::Checking));
-        drop(retries);
         let dialog = DialogHold::new();
-        std::thread::spawn(move || {
-            let result = tower_refresh::retrust_one(&store, &account);
-            let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, status)) = retries.iter_mut().find(|(id, _)| id == &account) {
-                *status = if result.is_ok() { Retry::Restored } else { Retry::Failed };
+        let _ = std::thread::Builder::new().spawn(move || {
+            if tower_refresh::retrust_one(&store, &attempt.account).is_ok() {
+                attempt.outcome = Retry::Restored;
             }
+            drop(attempt);
             drop(dialog);
         });
         render_into(state);
@@ -535,6 +555,23 @@ pub fn run(store: Store) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retrust_worker_panic_leaves_the_row_retryable() {
+        let account = "worker@example.invalid";
+        let attempt = RetryAttempt::begin(account).unwrap();
+        let worker = std::thread::spawn(move || {
+            let _attempt = attempt;
+            panic!("invented worker failure");
+        });
+        assert!(worker.join().is_err());
+        let mut retry = RetryAttempt::begin(account).expect("a panic must release the checking row");
+        retry.outcome = Retry::Restored;
+        drop(retry);
+        let mut rows = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+        let index = rows.iter().position(|(id, _)| id == account).unwrap();
+        assert_eq!(rows.remove(index).1, Retry::Restored);
+    }
 
     #[test]
     fn retrust_one_rejects_stale_or_unknown_row_indices() {

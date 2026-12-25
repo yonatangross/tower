@@ -167,7 +167,7 @@ pub fn write_seat(service: &str, account: &str, label: &str, data: &[u8]) -> Opt
         label: label.into(),
         data: data.to_vec(),
     };
-    with_os(|os| os.write(&seat))
+    with_os(|os| with_dialog(os, false, || os.write(&seat)))
 }
 
 /// None means done here, so a name the keychain cannot take must be said.
@@ -220,7 +220,7 @@ fn write_seat_system(service: &str, account: &str, label: &str, data: &[u8]) -> 
 /// deletion as idempotent.
 pub fn remove_seat(service: &str, account: &str, label: &str) -> Option<String> {
     forget_cached_scan();
-    with_os(|os| os.remove(service, account, label))
+    with_os(|os| with_dialog(os, false, || os.remove(service, account, label)))
 }
 
 fn remove_seat_system(service: &str, account: &str, label: &str) -> Option<String> {
@@ -403,14 +403,13 @@ pub fn retrust_one(
         return Err("This account changed. Refresh to check it again.");
     }
     with_os(|io| {
-        io.allow_dialog(false);
         if !io.unlocked() {
             return Err("Unlock the Keychain and try again.");
         }
         // Permissions may already have changed. Ask at most once, then
         // require the same silent verification as the full Re-trust.
         let mut not_kept = Vec::new();
-        let read = match io.read(&row) {
+        let read = match with_dialog(io, false, || io.read(&row)) {
             Err(_) if io.unlocked() => read_and_keep(&row, io, &mut not_kept),
             other => other,
         };
@@ -475,6 +474,26 @@ pub trait SeatOs {
 }
 
 struct SystemKeychain;
+
+// macOS shares the interaction flag across this process. The seat file lock
+// does not cover Cursor. Hold this mutex from the flag change through the
+// operation, never while acquiring the seat or renewal lock.
+static DIALOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn with_dialog<T>(io: &dyn SeatOs, allowed: bool, operation: impl FnOnce() -> T) -> T {
+    struct Silence<'a>(&'a dyn SeatOs);
+    impl Drop for Silence<'_> {
+        fn drop(&mut self) {
+            self.0.allow_dialog(false);
+        }
+    }
+
+    let _lock = DIALOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Reset before releasing the mutex, including if the operation unwinds.
+    let _reset = if allowed { Some(Silence(io)) } else { None };
+    io.allow_dialog(allowed);
+    operation()
+}
 
 pub fn unlocked() -> bool {
     with_os(|os| os.unlocked())
@@ -594,12 +613,11 @@ fn scan_with_pauses(
     io: &dyn SeatOs,
     paused: &mut std::collections::HashMap<String, i32>,
 ) -> Result<SeatReadout, String> {
-    io.allow_dialog(false);
     let mut readout = SeatReadout { records: vec![], unreadable: vec![], not_kept: vec![], adopted: vec![], pending: vec![], bundle_errors: vec![] };
     if !io.unlocked() {
         return Err("Unlock the Keychain to check remembered accounts.".into());
     }
-    let rows = io.list(OWNERSHIP_MARKER)?;
+    let rows = with_dialog(io, false, || io.list(OWNERSHIP_MARKER))?;
     if interaction {
         paused.clear();
     }
@@ -607,7 +625,7 @@ fn scan_with_pauses(
         let key = pause_key(&row);
         // Still report a skipped item so its row keeps the recovery action.
         // Only listing metadata is allowed before checking this gate.
-        let mut read = paused.get(&key).map_or_else(|| io.read(&row), |&status| Err(status));
+        let mut read = paused.get(&key).map_or_else(|| with_dialog(io, false, || io.read(&row)), |&status| Err(status));
         if let Err(status) = read {
             if interaction {
                 let before = readout.not_kept.len();
@@ -643,12 +661,7 @@ fn scan_with_pauses(
             }),
         }
     }
-    // Process-wide, so it is open for the bundles and never left open behind a
-    // re-trust for a background read to find.
-    io.allow_dialog(interaction);
-    let readout = finish_scan(readout, interaction, || read_bundles(io));
-    io.allow_dialog(false);
-    Ok(readout)
+    Ok(finish_scan(readout, interaction, || with_dialog(io, true, || read_bundles(io))))
 }
 
 /// The operator's read of one seat this build cannot open, made to last.
@@ -663,9 +676,7 @@ fn scan_with_pauses(
 /// ad hoc build made names that build alone; only Always Allow adds this one.
 /// The silent read at the end finds those, and `not_kept` names them.
 fn read_and_keep(row: &ListedRow, io: &dyn SeatOs, not_kept: &mut Vec<NotKept>) -> Result<Option<Vec<u8>>, OSStatus> {
-    io.allow_dialog(true);
-    let read = io.read(row);
-    io.allow_dialog(false);
+    let read = with_dialog(io, true, || io.read(row));
     let Ok(Some(data)) = read else { return read };
     let (now, kept) = keep(row, data, io);
     if let Err(why) = kept {
@@ -681,6 +692,10 @@ fn keep(row: &ListedRow, data: Vec<u8>, io: &dyn SeatOs) -> (Option<Vec<u8>>, Re
     // From the write to the end of its check, and not while the dialog is open: a
     // stop waits for this, and must not wait for the person.
     let _unbroken = unbroken();
+    with_dialog(io, false, || write_and_verify(row, data, io))
+}
+
+fn write_and_verify(row: &ListedRow, data: Vec<u8>, io: &dyn SeatOs) -> (Option<Vec<u8>>, Result<(), NotKeptWhy>) {
     // The label alone does not make an item a seat: only one named after its own
     // account is written, the rule the Swift bundle's entries follow too.
     let refused = if row.service == seat_service(&row.account) {
@@ -758,9 +773,10 @@ pub fn bundle_statuses() -> Result<Vec<Option<OSStatus>>, String> {
 }
 
 fn statuses_with(os: &dyn SeatOs) -> Result<Vec<Option<OSStatus>>, String> {
-    os.allow_dialog(false);
-    let rows = os.list(BUNDLE_LABEL)?;
-    Ok(rows.iter().filter(|r| r.service == BUNDLE_SERVICE).map(|r| os.read(r).err()).collect())
+    with_dialog(os, false, || {
+        let rows = os.list(BUNDLE_LABEL)?;
+        Ok(rows.iter().filter(|r| r.service == BUNDLE_SERVICE).map(|r| os.read(r).err()).collect())
+    })
 }
 
 /// The bundle's seats, every one: also those this build already holds byte for
@@ -879,11 +895,16 @@ unsafe fn read_one(service: &str, account: &str, label: &str) -> Result<Option<V
     Ok(Some(bytes))
 }
 
+// Both Cursor queries run outside the seat file lock. Neither may inherit
+// permission from a simultaneous Claude click.
+fn cursor_query<T>(io: &dyn SeatOs, query: impl FnOnce() -> T) -> T {
+    with_dialog(io, false, query)
+}
+
 /// Fetch only the Cursor item's modification date. Looking at metadata
 /// must not attempt a payload read or show a dialog while it is paused.
 pub fn owned_item_date(service: &str, account: &str) -> Result<Option<f64>, OSStatus> {
-    unsafe {
-        SecKeychainSetUserInteractionAllowed(0);
+    cursor_query(&SystemKeychain, || unsafe {
         let svc = cf_string(service).ok_or(-50)?;
         let acct = cf_string(account).ok_or(-50)?;
         let q = cf_dictionary(&[
@@ -901,13 +922,12 @@ pub fn owned_item_date(service: &str, account: &str) -> Result<Option<f64>, OSSt
         let date = CFDictionaryGetValue(obj.0, k_sec_attr_modification_date());
         Ok((!date.is_null() && CFGetTypeID(date) == CFDateGetTypeID())
             .then(|| CFDateGetAbsoluteTime(date)))
-    }
+    })
 }
 
 /// Keep absence distinct from a denied Cursor sign-in read.
 pub fn read_owned_item(service: &str, account: &str) -> Result<Option<Vec<u8>>, OSStatus> {
-    unsafe {
-        SecKeychainSetUserInteractionAllowed(0);
+    cursor_query(&SystemKeychain, || unsafe {
         let svc = cf_string(service).ok_or(-50)?;
         let acct = cf_string(account).ok_or(-50)?;
         let one = k_sec_match_limit_one();
@@ -934,7 +954,7 @@ pub fn read_owned_item(service: &str, account: &str) -> Result<Option<Vec<u8>>, 
             return Ok(None);
         }
         Ok(Some(std::slice::from_raw_parts(ptr, len as usize).to_vec()))
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1026,6 +1046,55 @@ mod tests {
         fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
             Ok(Some(if row.service == BUNDLE_SERVICE { self.bundle.clone() } else { b"own".to_vec() }))
         }
+    }
+
+    #[test]
+    fn cursor_and_retrust_share_the_dialog_lock() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, Barrier, TryLockError};
+
+        struct SharedKeychain {
+            dialog: AtomicBool,
+            inside_read: Barrier,
+            probed: Barrier,
+        }
+        impl SeatOs for SharedKeychain {
+            fn allow_dialog(&self, allowed: bool) { self.dialog.store(allowed, Ordering::SeqCst); }
+            fn list(&self, _: &str) -> Result<Vec<ListedRow>, String> { unreachable!() }
+            fn write(&self, _: &SeatRecord) -> Option<String> { unreachable!() }
+            fn remove(&self, _: &str, _: &str, _: &str) -> Option<String> { unreachable!() }
+            fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, OSStatus> {
+                if row.service != "cursor" {
+                    self.inside_read.wait();
+                    self.probed.wait();
+                }
+                assert_eq!(self.dialog.load(Ordering::SeqCst), row.service != "cursor");
+                assert!(matches!(DIALOG_LOCK.try_lock(), Err(TryLockError::WouldBlock)));
+                Err(-25293)
+            }
+        }
+        let io = SharedKeychain {
+            dialog: AtomicBool::new(false),
+            inside_read: Barrier::new(2),
+            probed: Barrier::new(2),
+        };
+        let row = |service: &str| ListedRow {
+            service: service.into(), account: "demo@example.invalid".into(), label: OWNERSHIP_MARKER.into(),
+        };
+        std::thread::scope(|scope| {
+            let cursor = scope.spawn(|| {
+                io.inside_read.wait();
+                // Probe at a known point inside the click, without sleeping
+                // or waiting for a blocked read to finish.
+                let busy = matches!(DIALOG_LOCK.try_lock(), Err(TryLockError::WouldBlock));
+                io.probed.wait();
+                assert!(busy);
+                cursor_query(&io, || io.read(&row("cursor")))
+            });
+            // Both Re-trust paths use this interactive operation.
+            assert_eq!(read_and_keep(&row("claude"), &io, &mut vec![]), Err(-25293));
+            assert_eq!(cursor.join().unwrap(), Err(-25293));
+        });
+        assert!(!io.dialog.load(Ordering::SeqCst));
     }
 
     #[test]
