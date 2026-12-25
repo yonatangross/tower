@@ -196,7 +196,9 @@ esac
 
 # shellcheck source=scripts/install-common.sh
 . "$ROOT/scripts/install-common.sh"
+tower_check_install_dir "$DEST_DIR"
 tower_check_interrupted_install "$DEST_DIR"
+tower_check_other_legacy_apps "$DEST_DIR"
 
 # shellcheck source=scripts/sign-app.sh
 . "$ROOT/scripts/sign-app.sh"
@@ -254,6 +256,7 @@ fi
 # A partial copy must never replace a working app. Stage on the destination
 # volume so the two moves below are renames, even for a build on another disk.
 mkdir -p "$DEST_DIR"
+tower_check_install_dir "$DEST_DIR"
 SWAP_DIR="$(mktemp -d "$DEST_DIR/.tower-install.XXXXXX")"
 STAGED="$SWAP_DIR/$APP_NAME.app"
 PREVIOUS="$SWAP_DIR/previous.app"
@@ -304,7 +307,8 @@ mv "$STAGED" "$DEST"
 echo "==> launching"
 open "$DEST"
 sleep 3
-pgrep -U "$(id -u)" -f "$TOWER_PATTERN" >/dev/null || fail "The app did not stay running."
+pgrep -U "$(id -u)" -f "$TOWER_PATTERN" >/dev/null ||
+  fail "The app did not stay running. Another Tower may be running from another folder. Quit it and try again."
 swap_pending=0
 echo "Running from $DEST"
 

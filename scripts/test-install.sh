@@ -10,12 +10,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tower-install-test.XXXXXX")"
-# Match install.sh's cd and pwd when TMPDIR already ends in a slash.
-TEST_ROOT="$(cd "$TEST_ROOT" && pwd)"
+# macOS can spell the temporary directory as /var or /private/var.
+TEST_ROOT="$(cd -P "$TEST_ROOT" && pwd -P)"
 PROJECT_ROOT="$TEST_ROOT/project"
 MOCK_BIN="$TEST_ROOT/bin"
 FIXTURES="$TEST_ROOT/fixtures"
-INSTALLED="$TEST_ROOT/installed"
+PROCESS_ROOT="$TEST_ROOT/installed"
+INSTALLED="$PROCESS_ROOT"
 LOG="$TEST_ROOT/calls.log"
 TOWER_TEST_NO_RUN=0
 
@@ -80,12 +81,20 @@ write_mock sleep \
   'esac'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
-  'matches() { echo "$TOWER_TEST_INSTALLED/$1" | grep -Eq -- "$2"; }' \
+  'matches() { echo "$TOWER_TEST_PROCESS_ROOT/$1" | grep -Eq -- "$2"; }' \
+  'if [ "$3" = -fl ]; then' \
+  '  [ "$TOWER_TEST_FAILURE" = stuck_sibling ] || exit 1' \
+  '  echo "501 $TOWER_TEST_PROCESS_ROOT/Limits.app/Contents/MacOS/HQClaudeLimits"' \
+  '  exit 0' \
+  'fi' \
   'if [ "$TOWER_TEST_FAILURE" = stuck_sibling ]; then' \
   '  matches "Limits.app/Contents/MacOS/HQClaudeLimits" "${!#}" && exit 0' \
   'fi' \
   'matches "Tower.app/Contents/MacOS/Tower" "${!#}" || exit 1' \
-  'if [ -f "$TOWER_TEST_LOG.running" ]; then exit 0; fi' \
+  'if [ -f "$TOWER_TEST_LOG.running" ]; then' \
+  '  [ "$TOWER_TEST_FAILURE" != exited ] || exit 1' \
+  '  exit 0' \
+  'fi' \
   'case "$TOWER_TEST_FAILURE" in' \
   '  stuck_old) exit 0 ;;' \
   '  slow)' \
@@ -104,7 +113,9 @@ write_mock find \
   '/usr/bin/find "$@"'
 write_mock mv \
   'echo "mv $*" >> "$TOWER_TEST_LOG"' \
-  'if [ -f "$TOWER_TEST_LOG.running" ]; then echo "moved running app" >> "$TOWER_TEST_LOG"; fi' \
+  'if [ -f "$TOWER_TEST_LOG.running" ] && [ "$1" -ef "$TOWER_TEST_PROCESS_ROOT/Tower.app" ]; then' \
+  '  echo "moved running app" >> "$TOWER_TEST_LOG"' \
+  'fi' \
   'case "${TOWER_TEST_FAILURE:-}:$1" in' \
   '  swap:*/.tower-install.*/Tower.app|restore:*/.tower-install.*/Tower.app|restore:*/previous.app) exit 1 ;;' \
   'esac' \
@@ -168,6 +179,7 @@ run_install() {
   TOWER_TEST_FAILURE="${TOWER_TEST_FAILURE:-}" \
   TOWER_TEST_LOG="$LOG" \
   TOWER_TEST_FIXTURES="$FIXTURES" \
+  TOWER_TEST_PROCESS_ROOT="$PROCESS_ROOT" \
   TOWER_TEST_INSTALLED="$INSTALLED" \
   TOWER_TEST_NO_RUN="$TOWER_TEST_NO_RUN" \
   TOWER_INSTALL_FROM="${TOWER_INSTALL_FROM:-}" \
@@ -379,6 +391,14 @@ test_running_replacement_keeps_its_files() {
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
+test_early_exit_explains_another_copy() {
+  prepare_replacement
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=exited run_install; then fail "missed exit"; fi
+  assert_contains 'Another Tower may be running from another folder. Quit it and try again.' "$LOG.out"
+  assert_file "$INSTALLED/Tower.app/original"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
 test_failed_first_install_explains_removal() {
   prepare_local_bundle
   if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=launch run_install; then fail "accepted failed launch"; fi
@@ -391,6 +411,9 @@ test_waits_for_old_process_before_swap() {
   local stopped moved
   prepare_replacement
   TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=slow run_install
+  assert_file "$LOG.running"
+  assert_not_contains 'moved running app' "$LOG"
+  assert_not_contains 'Restored the previous app' "$LOG.out"
   assert_contains 'old process exited' "$LOG"
   stopped="$(grep -n '^old process exited' "$LOG" | cut -d: -f1)"
   moved="$(grep -nF "mv $INSTALLED/Tower.app " "$LOG" | cut -d: -f1)"
@@ -479,7 +502,8 @@ test_foreign_tower_app_is_never_replaced() {
 }
 
 test_process_match_is_anchored_to_the_install_path() {
-  local INSTALLED="$TEST_ROOT/Apps (test) [1].+" uid line pattern legacy
+  local PROCESS_ROOT="$TEST_ROOT/Apps (test) [1].+" uid line pattern legacy
+  local INSTALLED="$PROCESS_ROOT"
   uid="$(id -u)"
   prepare_local_bundle
   run_install
@@ -490,6 +514,7 @@ test_process_match_is_anchored_to_the_install_path() {
   assert_contains "pgrep -U $uid -f ^" "$LOG"
   while IFS= read -r line; do
     case "$line" in
+      "pgrep -U $uid -fl "^*) continue ;; # Read-only search for other copies.
       "pkill -U $uid -f "^*|"pgrep -U $uid -f "^*) pattern=${line#* -f } ;;
       *) fail "unscoped process lookup: $line" ;;
     esac
@@ -626,6 +651,7 @@ test_signal_stops_replacement_before_restore HUP 129
 test_signal_stops_replacement_before_restore INT 130
 test_signal_stops_replacement_before_restore TERM 143
 test_running_replacement_keeps_its_files
+test_early_exit_explains_another_copy
 test_failed_first_install_explains_removal
 test_waits_for_old_process_before_swap
 test_old_process_timeout_keeps_original

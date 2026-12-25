@@ -48,7 +48,9 @@ installed_sha() {
 [ -x "$INSTALL" ] || fail "install.sh missing or not executable at $INSTALL"
 # shellcheck source=scripts/install-common.sh
 . "$ROOT/scripts/install-common.sh"
+tower_check_install_dir "$DEST_DIR"
 tower_check_interrupted_install "$DEST_DIR"
+tower_check_other_legacy_apps "$DEST_DIR"
 command -v gh >/dev/null 2>&1 || fail "gh CLI is required (see README, gh auth status)."
 
 old_sha="$(installed_sha "$DEST")"

@@ -11,6 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tower-update-test.XXXXXX")"
+TEST_ROOT="$(cd -P "$TEST_ROOT" && pwd -P)"
 PROJECT_ROOT="$TEST_ROOT/project"
 MOCK_BIN="$TEST_ROOT/bin"
 FIXTURES="$TEST_ROOT/fixtures"
@@ -66,17 +67,31 @@ write_mock() {
 # so the suite exercises real filesystem behavior including replacing a
 # pre-existing install.
 write_mock pkill 'echo "pkill $*" >> "$TOWER_TEST_LOG"' 'exit 1'
+write_mock mv 'echo "mv $*" >> "$TOWER_TEST_LOG"' '/bin/mv "$@"'
 write_mock open 'echo "open $*" >> "$TOWER_TEST_LOG"'
 write_mock sleep 'echo "sleep $*" >> "$TOWER_TEST_LOG"'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
-  'echo "$TOWER_TEST_INSTALLED/Tower.app/Contents/MacOS/Tower" | grep -Eq -- "${!#}" || exit 1' \
+  'if [ "$3" = -fl ]; then' \
+  '  [ -s "$TOWER_TEST_LOG.legacy" ] || exit 1' \
+  '  found=1' \
+  '  while read -r owner command; do' \
+  '    [ "$1" != -U ] || [ "$owner" = "$2" ] || continue' \
+  '    echo "$command" | grep -Eq -- "${!#}" || continue' \
+  '    echo "210 $command"; found=0' \
+  '  done < "$TOWER_TEST_LOG.legacy"' \
+  '  exit "$found"' \
+  'fi' \
+  'echo "$TOWER_TEST_PROCESS" | grep -Eq -- "${!#}" || exit 1' \
   'if [ "${TOWER_TEST_NOT_RUNNING:-0}" = 1 ]; then exit 1; fi' \
   'if grep -q "^pkill " "$TOWER_TEST_LOG" && ! grep -q "^open " "$TOWER_TEST_LOG"; then exit 1; fi' \
   'exit 0'
 write_mock find 'echo "find $*" >> "$TOWER_TEST_LOG"'
 write_mock mkdir \
   'echo "mkdir $*" >> "$TOWER_TEST_LOG"' \
+  'if [ "${TOWER_TEST_LATE_LINK:-}" = "${!#}" ]; then' \
+  '  /bin/ln -s "$TOWER_TEST_LATE_LINK.real" "$TOWER_TEST_LATE_LINK"; exit $?' \
+  'fi' \
   '/bin/mkdir "$@"'
 write_mock rm \
   'echo "rm $*" >> "$TOWER_TEST_LOG"' \
@@ -117,17 +132,27 @@ printf 'fixture archive\n' > "$FIXTURES/Tower.app.zip"
 (cd "$FIXTURES" && shasum -a 256 Tower.app.zip > Tower.app.zip.sha256)
 
 run_update() {
+  run_script update.sh "$INSTALLED" "$@"
+}
+
+# Keep the process table independent of the spelling passed to either script.
+run_script() {
+  local script="$1" destination="$2"
+  shift 2
+  # Exercise the download path even when calling the installer directly.
+  if [ "$script" = install.sh ]; then set -- --from-artifact; fi
   : > "$LOG"
   PATH="$MOCK_BIN:$PATH" \
   TMPDIR="$TEST_ROOT" \
   TOWER_TEST_LOG="$LOG" \
   TOWER_TEST_FIXTURES="$FIXTURES" \
-  TOWER_TEST_INSTALLED="$INSTALLED" \
+  TOWER_TEST_PROCESS="$TEST_ROOT/installed/Tower.app/Contents/MacOS/Tower" \
+  TOWER_TEST_INSTALLED="$destination" \
   TOWER_TEST_NO_RUN="$TOWER_TEST_NO_RUN" \
   TOWER_TEST_NO_ARTIFACT="${TOWER_TEST_NO_ARTIFACT:-0}" \
   TOWER_TEST_NOT_RUNNING="${TOWER_TEST_NOT_RUNNING:-0}" \
   TOWER_TEST_NEW_SHA="$NEW_SHA" \
-  "$PROJECT_ROOT/scripts/update.sh" "$@"
+  "$PROJECT_ROOT/scripts/$script" "$@"
 }
 
 install_fake_app() {
@@ -163,6 +188,7 @@ test_skips_when_already_current() {
   assert_contains 'gh api ' "$LOG"
   assert_not_contains 'ditto ' "$LOG"
   assert_not_contains 'pkill ' "$LOG"
+  assert_not_contains 'open ' "$LOG"
   assert_stdout_contains "$out" "Already at $NEW_SHA"
   assert_contains "<string>$NEW_SHA</string>" "$INSTALLED/Tower.app/Contents/Info.plist"
   rm -rf "$INSTALLED"
@@ -244,6 +270,86 @@ test_interrupted_swap_blocks_current_relaunch() {
   rm -rf "$INSTALLED"
 }
 
+# These fixtures run both entry points against the same physical app.
+assert_no_install_actions() {
+  if grep -Eq '^(gh|pkill|mkdir|cp|ditto|mv|open) ' "$LOG"; then
+    cat "$LOG" >&2
+    fail "changed the installation or contacted GitHub"
+  fi
+  assert_file "$INSTALLED/Tower.app/original"
+}
+
+test_rejected_folder() {
+  local script="$1" destination="$2" expected="$3" out
+  if out="$(cd "$TEST_ROOT" && run_script "$script" "$destination" 2>&1)"; then
+    fail "$script accepted $destination"
+  fi
+  assert_stdout_contains "$out" "${destination:-$HOME/Applications}"
+  assert_stdout_contains "$out" "$expected"
+  assert_stdout_contains "$out" 'physical'
+  assert_no_install_actions
+}
+
+test_destination_spellings() {
+  local script
+  install_fake_app "$NEW_SHA"
+  touch "$INSTALLED/Tower.app/original"
+  ln -s "$INSTALLED" "$TEST_ROOT/alias"
+  ln -s "$TEST_ROOT" "$TEST_ROOT/parent"
+  for script in install.sh update.sh; do
+    test_rejected_folder "$script" "$TEST_ROOT/alias" "$INSTALLED"
+    test_rejected_folder "$script" "$TEST_ROOT/parent/installed" "$INSTALLED"
+    test_rejected_folder "$script" installed "$INSTALLED"
+    test_rejected_folder "$script" "$INSTALLED/" "$INSTALLED"
+    test_rejected_folder "$script" "$TEST_ROOT//installed" "$INSTALLED"
+    test_rejected_folder "$script" "$TEST_ROOT/parent/new/Applications" "$TEST_ROOT/new/Applications"
+    # With no override the script appends /Applications to HOME itself.
+    HOME="$TEST_ROOT/" test_rejected_folder "$script" "" "$TEST_ROOT/Applications"
+  done
+  [ ! -e "$TEST_ROOT/new" ] && [ ! -e "$TEST_ROOT/Applications" ] || fail "created an ambiguous destination"
+  rm -rf "$INSTALLED"
+}
+
+test_link_appearing_at_mkdir() {
+  local destination="$TEST_ROOT/late" out
+  mkdir "$destination.real"
+  if out="$(TOWER_TEST_LATE_LINK="$destination" run_script install.sh "$destination" 2>&1)"; then
+    fail "accepted a new link"
+  fi
+  assert_stdout_contains "$out" "$destination.real"
+  assert_not_contains 'cp -R ' "$LOG"
+  assert_not_contains 'pkill ' "$LOG"
+  assert_not_contains 'mv ' "$LOG"
+  assert_not_contains 'open ' "$LOG"
+}
+
+test_legacy_process_elsewhere() {
+  local uid outside script out
+  uid="$(id -u)"
+  outside="/Applications/HQ Claude Limits.app/Contents/MacOS/HQClaudeLimits"
+  install_fake_app "$NEW_SHA"
+  touch "$INSTALLED/Tower.app/original"
+  printf '%s %s\n' "$uid" "$INSTALLED/Limits.app/Contents/MacOS/HQClaudeLimits" \
+    "$uid" "$outside login-item status" > "$LOG.legacy"
+  for script in install.sh update.sh; do
+    if out="$(run_script "$script" "$INSTALLED" 2>&1)"; then fail "ignored external legacy app"; fi
+    assert_stdout_contains "$out" "$outside"
+    assert_stdout_contains "$out" 'Quit it first, then try again'
+    if [[ "$out" == *"login-item status"* ]]; then fail "printed process arguments"; fi
+    assert_no_install_actions
+  done
+  echo "$((uid + 1)) $outside" > "$LOG.legacy"
+  run_script install.sh "$INSTALLED"
+  assert_contains "pgrep -U $uid -fl " "$LOG"
+  assert_contains "open $INSTALLED/Tower.app" "$LOG"
+  rm -f "$LOG.legacy"
+  rm -rf "$INSTALLED"
+}
+
+test_destination_spellings
+test_link_appearing_at_mkdir
+test_legacy_process_elsewhere
+echo 'PASS: install and update destination checks and external legacy app handling'
 test_interrupted_swap_blocks_current_relaunch
 test_installs_newer_artifact_and_reports_shas
 test_skips_when_already_current
