@@ -11,7 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tower-update-test.XXXXXX")"
-TEST_ROOT="$(cd -P "$TEST_ROOT" && pwd -P)"
+TEST_ROOT="$(cd -P "$TEST_ROOT" && /bin/pwd -P)"
 PROJECT_ROOT="$TEST_ROOT/project"
 MOCK_BIN="$TEST_ROOT/bin"
 FIXTURES="$TEST_ROOT/fixtures"
@@ -70,18 +70,18 @@ write_mock pkill 'echo "pkill $*" >> "$TOWER_TEST_LOG"' 'exit 1'
 write_mock mv 'echo "mv $*" >> "$TOWER_TEST_LOG"' '/bin/mv "$@"'
 write_mock open 'echo "open $*" >> "$TOWER_TEST_LOG"'
 write_mock sleep 'echo "sleep $*" >> "$TOWER_TEST_LOG"'
+# Each row separates the owner, executable and arguments with tabs.
+write_mock ps \
+  'echo "ps $*" >> "$TOWER_TEST_LOG"' \
+  '[ "$*" = "-xww -U $(id -u) -o comm=" ] || exit 2' \
+  'if [ -f "$TOWER_TEST_LOG.ps-fail" ]; then echo "private detail" >&2; exit 2; fi' \
+  'if [ -f "$TOWER_TEST_LOG.late" ] && ! grep -q "^codesign --verify .*\.tower-install\." "$TOWER_TEST_LOG"; then exit 0; fi' \
+  '[ -s "$TOWER_TEST_LOG.legacy" ] || exit 0' \
+  'while IFS="$(printf "\t")" read -r owner program args; do' \
+  '  if [ "$owner" = "$3" ]; then echo "$program"; fi' \
+  'done < "$TOWER_TEST_LOG.legacy"'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
-  'if [ "$3" = -fl ]; then' \
-  '  [ -s "$TOWER_TEST_LOG.legacy" ] || exit 1' \
-  '  found=1' \
-  '  while read -r owner command; do' \
-  '    [ "$1" != -U ] || [ "$owner" = "$2" ] || continue' \
-  '    echo "$command" | grep -Eq -- "${!#}" || continue' \
-  '    echo "210 $command"; found=0' \
-  '  done < "$TOWER_TEST_LOG.legacy"' \
-  '  exit "$found"' \
-  'fi' \
   'echo "$TOWER_TEST_PROCESS" | grep -Eq -- "${!#}" || exit 1' \
   'if [ "${TOWER_TEST_NOT_RUNNING:-0}" = 1 ]; then exit 1; fi' \
   'if grep -q "^pkill " "$TOWER_TEST_LOG" && ! grep -q "^open " "$TOWER_TEST_LOG"; then exit 1; fi' \
@@ -92,7 +92,8 @@ write_mock mkdir \
   'if [ "${TOWER_TEST_LATE_LINK:-}" = "${!#}" ]; then' \
   '  /bin/ln -s "$TOWER_TEST_LATE_LINK.real" "$TOWER_TEST_LATE_LINK"; exit $?' \
   'fi' \
-  '/bin/mkdir "$@"'
+  '/bin/mkdir "$@" || exit 1' \
+  'if [ -f "$TOWER_TEST_LOG.deny" ] && [ "${!#}" = "$TOWER_TEST_INSTALLED" ]; then chmod 300 "${!#}"; fi'
 write_mock rm \
   'echo "rm $*" >> "$TOWER_TEST_LOG"' \
   '/bin/rm "$@"'
@@ -286,7 +287,12 @@ test_rejected_folder() {
   fi
   assert_stdout_contains "$out" "${destination:-$HOME/Applications}"
   assert_stdout_contains "$out" "$expected"
-  assert_stdout_contains "$out" 'physical'
+  if [ -L "$destination" ]; then
+    assert_stdout_contains "$out" "is a link to $expected"
+    assert_stdout_contains "$out" 'Move the link aside, run mkdir'
+  else
+    assert_stdout_contains "$out" 'physical'
+  fi
   assert_no_install_actions
 }
 
@@ -326,11 +332,11 @@ test_link_appearing_at_mkdir() {
 test_legacy_process_elsewhere() {
   local uid outside script out
   uid="$(id -u)"
-  outside="/Applications/HQ Claude Limits.app/Contents/MacOS/HQClaudeLimits"
+  outside="/Applications/HQ  Claude [Old] Limits.app/Contents/MacOS/HQClaudeLimits"
   install_fake_app "$NEW_SHA"
   touch "$INSTALLED/Tower.app/original"
-  printf '%s %s\n' "$uid" "$INSTALLED/Limits.app/Contents/MacOS/HQClaudeLimits" \
-    "$uid" "$outside login-item status" > "$LOG.legacy"
+  printf '%s\t%s\t%s\n' "$uid" "$INSTALLED/Limits.app/Contents/MacOS/HQClaudeLimits" status \
+    "$uid" "$outside" 'login-item status' > "$LOG.legacy"
   for script in install.sh update.sh; do
     if out="$(run_script "$script" "$INSTALLED" 2>&1)"; then fail "ignored external legacy app"; fi
     assert_stdout_contains "$out" "$outside"
@@ -338,14 +344,108 @@ test_legacy_process_elsewhere() {
     if [[ "$out" == *"login-item status"* ]]; then fail "printed process arguments"; fi
     assert_no_install_actions
   done
-  echo "$((uid + 1)) $outside" > "$LOG.legacy"
+  printf '%s\t%s\t%s\n' "$((uid + 1))" "$outside" status > "$LOG.legacy"
   run_script install.sh "$INSTALLED"
-  assert_contains "pgrep -U $uid -fl " "$LOG"
+  assert_contains "ps -xww -U $uid -o comm=" "$LOG"
   assert_contains "open $INSTALLED/Tower.app" "$LOG"
   rm -f "$LOG.legacy"
   rm -rf "$INSTALLED"
 }
 
+test_denied_listing() {
+  local script="$1" folder="$2" out rc=0
+  install_fake_app "$NEW_SHA"
+  touch "$INSTALLED/Tower.app/original"
+  mkdir -p "$INSTALLED/.tower-install.hidden/previous.app"
+  chmod 300 "$folder"
+  (cd "$folder" && /bin/pwd -P >/dev/null) || fail "fixture cannot enter $folder"
+  if /bin/ls -A "$folder" >/dev/null 2>&1; then fail "fixture can list $folder"; fi
+  out="$(run_script "$script" "$INSTALLED" 2>&1)" || rc=$?
+  chmod 700 "$folder"
+  [ "$rc" != 0 ] || fail "$script accepted an unlistable folder"
+  assert_stdout_contains "$out" "Cannot list $folder"
+  assert_no_install_actions
+  assert_not_contains 'ps ' "$LOG"
+  rm -rf "$INSTALLED"
+}
+
+test_denied_after_mkdir() {
+  local out rc=0
+  touch "$LOG.deny"
+  out="$(run_script install.sh "$INSTALLED" 2>&1)" || rc=$?
+  chmod 700 "$INSTALLED"
+  rm "$LOG.deny"
+  [ "$rc" != 0 ] || fail "missed listing failure after mkdir"
+  assert_stdout_contains "$out" "Cannot list $INSTALLED"
+  assert_not_contains 'cp -R ' "$LOG"
+  assert_not_contains 'pkill ' "$LOG"
+  assert_not_contains 'mv ' "$LOG"
+  assert_not_contains 'open ' "$LOG"
+  rm -rf "$INSTALLED"
+}
+
+test_stored_case() {
+  local script="$1"
+  install_fake_app "$NEW_SHA"
+  touch "$INSTALLED/Tower.app/original"
+  if [ "$TEST_ROOT/Installed" -ef "$INSTALLED" ]; then
+    test_rejected_folder "$script" "$TEST_ROOT/Installed" "$INSTALLED"
+    echo "PASS: $script rejected incorrect folder case"
+  else
+    echo "SKIP: $script folder case check on a case-sensitive volume"
+  fi
+  rm -rf "$INSTALLED"
+}
+
+test_argument_only() {
+  local script="$1" out
+  install_fake_app "$NEW_SHA"
+  printf '%s\t%s\t%s\n' "$(id -u)" /usr/bin/file '-b /Applications/Old.app/Contents/MacOS/HQClaudeLimits' > "$LOG.legacy"
+  out="$(run_script "$script" "$INSTALLED" 2>&1)" || fail "mistook an argument for a process: $out"
+  if [[ "$out" == *"/usr/bin/file"* || "$out" == *HQClaudeLimits* ]]; then fail "printed arguments"; fi
+  assert_contains "ps -xww -U $(id -u) -o comm=" "$LOG"
+  rm -f "$LOG.legacy"
+  rm -rf "$INSTALLED"
+}
+
+test_process_listing_failed() {
+  local script="$1" out
+  install_fake_app "$NEW_SHA"
+  touch "$INSTALLED/Tower.app/original" "$LOG.ps-fail"
+  if out="$(run_script "$script" "$INSTALLED" 2>&1)"; then fail "ignored ps failure"; fi
+  assert_stdout_contains "$out" 'Could not check for running legacy apps'
+  if [[ "$out" == *"private detail"* ]]; then fail "printed ps diagnostics"; fi
+  assert_no_install_actions
+  rm -f "$LOG.ps-fail"
+  rm -rf "$INSTALLED"
+}
+
+test_legacy_start_during_install() {
+  local out outside="/Applications/Old Tower.app/Contents/MacOS/HQClaudeLimits"
+  install_fake_app aaaaaaa
+  touch "$INSTALLED/Tower.app/original" "$LOG.late"
+  printf '%s\t%s\t%s\n' "$(id -u)" "$outside" status > "$LOG.legacy"
+  if out="$(run_script install.sh "$INSTALLED" 2>&1)"; then fail "missed late legacy start"; fi
+  assert_stdout_contains "$out" "$outside"
+  assert_contains 'codesign --verify' "$LOG"
+  assert_not_contains 'pkill ' "$LOG"
+  assert_not_contains 'mv ' "$LOG"
+  assert_not_contains 'open ' "$LOG"
+  assert_file "$INSTALLED/Tower.app/original"
+  rm -f "$LOG.late" "$LOG.legacy"
+  rm -rf "$INSTALLED"
+}
+
+for entry in install.sh update.sh; do
+  test_denied_listing "$entry" "$INSTALLED"
+  test_denied_listing "$entry" "$INSTALLED/.tower-install.hidden"
+  test_stored_case "$entry"
+  test_argument_only "$entry"
+  test_process_listing_failed "$entry"
+done
+test_denied_after_mkdir
+test_legacy_start_during_install
+echo 'PASS: directory listing, executable-only checks and late legacy start'
 test_destination_spellings
 test_link_appearing_at_mkdir
 test_legacy_process_elsewhere

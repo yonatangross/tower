@@ -222,6 +222,7 @@ The Rust app is copied by hand. The check does not cover that copy.
   the executable, bundle identifier and signature, including nested code, before
   stopping Tower. It also checks the signer when replacing a **Tower Dev** app.
   The installer needs a real `~/Applications` folder, not a symbolic link.
+  After you move the link aside, apps in its target folder no longer appear in `~/Applications`.
   Quit any legacy copy running elsewhere before you install or update.
   It only stops processes owned by the current user. It waits up to three
   seconds each for legacy apps directly in the installation folder and for

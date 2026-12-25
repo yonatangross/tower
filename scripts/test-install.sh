@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tower-install-test.XXXXXX")"
 # macOS can spell the temporary directory as /var or /private/var.
-TEST_ROOT="$(cd -P "$TEST_ROOT" && pwd -P)"
+TEST_ROOT="$(cd -P "$TEST_ROOT" && /bin/pwd -P)"
 PROJECT_ROOT="$TEST_ROOT/project"
 MOCK_BIN="$TEST_ROOT/bin"
 FIXTURES="$TEST_ROOT/fixtures"
@@ -79,14 +79,14 @@ write_mock sleep \
   '  stuck_new:3) kill -HUP "$PPID" ;;' \
   '  HUP:3|INT:3|TERM:3) kill -s "$TOWER_TEST_FAILURE" "$PPID" ;;' \
   'esac'
+write_mock ps \
+  '[ "$*" = "-xww -U $(id -u) -o comm=" ] || exit 2' \
+  'if [ "$TOWER_TEST_FAILURE" = stuck_sibling ]; then' \
+  '  echo "$TOWER_TEST_PROCESS_ROOT/Limits.app/Contents/MacOS/HQClaudeLimits"' \
+  'fi'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
   'matches() { echo "$TOWER_TEST_PROCESS_ROOT/$1" | grep -Eq -- "$2"; }' \
-  'if [ "$3" = -fl ]; then' \
-  '  [ "$TOWER_TEST_FAILURE" = stuck_sibling ] || exit 1' \
-  '  echo "501 $TOWER_TEST_PROCESS_ROOT/Limits.app/Contents/MacOS/HQClaudeLimits"' \
-  '  exit 0' \
-  'fi' \
   'if [ "$TOWER_TEST_FAILURE" = stuck_sibling ]; then' \
   '  matches "Limits.app/Contents/MacOS/HQClaudeLimits" "${!#}" && exit 0' \
   'fi' \
@@ -514,7 +514,6 @@ test_process_match_is_anchored_to_the_install_path() {
   assert_contains "pgrep -U $uid -f ^" "$LOG"
   while IFS= read -r line; do
     case "$line" in
-      "pgrep -U $uid -fl "^*) continue ;; # Read-only search for other copies.
       "pkill -U $uid -f "^*|"pgrep -U $uid -f "^*) pattern=${line#* -f } ;;
       *) fail "unscoped process lookup: $line" ;;
     esac

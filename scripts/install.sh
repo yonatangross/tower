@@ -257,6 +257,7 @@ fi
 # volume so the two moves below are renames, even for a build on another disk.
 mkdir -p "$DEST_DIR"
 tower_check_install_dir "$DEST_DIR"
+tower_check_interrupted_install "$DEST_DIR"
 SWAP_DIR="$(mktemp -d "$DEST_DIR/.tower-install.XXXXXX")"
 STAGED="$SWAP_DIR/$APP_NAME.app"
 PREVIOUS="$SWAP_DIR/previous.app"
@@ -274,6 +275,7 @@ if [ "$TOWER_SIGN_REQUIRED" = 1 ]; then
 fi
 codesign --verify --deep --strict "$STAGED" || fail "The copied app failed signature verification."
 
+tower_check_other_legacy_apps "$DEST_DIR"
 echo "==> stopping any running instance"
 stop_and_wait "$LEGACY_PATTERN" ||
   fail "Could not confirm that the legacy app stopped. Quit it and try again."
