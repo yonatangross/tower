@@ -61,8 +61,9 @@ yourself. Tower is not notarized, so this can happen once per install.
 
 Requirements: macOS 14 or later on Apple silicon, and the `gh` CLI signed in
 (`gh auth status`). On an Intel Mac, build from source (README) and see issue #34. Tell
-the user to press **re-trust** in the panel once, so macOS can ask for their remembered
-seats. To install the legacy Swift app instead, use the README section "Legacy Swift app".
+the user to press **Re-trust** beside one paused account. **Re-trust all** in the footer
+also imports remembered Swift seats and may prompt for each account. To install the
+legacy Swift app instead, use the README section "Legacy Swift app".
 
 ## The one rule when working in this repo
 

@@ -383,6 +383,49 @@ pub fn scan_retained(
     with_os(|os| scan_with_pauses(interaction, os, paused))
 }
 
+fn pause_key(row: &ListedRow) -> String {
+    crate::sha256_hex(&format!("{}\0{}", row.service, row.account))
+}
+
+/// Only a paused Tower-owned item is eligible. Never enumerate the other
+/// accounts or import a Swift bundle for an individual row click.
+pub fn retrust_one(
+    account: &str,
+    paused: &mut std::collections::HashMap<String, i32>,
+) -> Result<(), &'static str> {
+    let row = ListedRow {
+        account: account.into(),
+        service: seat_service(account),
+        label: OWNERSHIP_MARKER.into(),
+    };
+    let key = pause_key(&row);
+    if account.is_empty() || !paused.contains_key(&key) {
+        return Err("This account changed. Refresh to check it again.");
+    }
+    with_os(|io| {
+        io.allow_dialog(false);
+        if !io.unlocked() {
+            return Err("Unlock the Keychain and try again.");
+        }
+        // Permissions may already have changed. Ask at most once, then
+        // require the same silent verification as the full Re-trust.
+        let mut not_kept = Vec::new();
+        let read = match io.read(&row) {
+            Err(_) if io.unlocked() => read_and_keep(&row, io, &mut not_kept),
+            other => other,
+        };
+        match read {
+            Ok(None) => Err("This saved login is gone. Refresh to check it again."),
+            Err(_) => Err("Access was not granted. This account is still paused."),
+            Ok(Some(_)) if !not_kept.is_empty() => Err("Access did not persist. Try Re-trust again."),
+            Ok(Some(_)) => {
+                paused.remove(&key);
+                Ok(())
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod backoff_tests {
     use super::*;
@@ -561,7 +604,7 @@ fn scan_with_pauses(
         paused.clear();
     }
     for row in rows {
-        let key = crate::sha256_hex(&format!("{}\0{}", row.service, row.account));
+        let key = pause_key(&row);
         // Still report a skipped item so its row keeps the recovery action.
         // Only listing metadata is allowed before checking this gate.
         let mut read = paused.get(&key).map_or_else(|| io.read(&row), |&status| Err(status));

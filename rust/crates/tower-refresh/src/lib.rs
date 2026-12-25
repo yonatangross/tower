@@ -102,7 +102,7 @@ fn scan_retained(store: &Store, interaction: bool) -> Result<tower_keychain::sea
     Ok(result)
 }
 
-const PAUSED_LOGIN: &str = "Claude login needs your click. Press Re-trust in Tower.";
+const PAUSED_LOGIN: &str = "Claude login needs your click. Press Re-trust all in Tower.";
 const PARTIAL: &str = "Couldn’t check remembered accounts. Their last readings are shown.";
 const PAUSE_SAVE: &str = "Couldn’t save the pause. It lasts only until Tower closes.";
 
@@ -424,7 +424,26 @@ fn record_active_seat(store: &Store, observation: &roster::Observation, now: tow
     }
 }
 
-/// The operator's re-trust: the one keychain read that may show the dialog.
+/// Recheck the native row under the seat lock. Leave login pauses, migration
+/// holds and snapshots alone. The next regular poll will pick up usage.
+pub fn retrust_one(store: &Store, account: &str) -> Result<(), String> {
+    with_seat_lock(store, || {
+        let saved = store.load().map_err(|_| "Could not check the account list.")?;
+        if !saved.accounts.get(account).is_some_and(|row| row.email == account && row.needs_retrust()) {
+            return Err("This account changed. Refresh to check it again.".into());
+        }
+        let previous = store.read_pauses()?;
+        let mut paused = previous.clone();
+        tower_keychain::seats::retrust_one(account, &mut paused)?;
+        store.save_read_pauses(&paused).inspect_err(|_| {
+            // The store caches failed saves. Keep this process paused too
+            // if a grant could not be recorded for the other processes.
+            let _ = store.save_read_pauses(&previous);
+        })
+    })?
+}
+
+/// The operator's full re-trust, including Swift migration.
 /// Seats it copies from the Swift app are held from renewal until
 /// `tower-rs switch-final`, so the Swift app keeps a working token meanwhile.
 pub fn retrust(store: &Store) -> Result<tower_keychain::seats::SeatReadout, String> {
@@ -2115,6 +2134,98 @@ mod tests {
         assert_eq!(store.read_pauses().unwrap().len(), 1);
         assert_eq!(forget_seats(&store), Ok(1));
         assert!(store.read_pauses().unwrap().is_empty());
+    }
+
+    #[test]
+    fn retrust_one_preserves_other_pauses_and_never_imports_or_renews() {
+        use std::{cell::{Cell, RefCell}, rc::Rc};
+        use tower_keychain::seats::{fake, ListedRow, SeatOs, SeatRecord, OWNERSHIP_MARKER};
+        const FIRST: &str = "desk@example.invalid";
+        const SECOND: &str = "studio@example.invalid";
+        #[derive(Default)]
+        struct Keychain {
+            items: fake::MemoryKeychain,
+            reads: RefCell<Vec<(String, bool)>>,
+            locked: Cell<bool>,
+            dialog: Cell<bool>,
+            grant: Cell<bool>,
+            keep: Cell<bool>,
+            readable: Cell<bool>,
+            lists: Cell<usize>,
+        }
+        impl SeatOs for Keychain {
+            fn unlocked(&self) -> bool { !self.locked.get() }
+            fn allow_dialog(&self, yes: bool) { self.dialog.set(yes); }
+            fn list(&self, label: &str) -> Result<Vec<ListedRow>, String> {
+                assert_eq!(label, OWNERSHIP_MARKER, "row action looked for Swift bundles");
+                self.lists.set(self.lists.get() + 1);
+                self.items.list(label)
+            }
+            fn read(&self, row: &ListedRow) -> Result<Option<Vec<u8>>, i32> {
+                self.reads.borrow_mut().push((row.account.clone(), self.dialog.get()));
+                if self.readable.get() || (self.dialog.get() && self.grant.get()) {
+                    self.items.read(row)
+                } else {
+                    Err(-25293)
+                }
+            }
+            fn write(&self, seat: &SeatRecord) -> Option<String> {
+                assert!(!self.dialog.get());
+                assert_eq!(seat.account, SECOND);
+                assert_eq!(seat.data, self.items.items.borrow()[1].data);
+                self.readable.set(self.keep.get());
+                None
+            }
+            fn remove(&self, _: &str, _: &str, _: &str) -> Option<String> { panic!("removed an item") }
+        }
+        let io = Rc::new(Keychain::default());
+        let _installed = fake::install(io.clone());
+        for account in [FIRST, SECOND] {
+            io.items.write(&pending(account).pending.remove(0));
+        }
+        let store = scratch_store("retrust-one");
+        with_seat_lock(&store, || refresh_retained(&store, "demo", vec![])).unwrap();
+        let original = store.read_pauses().unwrap();
+        assert_eq!(original.len(), 2);
+        let logins = std::collections::HashMap::from([("cursor".into(), Some(42.0)), ("active".into(), None)]);
+        store.save_login_pauses(&logins).unwrap();
+        store.hold_renewals(&[FIRST.into()]).unwrap();
+        store.set_retrust_unfinished(true).unwrap();
+        let before = std::fs::read(store.dir.accounts_path()).unwrap();
+        io.reads.borrow_mut().clear();
+        assert!(retrust_one(&demo_store("retrust-one-demo"), SECOND).is_err());
+        assert!(retrust_one(&store, "missing@example.invalid").is_err());
+        io.locked.set(true);
+        assert!(retrust_one(&store, SECOND).is_err());
+        io.locked.set(false);
+        assert!(io.reads.borrow().is_empty());
+        // Denial and one-time consent both have to preserve every pause.
+        for (grant, keep) in [(false, false), (true, false), (true, true)] {
+            io.grant.set(grant);
+            io.keep.set(keep);
+            assert_eq!(retrust_one(&store, SECOND).is_ok(), keep);
+            assert!(!io.dialog.get());
+            let reads = io.reads.take();
+            assert!(reads.iter().all(|(id, _)| id == SECOND));
+            assert_eq!(reads.iter().filter(|(_, dialog)| *dialog).count(), 1);
+            assert_eq!(reads.len(), if grant { 3 } else { 2 });
+            if !keep { assert_eq!(store.read_pauses().unwrap(), original); }
+        }
+        let other = Store::new(store.dir.clone());
+        assert_eq!(other.read_pauses().unwrap().len(), 1);
+        assert!(retrust_one(&other, SECOND).is_err(), "a stale second click read the item");
+        assert!(io.reads.borrow().is_empty());
+        assert_eq!(io.lists.get(), 1, "only the setup scan should list items");
+        assert_eq!(other.login_pauses(), (logins, true));
+        assert!(other.retrust_unfinished().unwrap());
+        assert_eq!(other.held_renewals().unwrap(), [FIRST]);
+        assert_eq!(std::fs::read(other.dir.accounts_path()).unwrap(), before);
+        with_seat_lock(&other, || scan_retained(&other, false)).unwrap().unwrap();
+        assert_eq!(io.reads.take(), [(SECOND.to_string(), false)]);
+        // The other item is now readable without a dialog.
+        retrust_one(&other, FIRST).unwrap();
+        assert_eq!(io.reads.take(), [(FIRST.to_string(), false)]);
+        assert!(other.read_pauses().unwrap().is_empty());
     }
 
     #[test]

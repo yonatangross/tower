@@ -242,7 +242,7 @@ button:hover { background-color:var(--edge) }
   <footer>
     <span id="fresh">Checking…</span>
     <button id="edit" hidden>Credits</button>
-    <button data-action="retrust">Re-trust</button>
+    <button data-action="retrust-all" title="Retry all saved accounts and import older Swift logins. macOS may ask several times.">Re-trust all</button>
     <button class="refresh" data-action="refresh"><svg width="13" height="13" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 7a6 6 0 1 0-.9 4.4M14 2.4V7H9.4"/></svg>Refresh</button>
     <button data-action="quit">Quit</button>
   </footer>
@@ -386,10 +386,14 @@ function accountHelp(accounts, revision) {
   list.replaceChildren();
   for (const [index,a] of accounts.entries()) {
     const row = element("div","entry");
-    const reason = element("span","",a.reset);
+    const state = {checking:"Checking access…", restored:"Access restored · usage pending", failed:"Still paused · try again"};
+    const reason = element("span","",a.blocked ? state[a.retry] || "0 or 1 password prompt" : a.reset);
+    reason.setAttribute("role","status");
     const action = element("button","",a.blocked ? "Re-trust" : "Sign in again");
-    action.dataset.action = a.blocked ? "retrust" : "copy-login:"+revision+":"+(index+1);
-    action.title = a.blocked ? "Allow access on this Mac" : "Copy the Terminal command. Signing in changes the active account on this Mac.";
+    action.dataset.action = (a.blocked ? "retrust-one:" : "copy-login:")+revision+":"+(index+1);
+    action.title = a.blocked ? "Retry only this account. macOS may ask for your password once." : "Copy the Terminal command. Signing in changes the active account on this Mac.";
+    action.disabled = a.retry === "checking";
+    action.hidden = a.retry === "restored";
     action.setAttribute("aria-label", action.textContent + " for " + a.nick);
     row.title = a.nick + ", usage unknown. " + a.reading;
     row.append(clone("#lock"),element("b","",a.nick),reason,action);

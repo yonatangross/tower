@@ -25,6 +25,24 @@ pub struct FeedLane {
     pub stale: bool,
     pub reading: String,
     pub blocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) retry: Option<Retry>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Retry {
+    Checking,
+    Restored,
+    Failed,
+}
+
+/// Native only. The page receives a row number and revision, never the
+/// account identifier or a command it could substitute for a row action.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RowAction {
+    CopyLogin(String),
+    Retrust(String),
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -72,7 +90,26 @@ pub struct Feed {
     pub notes: Vec<String>,
     // Slot zero belongs to the main action. Sign-in rows follow in display order.
     #[serde(skip)]
-    pub(crate) commands: Vec<Option<String>>,
+    pub(crate) actions: Vec<Option<RowAction>>,
+}
+
+impl Feed {
+    // Render a result by native identifier even if another refresh reordered
+    // the rows. A grant says nothing about remaining usage.
+    pub(crate) fn apply_retries(&mut self, retries: &[(String, Retry)]) {
+        for (row, action) in self.sign_ins.iter_mut().zip(self.actions.iter().skip(1)) {
+            if let Some(RowAction::Retrust(account)) = action {
+                row.retry = retries.iter().find(|(id, _)| id == account).map(|(_, status)| *status);
+            }
+        }
+        let active = self.lanes.iter().chain(&self.sign_ins).find(|row| row.in_use);
+        let restored = |row: &FeedLane| row.retry == Some(Retry::Restored);
+        let mut blocked = self.sign_ins.iter().filter(|row| row.blocked).peekable();
+        if active.is_some_and(restored) || (active.is_none() && blocked.peek().is_some() && blocked.all(restored)) {
+            self.sentence = "Access restored".into();
+            self.detail = "Usage will update at the next check.".into();
+        }
+    }
 }
 
 fn local(t: AppleTime) -> OffsetDateTime {
@@ -198,6 +235,7 @@ fn lane(a: &AccountSnapshot, active: bool, now: AppleTime) -> FeedLane {
         stale,
         reading: reading(a.captured_at, now),
         blocked,
+        retry: None,
     }
 }
 
@@ -241,10 +279,15 @@ pub fn build_feed(
     };
     let mut lanes = Vec::new();
     let mut sign_ins = Vec::new();
-    let mut commands = vec![plan.target.map(|a| crate::login_command::command(&a.email))];
+    let login = |a: &AccountSnapshot| RowAction::CopyLogin(crate::login_command::command(&a.email));
+    let mut actions = vec![plan.target.map(login)];
     for row in rows {
         let dest = if row.needs_login() {
-            commands.push((!row.needs_retrust()).then(|| crate::login_command::command(&row.email)));
+            actions.push(Some(if row.needs_retrust() {
+                RowAction::Retrust(row.email.clone())
+            } else {
+                login(row)
+            }));
             &mut sign_ins
         } else {
             &mut lanes
@@ -285,7 +328,7 @@ pub fn build_feed(
         providers: providers(accounts, now),
         credits,
         notes: vec![],
-        commands,
+        actions,
     }
 }
 

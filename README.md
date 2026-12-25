@@ -22,7 +22,7 @@ original Swift app, so the Swift app stays available as the
   for Muse, the Cursor CLI and Pi, and no live Claude Code sessions list.
 - **App behavior:** no threshold notifications or self-updater, no
   OpenRouter balance history, and a seat you sign into for the first time is not
-  remembered (the ones the Swift app remembers are copied once, on Re-trust, and
+  remembered (the ones the Swift app remembers are copied once, on Re-trust all, and
   renewed only after `tower-rs switch-final`).
 
 The full list, checked against `main`, is in [rust/README.md](rust/README.md).
@@ -131,14 +131,19 @@ The Terminal alternative is in
 
 ### Keychain prompts
 
-Re-trust can ask for your login keychain password **once per remembered
-account** after a build change. macOS handles the prompt. Tower does not see
-your password. Use the panel button or run the retrust command in an
-interactive terminal. MCP cannot start Re-trust. A first read of the active
-Claude Code login may still prompt through macOS security. In the Rust app,
-a refusal or 15 seconds without an answer pauses that item until its
-modification date changes or you choose Re-trust. The legacy Swift app
-can ask again on each refresh.
+To restore access to one remembered Claude account, click **Re-trust** beside
+its name. Tower checks only that saved item. macOS may ask once for your
+login keychain password. Tower never sees your password. If access sticks,
+the next regular check updates usage. Otherwise the account stays paused.
+
+**Re-trust all** in the footer and `tower-rs retrust` in an interactive terminal
+retry all saved accounts and can import logins from the Swift app. macOS may
+ask once per account after a build change. MCP cannot start either action.
+
+The first read of the active Claude Code login may also prompt through macOS
+security. A refusal or 15 seconds without an answer pauses that item until
+its modification date changes or you choose **Re-trust all**. The legacy
+Swift app can ask again on each refresh.
 
 ## Build from source
 

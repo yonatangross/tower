@@ -171,6 +171,34 @@ fn a_short_window_alone_cannot_promise_a_week() {
 }
 
 #[test]
+fn retrust_one_follows_the_selected_account_across_a_reorder() {
+    let mut rows = [account("Desk", 0.0), account("Studio", 0.0)];
+    for row in &mut rows {
+        row.email = format!("{}@example.invalid", row.nickname);
+        row.last_error = Some("needs login: unreadable (-1)".into());
+    }
+    let retries = [(rows[1].email.clone(), Retry::Restored)];
+    let mut feed = panel(&rows, &rows[0].email, &[]);
+    feed.apply_retries(&retries);
+    assert!(feed.detail.contains("Re-trust"));
+    assert_eq!(feed.sign_ins[0].retry, None);
+    assert_eq!(feed.sign_ins[1].retry, Some(Retry::Restored));
+    let mut feed = panel(&rows, &rows[1].email, &[]);
+    feed.apply_retries(&retries);
+    assert_eq!(feed.sign_ins[0].nick, "Studio");
+    assert_eq!(feed.sentence, "Access restored");
+    assert_eq!(feed.sign_ins[1].retry, None);
+    let json = serde_json::to_string(&feed).unwrap();
+    assert!(!json.contains("example.invalid"));
+    assert!(json.contains(r#""retry":"restored""#));
+    let mut feed = panel(&rows, "", &[]);
+    feed.apply_retries(&retries);
+    assert!(feed.detail.contains("Re-trust"));
+    feed.apply_retries(&[(rows[0].email.clone(), Retry::Restored), (rows[1].email.clone(), Retry::Restored)]);
+    assert_eq!(feed.sentence, "Access restored");
+}
+
+#[test]
 fn sign_in_commands_follow_their_rows_without_leaking_addresses() {
     let mut rows = [
         account("Work", 100.0),
@@ -186,15 +214,15 @@ fn sign_in_commands_follow_their_rows_without_leaking_addresses() {
     let feed = panel(&rows, &rows[0].email, &[]);
     let json = serde_json::to_string(&feed).unwrap();
     assert!(!json.contains("example.invalid") && !json.contains("auth login"));
-    assert_eq!(feed.commands.len(), 3);
+    assert_eq!(feed.actions.len(), 3);
     assert_eq!(
-        feed.commands[0],
-        Some(format!("claude auth login --email {}", rows[1].email))
+        feed.actions[0],
+        Some(RowAction::CopyLogin(format!("claude auth login --email {}", rows[1].email)))
     );
-    assert_eq!(feed.commands[1], None);
+    assert_eq!(feed.actions[1], Some(RowAction::Retrust(rows[3].email.clone())));
     assert_eq!(
-        feed.commands[2],
-        Some(format!("claude auth login --email {}", rows[2].email))
+        feed.actions[2],
+        Some(RowAction::CopyLogin(format!("claude auth login --email {}", rows[2].email)))
     );
 }
 

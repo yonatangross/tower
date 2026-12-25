@@ -70,16 +70,19 @@ impl TowerNavigation {
     }
 }
 
-/// The bridge actions. Every verb is one word from the page; the effects are
-/// the same operations the MCP tools perform, never anything web-invented.
+fn row_address(verb: &str) -> Option<(u64, usize)> {
+    let (_, address) = verb.split_once(':')?;
+    let (revision, index) = address.split_once(':')?;
+    Some((revision.parse().ok()?, index.parse().ok()?))
+}
+
+/// Only native actions may resolve the page's row numbers into accounts.
 fn handle_verb(verb: &str) {
     match verb {
         "quit" => crate::app::quit_when_idle(),
         _ if verb.starts_with("copy-login:") => {
-            if let Some((revision, index)) = verb["copy-login:".len()..].split_once(':') {
-                if let (Ok(revision), Ok(index)) = (revision.parse(), index.parse()) {
-                    crate::app::copy_login(revision, index);
-                }
+            if let Some((revision, index)) = row_address(verb) {
+                crate::app::copy_login(revision, index);
             }
         }
         "refresh" => crate::app::request_refresh(),
@@ -91,7 +94,12 @@ fn handle_verb(verb: &str) {
                 crate::app::fit_panel_height(height);
             }
         }
-        "retrust" => crate::app::retrust_and_refresh(),
+        _ if verb.starts_with("retrust-one:") => {
+            if let Some((revision, index)) = row_address(verb) {
+                crate::app::retrust_one(revision, index);
+            }
+        }
+        "retrust-all" => crate::app::retrust_and_refresh(),
         "connect-cursor" => {
             // The PKCE browser flow, off-thread: it polls for up to five
             // minutes while the person signs in. The keychain write lands
@@ -323,6 +331,15 @@ fn credit_age_words(iso: &str, now: f64, offset: time::UtcOffset) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retrust_one_takes_only_a_numeric_revision_and_row() {
+        assert_eq!(super::row_address("retrust-one:12:3"), Some((12, 3)));
+        assert_eq!(super::row_address("copy-login:12:0"), Some((12, 0)));
+        for invalid in ["retrust-all", "retrust-one:3", "retrust-one:3:desk", "retrust-one:3:1:2"] {
+            assert_eq!(super::row_address(invalid), None);
+        }
+    }
 
     #[test]
     fn the_panel_uses_only_a_current_verified_profile() {
