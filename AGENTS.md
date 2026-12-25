@@ -13,20 +13,40 @@ network requests go to the providers' own usage APIs. The original Swift app (`S
 
 ## Install Tower for the user
 
-When the user has asked you to install Tower, run these steps in order without asking
-further questions. Stop and report if a step fails; never skip the checksum.
+When the user asks you to install Tower, run this first install block as a unit
+without asking further questions. Never skip the checksum. On failure, stop and
+report it. Do not register MCP or start Tower if the block failed.
 
 ```bash
-cd "$(mktemp -d)"
-TAG="$(gh release list --repo yonatangross/tower --exclude-drafts --json tagName --jq '[.[] | select(.tagName | startswith("v0.1.") | not)][0].tagName // empty')"   # newest Rust release (v0.2.0 and later)
-[ -n "$TAG" ] || { echo "no Rust release is published yet; build from source (README)"; exit 1; }
-gh release download "$TAG" --repo yonatangross/tower --pattern 'Tower-rs.app.zip*'
-shasum -a 256 -c Tower-rs.app.zip.sha256       # must print "Tower-rs.app.zip: OK"; otherwise stop
-mkdir -p ~/Applications ~/.local/bin
-ditto -x -k Tower-rs.app.zip ~/Applications
-ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
-# MCP check: the reply must contain tower_status (grep exits non zero otherwise)
-printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ~/.local/bin/tower-rs mcp | grep -q tower_status
+(
+set -o pipefail
+if [ -e ~/Applications/Tower-rs.app ] || [ -L ~/Applications/Tower-rs.app ]; then
+  echo "Move the old Tower-rs.app aside yourself, then start again." >&2
+  exit 1
+fi
+if [ -e ~/.local/bin/tower-rs ] || [ -L ~/.local/bin/tower-rs ]; then
+  echo "Move the existing ~/.local/bin/tower-rs aside yourself, then start again." >&2
+  exit 1
+fi
+work="$(mktemp -d)" || exit 1
+cd "$work" || exit 1
+TAG="$(gh release list --repo yonatangross/tower --exclude-drafts --json tagName --jq '[.[] | select(.tagName | startswith("v0.1.") | not)][0].tagName // empty')" || exit 1
+if [ -z "$TAG" ]; then
+  echo "No Rust release is published yet. See the README to build from source." >&2
+  exit 1
+fi
+gh release download "$TAG" --repo yonatangross/tower --pattern 'Tower-rs.app.zip*' || exit 1
+verified="$(shasum -a 256 -c Tower-rs.app.zip.sha256)" || exit 1
+if [ "$verified" != "Tower-rs.app.zip: OK" ]; then
+  echo "The checksum did not verify Tower-rs.app.zip." >&2
+  exit 1
+fi
+mkdir -p ~/Applications &&
+ditto -x -k Tower-rs.app.zip ~/Applications &&
+mkdir -p ~/.local/bin &&
+ln -s ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs &&
+printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ~/.local/bin/tower-rs mcp | grep tower_status >/dev/null
+)
 ```
 
 Then register the MCP server for the agent you are (one of these):
