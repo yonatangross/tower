@@ -272,7 +272,9 @@ binary's MCP server. Two caveats:
 The Swift app uses `v0.1.x` tags. The Rust app starts at `v0.2.0`.
 Pushes and pull requests build and test the Rust package. Only a manual run
 uploads `Tower-rs.app.zip` and its checksum. GitHub keeps them for 14 days.
-After they expire, start a new manual run. The workflow creates no release.
+After they expire, start a new manual run. This works while the approved
+commit is the newest on `main`. After that, a newer commit needs a new approval.
+The workflow creates no release.
 
 After approval, open [Release Tower-rs app](https://github.com/yonatangross/tower/actions/workflows/release-rust.yml)
 and choose **Run workflow** on `main` with version `0.2.0`. Wait for that run to
@@ -294,7 +296,10 @@ if [ "$SHA" != "$(git rev-parse HEAD)" ]; then
 fi
 OUTDIR="$(mktemp -d)"
 gh run download "$RUN" --repo yonatangross/tower --name "tower-rs-app-$SHA" --dir "$OUTDIR"
-(cd "$OUTDIR" && shasum -a 256 -c Tower-rs.app.zip.sha256)
+(cd "$OUTDIR" && shasum -a 256 -c Tower-rs.app.zip.sha256) || {
+  echo "Checksum failed. Do not attach the file. Start a new manual run." >&2
+  exit 1
+}
 unzip -p "$OUTDIR/Tower-rs.app.zip" Tower-rs.app/Contents/Info.plist > "$OUTDIR/Info.plist"
 APP_VERSION="$(plutil -extract CFBundleShortVersionString raw "$OUTDIR/Info.plist")"
 if [ "$APP_VERSION" != "$VERSION" ]; then
