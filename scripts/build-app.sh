@@ -37,6 +37,10 @@ BIN_NAME="Tower"
 BUNDLE_IDENTIFIER="ai.yonyon.tower"
 OUT="${1:-$ROOT/dist}"
 APP="$OUT/$APP_NAME.app"
+# shellcheck source=scripts/sign-app.sh
+. "$ROOT/scripts/sign-app.sh"
+tower_check_build_output "$OUT"
+tower_sign_preflight "$HOME/Applications/$APP_NAME.app" "$APP"
 
 # Build stamp. CFBundleVersion carries the short git sha so an installed bundle
 # answers which commit built it and scripts/update.sh can compare the installed
@@ -198,9 +202,7 @@ fi
 # sign-app.sh because install.sh applies the same one to downloaded bundles (#121). The
 # app handles an ad-hoc build (fallback to the CLI credential, one re-create of the active
 # seat's item per launch, see SystemClaudeSeatKeychain).
-# shellcheck source=scripts/sign-app.sh
-. "$ROOT/scripts/sign-app.sh"
-tower_sign_app "$APP" yes
+tower_sign_build "$APP"
 signed="$TOWER_SIGNED"
 
 echo ""

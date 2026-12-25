@@ -108,7 +108,7 @@ write_mock gh \
 # install.sh re-signs a downloaded bundle (#121). The update tests run on a
 # machine with no "Tower Dev" identity, so the bundle keeps its own signature.
 write_mock security 'echo "security $*" >> "$TOWER_TEST_LOG"' 'echo "     0 valid identities found"'
-write_mock codesign 'echo "codesign $*" >> "$TOWER_TEST_LOG"'
+write_mock codesign 'echo "codesign $*" >> "$TOWER_TEST_LOG"' 'echo "Signature=adhoc" >&2'
 
 printf 'fixture archive\n' > "$FIXTURES/Tower.app.zip"
 (cd "$FIXTURES" && shasum -a 256 Tower.app.zip > Tower.app.zip.sha256)

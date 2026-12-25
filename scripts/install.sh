@@ -124,6 +124,15 @@ case "$#" in
     ;;
 esac
 
+# shellcheck source=scripts/sign-app.sh
+. "$ROOT/scripts/sign-app.sh"
+if [ -n "$install_source" ]; then
+  tower_sign_preflight "$DEST"
+else
+  # Installing a signed local build does not require the private key.
+  tower_check_signatures "$DEST"
+fi
+
 case "$install_source" in
   "") ;;
   artifact)
@@ -141,6 +150,19 @@ esac
 if [ ! -d "$SRC" ]; then
   echo "No build at $SRC. Run scripts/build-app.sh first." >&2
   exit 1
+fi
+
+# Sign the verified, unpacked artifact before stopping or replacing the old app.
+# A local build is already signed by build-app.sh.
+if [ -n "$install_source" ]; then
+  tower_sign_app "$SRC" no
+fi
+if [ "$TOWER_SIGN_REQUIRED" = 1 ]; then
+  # A local dist bundle can predate the installed build or come from CI.
+  tower_check_signatures "$SRC"
+  if [ "$TOWER_SIGN_REQUIRED" != 1 ] || ! codesign --verify --deep --strict "$SRC"; then
+    fail "The installed app uses Tower Dev. Rebuild with Tower Dev before installing."
+  fi
 fi
 
 # "Tower" is also the executable of an unrelated Git client, so nothing here
@@ -190,17 +212,6 @@ mkdir -p "$DEST_DIR"
 echo "==> installing to $DEST"
 rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
-
-# #121: a downloaded bundle is ad-hoc signed by CI, a new signature per build, so the
-# Tower-owned seat items the previous build wrote would refuse it and every retained seat
-# would read "needs login" after an update. Re-sign it with this machine's "Tower Dev"
-# identity, the one build-app.sh uses, before it first runs. Without the identity the
-# artifact keeps its ad-hoc signature. A local build is already signed by build-app.sh.
-if [ -n "$install_source" ]; then
-  # shellcheck source=scripts/sign-app.sh
-  . "$ROOT/scripts/sign-app.sh"
-  tower_sign_app "$DEST" no
-fi
 
 # RENAME MIGRATION. SMAppService registers a bundle PATH, so renaming the app
 # leaves the previous bundle on disk STILL registered at login: the next reboot

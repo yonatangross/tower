@@ -10,6 +10,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tower-install-test.XXXXXX")"
+# Match install.sh's cd and pwd when TMPDIR already ends in a slash.
+TEST_ROOT="$(cd "$TEST_ROOT" && pwd)"
 PROJECT_ROOT="$TEST_ROOT/project"
 MOCK_BIN="$TEST_ROOT/bin"
 MOCK_BIN_DRY="$TEST_ROOT/bin-dry"
@@ -131,7 +133,11 @@ write_mock security \
   'else' \
   '  echo "     0 valid identities found"' \
   'fi'
-write_mock codesign 'echo "codesign $*" >> "$TOWER_TEST_LOG"'
+write_mock codesign \
+  'echo "codesign $*" >> "$TOWER_TEST_LOG"' \
+  'if [ "$1" = -dv ]; then' \
+  '  if [ -f "$3/signature" ]; then cat "$3/signature" >&2; else echo "Signature=adhoc" >&2; fi' \
+  'elif [ "$1" = --verify ] && [ -f "${!#}/invalid" ]; then exit 1; fi'
 
 printf 'fixture archive\n' > "$FIXTURES/Tower.app.zip"
 (cd "$FIXTURES" && shasum -a 256 Tower.app.zip > Tower.app.zip.sha256)
@@ -247,7 +253,8 @@ test_artifact_is_resigned_with_tower_dev() {
   TOWER_TEST_IDENTITY=1
   run_install --from-artifact
   TOWER_TEST_IDENTITY=0
-  assert_contains "codesign --force --timestamp=none --sign F77E22A019796AD04615E525A9BD0A1598CD9382 $INSTALLED/Tower.app" "$LOG"
+  assert_contains "codesign --force --timestamp=none --sign F77E22A019796AD04615E525A9BD0A1598CD9382 $TEST_ROOT/tower-install." "$LOG"
+  assert_contains "/unpacked/Tower.app" "$LOG"
   # Signed before it first runs, so the first launch already carries the stable requirement.
   sign_line="$(grep -n '^codesign ' "$LOG" | head -1 | cut -d: -f1)"
   open_line="$(grep -n '^open ' "$LOG" | head -1 | cut -d: -f1)"
@@ -268,6 +275,29 @@ test_local_bundle_is_not_resigned() {
   run_install
   TOWER_TEST_IDENTITY=0
   assert_not_contains 'codesign ' "$LOG"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_local_install_preserves_tower_dev() {
+  local dest="$INSTALLED/Tower.app" src="$PROJECT_ROOT/dist/Tower.app"
+  prepare_local_bundle
+  mkdir -p "$dest"
+  echo 'Authority=Tower Dev' > "$dest/signature"
+  touch "$dest/original"
+  if TOWER_TEST_REAL_RM=1 run_install; then fail "installed ad hoc over Tower Dev"; fi
+  assert_not_contains 'pkill ' "$LOG"
+  assert_file "$dest/original"
+  cp "$dest/signature" "$src/signature"
+  touch "$src/invalid"
+  if TOWER_TEST_REAL_RM=1 run_install; then fail "accepted broken signature"; fi
+  assert_contains "codesign --verify --deep --strict $src" "$LOG"
+  assert_not_contains 'pkill ' "$LOG"
+  assert_file "$dest/original"
+  rm "$src/invalid"
+  TOWER_TEST_REAL_RM=1 run_install
+  assert_not_file "$dest/original"
+  assert_file "$dest/Contents/MacOS/Tower"
+  assert_not_contains 'codesign --force' "$LOG"
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
@@ -402,6 +432,7 @@ test_sibling_that_never_answers_does_not_hang_the_install() {
 }
 
 test_default_uses_local_bundle
+test_local_install_preserves_tower_dev
 test_sibling_that_never_answers_does_not_hang_the_install
 test_user_named_backup_is_kept_and_unregistered
 test_renamed_leftover_moves_aside

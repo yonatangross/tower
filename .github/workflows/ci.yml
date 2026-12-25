@@ -43,6 +43,7 @@ jobs:
       - name: Installer and update script tests
         run: |
           /bin/bash scripts/test-install.sh
+          /bin/bash scripts/test-sign-app.sh
           /bin/bash scripts/test-update.sh
           /bin/bash scripts/test-statusline-anchor.sh
       - name: Unit tests

@@ -153,11 +153,17 @@ read [Keychain prompts](#keychain-prompts) before replacing it.
 ```bash
 git clone https://github.com/yonatangross/tower.git
 cd tower
-rust/scripts/package-release.sh      # builds dist/Tower-rs.app and dist/Tower-rs.app.zip
+rust/scripts/build-app-rs.sh --build  # checks signing before Cargo, builds dist/Tower-rs.app
 cp -R dist/Tower-rs.app ~/Applications/
 mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
 tower-rs status
 ```
+
+The build scripts check the installed copy in `~/Applications` and the selected
+output bundle. They do not search `/Applications`. If the installed copy uses
+Tower Dev, build from a normal Terminal window with access to that signing key.
+Replacing that signature with an ad hoc signature can make saved accounts ask
+for sign-in again. Use `rust/scripts/package-release.sh` for public release archives.
 
 For a quick check without the app bundle: `cd rust && cargo test --workspace`.
 

@@ -4,10 +4,13 @@
 # .rs so the Swift app and the Rust app coexist during dogfooding; login items and
 # privacy grants key off the bundle id, so the swap later is a deliberate
 # re-registration, never a collision.
+# Pass --build to run Cargo after the signing check, or omit it to bundle an existing binary.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUST="$ROOT/rust"
+build=0
+if [ "${1:-}" = --build ]; then build=1; shift; fi
 OUT="${1:-$ROOT/dist}"
 APP_NAME="Tower-rs"
 BIN_NAME="tower-rs"
@@ -17,6 +20,24 @@ BUNDLE_IDENTIFIER="ai.yonyon.tower.rs"
 VERSION="${TOWER_RS_VERSION:-0.2.0}"
 APP="$OUT/$APP_NAME.app"
 
+# shellcheck source=scripts/sign-app.sh
+. "$ROOT/scripts/sign-app.sh"
+tower_check_build_output "$OUT"
+if [ "${TOWER_RS_ADHOC:-0}" = 1 ]; then
+  # Public packaging needs no private identity, but must never overwrite a signed app.
+  tower_check_signatures "$APP"
+  if [ "$TOWER_SIGN_REQUIRED" = 1 ]; then
+    echo "Cannot replace a Tower Dev app with an ad hoc release. Choose another output directory." >&2
+    exit 1
+  fi
+  TOWER_SIGN_HASH=""
+else
+  tower_sign_preflight "$HOME/Applications/$APP_NAME.app" "$APP"
+fi
+if [ "$build" = 1 ]; then
+  (cd "$RUST" && cargo build --release --locked -p tower-cli)
+fi
+
 BUILD_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null | cut -c1-7 || true)"
 [ -n "$BUILD_SHA" ] || BUILD_SHA="unknown"
 if [ "$BUILD_SHA" != "unknown" ] && [ -n "$(git -C "$ROOT" status -s 2>/dev/null)" ]; then
@@ -25,7 +46,7 @@ fi
 
 BIN="$RUST/target/release/$BIN_NAME"
 if [ ! -x "$BIN" ]; then
-  echo "==> cargo build --release first (missing $BIN)" >&2
+  echo "Run rust/scripts/build-app-rs.sh --build first (missing $BIN)" >&2
   exit 1
 fi
 
@@ -57,20 +78,7 @@ if ! plutil -lint "$APP/Contents/Info.plist" >/dev/null 2>&1; then
   exit 1
 fi
 
-# Signing follows the Swift app exactly: a stable self-signed "Tower Dev"
-# identity when this machine has one, ad-hoc only as fallback. Without the
-# stable identity every Rust rebuild changes the cdhash and orphaned the
-# Tower-owned Keychain seats, making each dogfood rebuild look like a fresh
-# login failure.
-# shellcheck source=scripts/sign-app.sh
-. "$ROOT/scripts/sign-app.sh"
-if [ "${TOWER_RS_ADHOC:-0}" = "1" ]; then
-  # A release artifact must not carry one machine's own identity.
-  codesign --force --sign - "$APP"
-  TOWER_SIGNED="ad-hoc"
-else
-  tower_sign_app "$APP" yes
-fi
+tower_sign_build "$APP"
 signed="$TOWER_SIGNED"
 
 echo ""
