@@ -71,6 +71,7 @@ write_mock sleep 'echo "sleep $*" >> "$TOWER_TEST_LOG"'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
   'if [ "${TOWER_TEST_NOT_RUNNING:-0}" = 1 ]; then exit 1; fi' \
+  'if grep -q "^pkill " "$TOWER_TEST_LOG" && ! grep -q "^open " "$TOWER_TEST_LOG"; then exit 1; fi' \
   'exit 0'
 write_mock find 'echo "find $*" >> "$TOWER_TEST_LOG"'
 write_mock mkdir \

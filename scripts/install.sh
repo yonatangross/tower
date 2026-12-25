@@ -30,24 +30,56 @@ usage() {
   echo "  TOWER_INSTALL_FROM=artifact with no arguments selects the artifact path (update.sh uses this)" >&2
 }
 
+# A successful pkill only means the signal was sent. Never move a bundle
+# while its process is still exiting, or mistake it for the next launch.
+stop_and_wait() {
+  local pattern="$1" rc=0 retries=12
+  pkill -f "$pattern" || rc=$?
+  [ "$rc" -le 1 ] || return 1
+  while :; do
+    rc=0
+    pgrep -f "$pattern" >/dev/null || rc=$?
+    case "$rc" in
+      1) return 0 ;;
+      0) [ "$retries" -gt 0 ] || return 1 ;;
+      *) return 1 ;;
+    esac
+    sleep 0.25 || return 1
+    retries=$((retries - 1))
+  done
+}
+
+rollback() {
+  # The rename can complete just before a signal, before Bash sets a flag.
+  if [ ! -e "$STAGED" ] && [ -e "$DEST" ]; then
+    if ! stop_and_wait "$TOWER_PATTERN"; then
+      echo "Could not confirm that Tower stopped. Quit $DEST before moving it." >&2
+      return 1
+    fi
+    mv "$DEST" "$STAGED" || return 1
+    if [ ! -e "$PREVIOUS" ]; then
+      echo "The first install failed. The app was removed from $DEST." >&2
+    fi
+  fi
+  if [ -e "$PREVIOUS" ]; then
+    if [ -e "$DEST" ] || [ -L "$DEST" ]; then return 1; fi
+    mv "$PREVIOUS" "$DEST" || return 1
+    echo "Restored the previous app. Open it yourself at $DEST." >&2
+  fi
+  if [ "$legacy_login" = 1 ] && [ -x "$LEGACY_EXE" ]; then
+    "$LEGACY_EXE" login-item on || echo "Could not restore start at login." >&2
+  fi
+}
+
 cleanup() {
   trap '' HUP INT TERM
-  # Preserve the only good copy even if the filesystem refuses a rollback.
-  if [ "$swap_pending" = 1 ]; then
-    if [ ! -e "$STAGED" ] && [ -e "$DEST" ]; then
-      mv "$DEST" "$STAGED" || echo "Could not move the failed replacement aside." >&2
-    fi
+  if [ "$swap_pending" = 1 ] && ! rollback; then
     if [ -e "$PREVIOUS" ]; then
-      if [ -e "$DEST" ] || [ -L "$DEST" ] || ! mv "$PREVIOUS" "$DEST"; then
-        echo "Restore the previous app from $PREVIOUS. The backup was kept." >&2
-        SWAP_DIR=""
-      else
-        echo "Restored the previous app at $DEST." >&2
-      fi
+      echo "Restore the previous app from $PREVIOUS. The backup was kept." >&2
+    else
+      echo "The first install failed. Check $DEST before trying again." >&2
     fi
-    if [ "$legacy_login" = 1 ] && [ -x "$LEGACY_EXE" ]; then
-      "$LEGACY_EXE" login-item on || echo "Could not restore start at login." >&2
-    fi
+    SWAP_DIR=""
   fi
   if [ -n "$SWAP_DIR" ]; then rm -rf "$SWAP_DIR"; fi
   if [ -n "$DOWNLOAD_DIR" ]; then rm -rf "$DOWNLOAD_DIR"; fi
@@ -147,6 +179,14 @@ case "$#" in
     ;;
 esac
 
+# A power loss cannot run the exit trap. Do not overwrite an installation
+# or fetch a replacement until the user has recovered the previous copy.
+for backup in "$DEST_DIR"/.tower-install.*/previous.app; do
+  if [ -e "$backup" ] || [ -L "$backup" ]; then
+    fail "An interrupted install left a backup at $backup. Recover it before trying again."
+  fi
+done
+
 # shellcheck source=scripts/sign-app.sh
 . "$ROOT/scripts/sign-app.sh"
 if [ -n "$install_source" ]; then
@@ -187,6 +227,7 @@ fi
 # Before v0.1 the executable was HQClaudeLimits (bundle id
 # ai.yonatan-hq.claude-limits); that name is unique, so it still matches anywhere.
 PROCESS_PATTERN="$DEST/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)"
+TOWER_PATTERN="$DEST/Contents/MacOS/Tower( |\$)"
 if [ -L "$DEST" ]; then
   fail "Move the link at $DEST aside before installing."
 fi
@@ -221,14 +262,11 @@ codesign --verify --deep --strict "$STAGED" || fail "The copied app failed signa
 echo "==> stopping any running instance"
 # pkill exits 1 when nothing matched, which is the normal first-install case.
 # Any other exit code is a real failure and is surfaced.
-for pattern in "/Contents/MacOS/HQClaudeLimits( |\$)" "$PROCESS_PATTERN"; do
-  rc=0
-  pkill -f "$pattern" || rc=$?
-  if [ "$rc" -gt 1 ]; then
-    echo "pkill failed with exit $rc" >&2
-    exit "$rc"
-  fi
-done
+rc=0
+pkill -f "/Contents/MacOS/HQClaudeLimits( |\$)" || rc=$?
+[ "$rc" -le 1 ] || fail "Could not stop the legacy app. Quit it and try again."
+stop_and_wait "$PROCESS_PATTERN" ||
+  fail "Could not confirm that Tower stopped. The installed app is unchanged. Quit it and try again."
 
 # An install that still runs the pre-v0.1 executable registered its login item
 # under the old bundle id. Ask the old binary whether it is on, switch it off
@@ -254,7 +292,7 @@ mv "$STAGED" "$DEST"
 echo "==> launching"
 open "$DEST"
 sleep 3
-pgrep -f "$DEST/Contents/MacOS/Tower( |\$)" >/dev/null || fail "The app did not stay running."
+pgrep -f "$TOWER_PATTERN" >/dev/null || fail "The app did not stay running."
 swap_pending=0
 echo "Running from $DEST"
 

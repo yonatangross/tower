@@ -243,8 +243,17 @@ The Rust app is copied by hand. The check does not cover that copy.
 - The Swift installer copies the new app beside the installed copy. It checks
   the executable, bundle identifier and signature, including nested code, before
   stopping Tower. It also checks the signer when replacing a **Tower Dev** app.
-  If the swap or launch fails, the installer restores the previous copy.
-  If macOS blocks the restore, the installer prints the backup location.
+  It waits up to three seconds for Tower to quit. If Tower is still running,
+  the installer stops and leaves the installed app in place.
+- If the swap or launch fails, the installer stops the replacement before
+  restoring the previous copy. Open the restored app yourself at the path
+  shown. On a first install, a failed launch removes the new app and tells
+  you. If Tower will not quit, the installer leaves its files in place.
+- If the restore fails or power is lost during the swap, the previous app
+  may remain in a hidden `.tower-install.*` folder in `~/Applications`.
+  The next install stops and shows the path to `previous.app`. Quit Tower,
+  move any failed copy aside, then move the backup to `~/Applications/Tower.app`
+  and open it yourself.
 
 #### Creating the Tower Dev identity (once per machine)
 

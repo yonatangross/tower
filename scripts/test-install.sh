@@ -63,10 +63,29 @@ write_mock() {
 # hand them resolves inside TEST_ROOT (DEST_DIR comes from TOWER_TEST_INSTALLED,
 # DOWNLOAD_DIR lives under TMPDIR), so the suite exercises real filesystem
 # behavior and the sandboxing rests on the destination hook, not on pretending.
-write_mock pkill 'echo "pkill $*" >> "$TOWER_TEST_LOG"' 'exit 1'
-write_mock open 'echo "open $*" >> "$TOWER_TEST_LOG"' '[ "${TOWER_TEST_FAILURE:-}" != launch ]'
-write_mock sleep 'echo "sleep $*" >> "$TOWER_TEST_LOG"'
-write_mock pgrep 'echo "pgrep $*" >> "$TOWER_TEST_LOG"' 'exit 0'
+write_mock pkill \
+  'echo "pkill $*" >> "$TOWER_TEST_LOG"' \
+  '[ -f "$TOWER_TEST_LOG.running" ] || exit 1' \
+  'if [ "$TOWER_TEST_FAILURE" != stuck_new ]; then /bin/rm "$TOWER_TEST_LOG.running"; fi'
+write_mock open \
+  'echo "open $*" >> "$TOWER_TEST_LOG"' \
+  '[ "$TOWER_TEST_FAILURE" != launch ] || exit 1' \
+  'touch "$TOWER_TEST_LOG.running"'
+write_mock sleep \
+  'echo "sleep $*" >> "$TOWER_TEST_LOG"' \
+  'case "$TOWER_TEST_FAILURE:$1" in' \
+  '  signal:3|stuck_new:3) kill -HUP "$PPID" ;;' \
+  'esac'
+write_mock pgrep \
+  'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
+  'if [ -f "$TOWER_TEST_LOG.running" ]; then exit 0; fi' \
+  'case "$TOWER_TEST_FAILURE" in' \
+  '  stuck_old) exit 0 ;;' \
+  '  slow)' \
+  '    if [ ! -f "$TOWER_TEST_LOG.waited" ]; then touch "$TOWER_TEST_LOG.waited"; exit 0; fi' \
+  '    echo "old process exited" >> "$TOWER_TEST_LOG" ;;' \
+  'esac' \
+  'exit 1'
 write_mock mkdir \
   'echo "mkdir $*" >> "$TOWER_TEST_LOG"' \
   '/bin/mkdir "$@"'
@@ -78,6 +97,7 @@ write_mock find \
   '/usr/bin/find "$@"'
 write_mock mv \
   'echo "mv $*" >> "$TOWER_TEST_LOG"' \
+  'if [ -f "$TOWER_TEST_LOG.running" ]; then echo "moved running app" >> "$TOWER_TEST_LOG"; fi' \
   'case "${TOWER_TEST_FAILURE:-}:$1" in' \
   '  swap:*/.tower-install.*/Tower.app|restore:*/.tower-install.*/Tower.app|restore:*/previous.app) exit 1 ;;' \
   'esac' \
@@ -135,6 +155,7 @@ printf 'fixture archive\n' > "$FIXTURES/Tower.app.zip"
 
 run_install() {
   : > "$LOG"
+  rm -f "$LOG.running" "$LOG.waited"
   PATH="$MOCK_BIN:$PATH" \
   TMPDIR="$TEST_ROOT" \
   TOWER_TEST_FAILURE="${TOWER_TEST_FAILURE:-}" \
@@ -319,6 +340,81 @@ test_failed_replacement_keeps_previous_app() {
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
+prepare_replacement() {
+  prepare_local_bundle
+  mkdir -p "$INSTALLED"
+  cp -R "$PROJECT_ROOT/dist/Tower.app" "$INSTALLED/Tower.app"
+  touch "$INSTALLED/Tower.app/original"
+}
+
+test_signal_stops_replacement_before_restore() {
+  local rc=0
+  prepare_replacement
+  TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=signal run_install || rc=$?
+  [ "$rc" = 129 ] || fail "expected installer to handle SIGHUP, got $rc"
+  assert_contains 'sleep 3' "$LOG"
+  assert_not_file "$LOG.running"
+  assert_not_contains 'moved running app' "$LOG"
+  assert_file "$INSTALLED/Tower.app/original"
+  assert_contains "Open it yourself at $INSTALLED/Tower.app" "$LOG.out"
+  [ "$(grep -c '^open ' "$LOG")" = 1 ] || fail "reopened restored app"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_running_replacement_keeps_its_files() {
+  prepare_replacement
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=stuck_new run_install; then fail "ignored hangup"; fi
+  assert_file "$LOG.running"
+  assert_not_contains 'moved running app' "$LOG"
+  assert_file "$INSTALLED/Tower.app/Contents/MacOS/Tower"
+  assert_file "$INSTALLED"/.tower-install.*/previous.app/original
+  assert_contains 'The backup was kept.' "$LOG.out"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_failed_first_install_explains_removal() {
+  prepare_local_bundle
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=launch run_install; then fail "accepted failed launch"; fi
+  assert_not_file "$INSTALLED/Tower.app"
+  assert_contains "The first install failed. The app was removed from $INSTALLED/Tower.app" "$LOG.out"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_waits_for_old_process_before_swap() {
+  local stopped moved
+  prepare_replacement
+  TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=slow run_install
+  assert_contains 'old process exited' "$LOG"
+  stopped="$(grep -n '^old process exited' "$LOG" | cut -d: -f1)"
+  moved="$(grep -nF "mv $INSTALLED/Tower.app " "$LOG" | cut -d: -f1)"
+  [ "$stopped" -lt "$moved" ] || fail "moved old app before it quit"
+  assert_not_file "$INSTALLED/Tower.app/original"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_old_process_timeout_keeps_original() {
+  prepare_replacement
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=stuck_old run_install; then fail "replaced running app"; fi
+  assert_file "$INSTALLED/Tower.app/original"
+  assert_not_contains 'mv ' "$LOG"
+  assert_not_contains 'open ' "$LOG"
+  assert_contains 'The installed app is unchanged.' "$LOG.out"
+  [ "$(grep -c '^sleep 0.25$' "$LOG")" = 12 ] || fail "expected bounded wait"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_interrupted_swap_reports_backup_first() {
+  local backup="$INSTALLED/.tower-install.powerloss/previous.app"
+  mkdir -p "$backup"
+  touch "$backup/original"
+  if TOWER_TEST_REAL_RM=1 run_install --from-artifact; then fail "ignored previous backup"; fi
+  assert_contains "$backup" "$LOG.out"
+  assert_file "$backup/original"
+  assert_not_file "$INSTALLED/Tower.app"
+  [ ! -s "$LOG" ] || fail "started work before reporting previous backup"
+  rm -rf "$INSTALLED"
+}
+
 # v0.1 rename: a pre-v0.1 install runs HQClaudeLimits under the old bundle id.
 legacy_install() {
   mkdir -p "$INSTALLED/Tower.app/Contents/MacOS"
@@ -449,6 +545,12 @@ test_sibling_that_never_answers_does_not_hang_the_install() {
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
+test_signal_stops_replacement_before_restore
+test_running_replacement_keeps_its_files
+test_failed_first_install_explains_removal
+test_waits_for_old_process_before_swap
+test_old_process_timeout_keeps_original
+test_interrupted_swap_reports_backup_first
 test_default_uses_local_bundle
 test_local_install_preserves_tower_dev
 test_failed_replacement_keeps_previous_app

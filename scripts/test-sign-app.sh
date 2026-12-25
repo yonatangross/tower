@@ -32,7 +32,10 @@ if [ "$1" = -dv ]; then
   exit "${INSPECT_FAIL:-0}"
 else
   echo "codesign $*" >> "$LOG"
-  if [ "${SIGN_FAIL:-0}" = 1 ]; then exit 1; fi
+  if [ "${SIGN_FAIL:-0}" = 1 ]; then
+    echo "Cannot sign with 0123456789012345678901234567890123456789" >&2
+    exit 1
+  fi
 fi
 MOCK
 for tool in cargo swift swiftc xcrun xcode-select; do
@@ -115,6 +118,8 @@ if grep -Fq '0123456789012345678901234567890123456789' "$work/out"; then fail "p
 grep -Fxq "codesign --force --timestamp=none --sign 0123456789012345678901234567890123456789 $output" "$LOG" || fail "wrong key"
 : > "$LOG"
 if KEY=visible SIGN_FAIL=1 /bin/bash "$build" > "$work/out" 2>&1; then fail "signer failed"; fi
+grep -Fq 'Tower Dev signing failed.' "$work/out" || fail "missing signing error"
+if grep -Fq '0123456789012345678901234567890123456789' "$work/out"; then fail "signer exposed fingerprint"; fi
 if grep -Fq 'codesign --force --sign - ' "$LOG"; then fail "downgraded signature"; fi
 [ ! -e "$output" ] || fail "failed Rust bundle left behind"
 : > "$LOG"

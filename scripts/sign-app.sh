@@ -84,7 +84,8 @@ tower_sign_app() {
   TOWER_SIGNED=""
   if [ -n "$sign_hash" ]; then
     echo "Signing the app with Tower Dev."
-    if codesign --force --timestamp=none --sign "$sign_hash" "$app"; then
+    # codesign can repeat the certificate fingerprint on failure.
+    if codesign --force --timestamp=none --sign "$sign_hash" "$app" >/dev/null 2>&1; then
       TOWER_SIGNED="$TOWER_SIGN_IDENTITY_NAME"
       return 0
     fi

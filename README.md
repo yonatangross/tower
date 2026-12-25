@@ -147,10 +147,16 @@ Swift app can ask again on each refresh.
 
 ## Build from source
 
-You need Rust and the Xcode Command Line Tools. If Tower is already installed,
-read [Keychain prompts](#keychain-prompts) before replacing it.
+You need Rust and the Xcode Command Line Tools. These steps are for a first
+install. If Tower is already installed, read [Keychain prompts](#keychain-prompts)
+before moving it aside. Keep the old app until the new copy works.
 
 ```bash
+(
+if [ -e ~/Applications/Tower-rs.app ] || [ -L ~/Applications/Tower-rs.app ]; then
+  echo "Move the old Tower-rs.app aside yourself, then start again." >&2
+  exit 1
+fi
 git clone https://github.com/yonatangross/tower.git &&
 cd tower &&
 rust/scripts/build-app-rs.sh --build &&
@@ -159,6 +165,7 @@ cp -R dist/Tower-rs.app ~/Applications/ &&
 mkdir -p ~/.local/bin &&
 ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs &&
 tower-rs status
+)
 ```
 
 The build scripts check the installed copy in `~/Applications` and the selected
