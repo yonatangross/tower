@@ -215,12 +215,19 @@ for the differences between the Swift and Rust apps.
 
 ### Signing, and why an owned item can refuse a rebuild
 
-A Keychain item's ACL names the code signature of the build that wrote it. `scripts/build-app.sh`
-signs with a self-signed code-signing identity named **Tower Dev** when
-`security find-identity -v -p codesigning` lists one, and ad-hoc (`codesign --sign -`) otherwise.
+A Keychain item records which code signature can access it. The Swift and Rust
+builders check the installed app in `~/Applications` and the selected output
+before a local build. If either uses **Tower Dev** and the signing key is
+unavailable, the build stops. Retry from a Terminal with access to that key.
+An ad hoc signature is an option for a fresh build with no existing signature
+to preserve. A failed Tower Dev signing attempt stops the build.
 
-- **Tower Dev**: every local build carries the same designated requirement, so an item keeps
-  naming the app across builds. That alone is not enough. macOS also pins an item to the
+The check compares only the signer’s name. A second certificate called
+**Tower Dev** passes, so saved accounts may ask for Keychain access again.
+The Rust app is copied by hand. The check does not cover that copy.
+
+- With **Tower Dev**, reusing the same certificate can preserve the designated
+  requirement across builds. macOS can still pin the item to the
   `cdhash` of the build that last wrote it (its partition list; a self-signed identity has no
   team to pin to), so the next build gets -25293 until one re-trust. Measured 2026-12-21 with
   two builds signed by Tower Dev under one identifier.
@@ -228,12 +235,13 @@ signs with a self-signed code-signing identity named **Tower Dev** when
   `errSecAuthFailed` (-25293) or `errSecInteractionNotAllowed` (-25308) to today's. CI and
   `release-app.yml` always sign ad-hoc (no identity or signing secret exists there), so a CI
   artifact arrives in this case.
-- **Installing an artifact or a release** (`scripts/install.sh --from-artifact`,
-  `--from-release <tag>`, and `scripts/update.sh`, which delegates to it) re-signs the
-  downloaded bundle with **Tower Dev** before its first launch when this machine has the
-  identity (#121), so an update no longer orphans every owned seat item. Without the identity
-  the artifact keeps its ad-hoc signature. `scripts/sign-app.sh` holds the one rule both
-  scripts use.
+- **Installing a Swift artifact or release** with `scripts/install.sh` or
+  `scripts/update.sh` uses the same signing policy. The installer re-signs a
+  download when the key is available. If the installed app uses **Tower Dev**,
+  a missing key stops the download. Before stopping that app, the installer
+  checks the replacement's signer and verifies its signature, including nested
+  code. A local bundle already signed by **Tower Dev** needs no signing key
+  to install. See `scripts/sign-app.sh`.
 
 #### Creating the Tower Dev identity (once per machine)
 
