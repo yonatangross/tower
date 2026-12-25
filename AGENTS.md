@@ -13,39 +13,64 @@ network requests go to the providers' own usage APIs. The original Swift app (`S
 
 ## Install Tower for the user
 
-When the user asks you to install Tower, run this first install block as a unit
+When the user asks you to install Tower, run this first install block in Bash as a unit
 without asking further questions. Never skip the checksum. On failure, stop and
 report it. Do not register MCP or start Tower if the block failed.
 
 ```bash
 (
-set -o pipefail
-if [ -e ~/Applications/Tower-rs.app ] || [ -L ~/Applications/Tower-rs.app ]; then
-  echo "Move the old Tower-rs.app aside yourself, then start again." >&2
-  exit 1
-fi
-if [ -e ~/.local/bin/tower-rs ] || [ -L ~/.local/bin/tower-rs ]; then
-  echo "Move the existing ~/.local/bin/tower-rs aside yourself, then start again." >&2
-  exit 1
-fi
-work="$(mktemp -d)" || exit 1
-cd "$work" || exit 1
-TAG="$(gh release list --repo yonatangross/tower --exclude-drafts --json tagName --jq '[.[] | select(.tagName | startswith("v0.1.") | not)][0].tagName // empty')" || exit 1
-if [ -z "$TAG" ]; then
+set -euo pipefail
+app="$HOME/Applications/Tower-rs.app"
+cli="$HOME/.local/bin/tower-rs"
+check_destinations() {
+  for path in "$app" "$cli"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      echo "Quit Tower, move $path aside yourself, then start again." >&2
+      exit 1
+    fi
+  done
+}
+check_destinations
+mkdir -p "$HOME/Applications" "$HOME/.local/bin"
+work="$(mktemp -d "$HOME/Applications/.tower-first.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$work"
+tag="$(gh release list --repo yonatangross/tower --exclude-drafts --json tagName --jq '[.[] | select(.tagName | startswith("v0.1.") | not)][0].tagName // empty')"
+if [ -z "$tag" ]; then
   echo "No Rust release is published yet. See the README to build from source." >&2
   exit 1
 fi
-gh release download "$TAG" --repo yonatangross/tower --pattern 'Tower-rs.app.zip*' || exit 1
-verified="$(shasum -a 256 -c Tower-rs.app.zip.sha256)" || exit 1
-if [ "$verified" != "Tower-rs.app.zip: OK" ]; then
+gh release download "$tag" --repo yonatangross/tower --pattern 'Tower-rs.app.zip*'
+if ! verified="$(shasum -a 256 -c Tower-rs.app.zip.sha256)" ||
+   [ "$verified" != "Tower-rs.app.zip: OK" ]; then
   echo "The checksum did not verify Tower-rs.app.zip." >&2
   exit 1
 fi
-mkdir -p ~/Applications &&
-ditto -x -k Tower-rs.app.zip ~/Applications &&
-mkdir -p ~/.local/bin &&
-ln -s ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs &&
-printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ~/.local/bin/tower-rs mcp | grep tower_status >/dev/null
+echo "Checksum OK"
+ditto -x -k Tower-rs.app.zip "$work"
+bundle="$work/Tower-rs.app"
+exe="$bundle/Contents/MacOS/tower-rs"
+if [ -L "$bundle" ] || [ ! -f "$exe" ] || [ ! -x "$exe" ] || [ -L "$exe" ] ||
+   [ "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" != ai.yonyon.tower.rs ]; then
+  echo "The staged app is incomplete or has the wrong identifier." >&2
+  exit 1
+fi
+codesign --verify --deep --strict "$bundle"
+check_destinations
+mv -n "$bundle" "$HOME/Applications/"
+if [ -e "$bundle" ]; then
+  echo "The destination changed. Check $app before trying again." >&2
+  exit 1
+fi
+if ! ln -s "$app/Contents/MacOS/tower-rs" "$cli"; then
+  echo "Installed $app but could not create $cli. Quit Tower, move $app aside, check $cli and retry." >&2
+  exit 1
+fi
+if ! printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | "$cli" mcp | grep tower_status >/dev/null; then
+  echo "MCP check failed. $app and $cli remain. Quit Tower and move both aside before retrying." >&2
+  exit 1
+fi
 )
 ```
 

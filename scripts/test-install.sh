@@ -26,6 +26,7 @@ trap cleanup EXIT
 
 mkdir -p "$PROJECT_ROOT/scripts" "$MOCK_BIN" "$FIXTURES"
 cp "$ROOT/scripts/install.sh" "$PROJECT_ROOT/scripts/install.sh"
+cp "$ROOT/scripts/install-common.sh" "$PROJECT_ROOT/scripts/"
 cp "$ROOT/scripts/sign-app.sh" "$PROJECT_ROOT/scripts/sign-app.sh"
 chmod +x "$PROJECT_ROOT/scripts/install.sh"
 
@@ -78,6 +79,11 @@ write_mock sleep \
   'esac'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
+  'matches() { echo "$TOWER_TEST_INSTALLED/$1" | grep -Eq -- "$2"; }' \
+  'if [ "$TOWER_TEST_FAILURE" = stuck_sibling ]; then' \
+  '  matches "Limits.app/Contents/MacOS/HQClaudeLimits" "$2" && exit 0' \
+  'fi' \
+  'matches "Tower.app/Contents/MacOS/Tower" "$2" || exit 1' \
   'if [ -f "$TOWER_TEST_LOG.running" ]; then exit 0; fi' \
   'case "$TOWER_TEST_FAILURE" in' \
   '  stuck_old) exit 0 ;;' \
@@ -388,6 +394,7 @@ test_waits_for_old_process_before_swap() {
   stopped="$(grep -n '^old process exited' "$LOG" | cut -d: -f1)"
   moved="$(grep -nF "mv $INSTALLED/Tower.app " "$LOG" | cut -d: -f1)"
   [ "$stopped" -lt "$moved" ] || fail "moved old app before it quit"
+  assert_contains '/discard.app' "$LOG"
   assert_not_file "$INSTALLED/Tower.app/original"
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
@@ -503,6 +510,54 @@ make_sibling() {
   printf 'kept\n' > "$bundle/Contents/marker"
 }
 
+test_legacy_login_query_is_bounded() {
+  local started
+  legacy_install
+  prepare_scripted_bundle
+  printf '%s\n' '#!/bin/bash' 'exec /bin/sleep 6' > "$INSTALLED/Tower.app/Contents/MacOS/HQClaudeLimits"
+  started=$SECONDS
+  TOWER_TEST_REAL_RM=1 TOWER_SIBLING_TIMEOUT=1 run_install
+  [ $((SECONDS - started)) -lt 5 ] || fail "unbounded legacy login query"
+  assert_contains 'Could not check start at login' "$LOG.out"
+  assert_file "$INSTALLED/Tower.app/Contents/MacOS/Tower"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_legacy_login_changes_are_bounded_on_rollback() {
+  local started
+  legacy_install
+  prepare_scripted_bundle
+  printf '%s\n' '#!/bin/bash' \
+    'if [ "$#" = 1 ]; then echo ENABLED; exit 0; fi' \
+    'echo "legacy $*" >> "$TOWER_TEST_LOG"' \
+    'exec /bin/sleep 6' > "$INSTALLED/Tower.app/Contents/MacOS/HQClaudeLimits"
+  started=$SECONDS
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=swap TOWER_SIBLING_TIMEOUT=1 run_install; then
+    fail "ignored failed swap"
+  fi
+  [ $((SECONDS - started)) -lt 6 ] || fail "unbounded legacy login changes"
+  assert_contains 'legacy login-item off' "$LOG"
+  assert_contains 'legacy login-item on' "$LOG"
+  assert_contains 'Could not restore start at login' "$LOG.out"
+  assert_file "$INSTALLED/Tower.app/Contents/MacOS/HQClaudeLimits"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_sibling_alone_can_block_the_swap() {
+  prepare_local_bundle
+  make_sibling "Limits.app"
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=stuck_sibling run_install; then
+    fail "ignored running sibling"
+  fi
+  assert_contains "pgrep -f /Contents/MacOS/HQClaudeLimits( |\$)" "$LOG"
+  assert_contains "legacy app stopped" "$LOG.out"
+  assert_not_contains 'mv ' "$LOG"
+  assert_not_contains 'open ' "$LOG"
+  assert_file "$INSTALLED/Limits.app/Contents/marker"
+  assert_not_file "$INSTALLED/Tower.app"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
 # #14: a rollback copy the user kept under a name of their own is never deleted.
 # It stays where it is, and its login item is turned off.
 test_user_named_backup_is_kept_and_unregistered() {
@@ -545,6 +600,9 @@ test_sibling_that_never_answers_does_not_hang_the_install() {
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
+test_sibling_alone_can_block_the_swap
+test_legacy_login_query_is_bounded
+test_legacy_login_changes_are_bounded_on_rollback
 test_signal_stops_replacement_before_restore
 test_running_replacement_keeps_its_files
 test_failed_first_install_explains_removal
@@ -573,3 +631,4 @@ test_env_install_from_rejects_unknown_source
 test_bad_checksum_stops_before_app_processes
 test_destination_stays_in_sandbox
 echo 'PASS: install.sh artifact, release, checksum, env source, signing, and default behavior'
+/bin/bash "$ROOT/scripts/test-install-guides.sh"

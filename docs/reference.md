@@ -243,17 +243,20 @@ The Rust app is copied by hand. The check does not cover that copy.
 - The Swift installer copies the new app beside the installed copy. It checks
   the executable, bundle identifier and signature, including nested code, before
   stopping Tower. It also checks the signer when replacing a **Tower Dev** app.
-  It waits up to three seconds for Tower to quit. If Tower is still running,
-  the installer stops and leaves the installed app in place.
+  It waits up to three seconds each for earlier copies and for Tower to
+  quit. If either is still running, the installer leaves the app in place.
+  Login item calls to old versions time out after ten seconds. Restart your
+  agents after an update so their MCP processes use the new version.
 - If the swap or launch fails, the installer stops the replacement before
   restoring the previous copy. Open the restored app yourself at the path
   shown. On a first install, a failed launch removes the new app and tells
   you. If Tower will not quit, the installer leaves its files in place.
 - If the restore fails or power is lost during the swap, the previous app
   may remain in a hidden `.tower-install.*` folder in `~/Applications`.
-  The next install stops and shows the path to `previous.app`. Quit Tower,
-  move any failed copy aside, then move the backup to `~/Applications/Tower.app`
-  and open it yourself.
+  Both install and update stop and show the path to `previous.app` before
+  downloading or reopening the app. If the new copy works, move the backup
+  aside. Otherwise quit Tower, move any failed copy aside, then move the
+  backup to `~/Applications/Tower.app` and open it yourself.
 
 #### Creating the Tower Dev identity (once per machine)
 
@@ -263,32 +266,10 @@ Keychain Access:
 2. Name `Tower Dev`, Identity Type **Self Signed Root**, Certificate Type **Code Signing**, then **Create**.
 3. In the login keychain open the new `Tower Dev` certificate, expand **Trust**, and set
    **Code Signing** to **Always Trust**. Close the window and enter your password.
-4. Check: `security find-identity -v -p codesigning` lists `"Tower Dev"`.
+4. In Keychain Access, check that **Tower Dev** appears under **My Certificates**.
 
-The `security` CLI equivalent (the key never leaves `$TMPDIR`, the bundle is deleted at the end):
-
-```bash
-work="$(mktemp -d)" && cd "$work"
-printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = ext' 'prompt = no' \
-  '[dn]' 'CN = Tower Dev' \
-  '[ext]' 'basicConstraints = critical, CA:false' 'keyUsage = critical, digitalSignature' \
-  'extendedKeyUsage = critical, codeSigning' > tower-dev.cnf
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config tower-dev.cnf \
-  -keyout tower-dev.key -out tower-dev.pem
-export P12PASS="$(openssl rand -hex 16)"
-# Homebrew OpenSSL 3 needs -legacy here, or `security import` rejects the bundle.
-openssl pkcs12 -export -inkey tower-dev.key -in tower-dev.pem -name "Tower Dev" \
-  -passout env:P12PASS -out tower-dev.p12
-security import tower-dev.p12 -k ~/Library/Keychains/login.keychain-db -P "$P12PASS" -T /usr/bin/codesign
-security add-trusted-cert -p codeSign -k ~/Library/Keychains/login.keychain-db tower-dev.pem
-security find-identity -v -p codesigning
-cd - && rm -rf "$work"
-```
-
-`-T /usr/bin/codesign` lets `codesign` use the key without a prompt; `add-trusted-cert` asks for
-your password once. The next `scripts/build-app.sh` prints `Signing the app with Tower Dev.` Items the
-previous ad-hoc builds wrote still refuse that first build once, and are re-created as described
-below; after that, rebuilds read them silently.
+The next `scripts/build-app.sh` prints `Signing the app with Tower Dev.`
+Saved accounts may need Re-trust after a change of signer.
 
 #### What Tower does when an owned item refuses the build
 

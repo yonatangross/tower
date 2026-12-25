@@ -48,7 +48,7 @@ stops if a check fails:
 ```text
 Install Tower from github.com/yonatangross/tower: follow AGENTS.md, section
 "Install Tower for the user". Verify the checksum, link ~/.local/bin/tower-rs,
-register the MCP server for this agent, run the MCP check from that section, and
+run the MCP check from that section, register the server only if it passes, and
 tell me what you did. Do not open System Settings for me; tell me if macOS blocks
 the first launch.
 ```
@@ -116,7 +116,10 @@ Remove Tower with the [uninstall playbook](docs/playbooks/uninstall.md).
 Tower is not notarized by Apple (release builds are ad hoc signed, and no Developer
 ID identity exists), so when the zip came through a browser, macOS blocks the first
 launch with "Apple could not verify Tower-rs is free of malware". This happens once
-per install. Check the checksum first (the `shasum` line prints `OK`), then:
+per install. For a download, look for `Checksum OK` before you continue.
+A checksum tells you the file is intact. It cannot tell you who made it,
+because the archive and checksum come from the same place. Only continue
+if you trust the source.
 
 1. Open Tower once (double-click `~/Applications/Tower-rs.app`) and press **Done**
    on the warning.
@@ -149,28 +152,60 @@ Swift app can ask again on each refresh.
 
 You need Rust and the Xcode Command Line Tools. These steps are for a first
 install. If Tower is already installed, read [Keychain prompts](#keychain-prompts)
-before moving it aside. Keep the old app until the new copy works.
+and quit Tower before moving the old app and CLI link aside. Keep them until
+the new copy works. Run this block in Bash. It builds in a temporary checkout
+and removes that checkout on exit.
 
 ```bash
 (
-if [ -e ~/Applications/Tower-rs.app ] || [ -L ~/Applications/Tower-rs.app ]; then
-  echo "Move the old Tower-rs.app aside yourself, then start again." >&2
+set -euo pipefail
+app="$HOME/Applications/Tower-rs.app"
+cli="$HOME/.local/bin/tower-rs"
+check_destinations() {
+  for path in "$app" "$cli"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      echo "Quit Tower, move $path aside yourself, then start again." >&2
+      exit 1
+    fi
+  done
+}
+check_destinations
+mkdir -p "$HOME/Applications" "$HOME/.local/bin"
+work="$(mktemp -d "$HOME/Applications/.tower-first.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$work"
+git clone https://github.com/yonatangross/tower.git source
+source/rust/scripts/build-app-rs.sh --build "$work"
+bundle="$work/Tower-rs.app"
+exe="$bundle/Contents/MacOS/tower-rs"
+if [ -L "$bundle" ] || [ ! -f "$exe" ] || [ ! -x "$exe" ] || [ -L "$exe" ] ||
+   [ "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" != ai.yonyon.tower.rs ]; then
+  echo "The staged app is incomplete or has the wrong identifier." >&2
   exit 1
 fi
-git clone https://github.com/yonatangross/tower.git &&
-cd tower &&
-rust/scripts/build-app-rs.sh --build &&
-mkdir -p ~/Applications &&
-cp -R dist/Tower-rs.app ~/Applications/ &&
-mkdir -p ~/.local/bin &&
-ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs &&
-tower-rs status
+codesign --verify --deep --strict "$bundle"
+check_destinations
+mv -n "$bundle" "$HOME/Applications/"
+if [ -e "$bundle" ]; then
+  echo "The destination changed. Check $app before trying again." >&2
+  exit 1
+fi
+if ! ln -s "$app/Contents/MacOS/tower-rs" "$cli"; then
+  echo "Installed $app but could not create $cli. Quit Tower, move $app aside, check $cli and retry." >&2
+  exit 1
+fi
+if ! "$cli" status; then
+  echo "Status check failed. $app and $cli remain. Quit Tower and move both aside before retrying." >&2
+  exit 1
+fi
 )
 ```
 
 The build scripts check the installed copy in `~/Applications` and the selected
-output bundle. They do not search `/Applications`. If the installed copy uses
-Tower Dev, build from a normal Terminal window with access to that signing key.
+output bundle. They cannot check a copy you moved aside and do not search
+`/Applications`. If the previous copy used Tower Dev, build from a normal
+Terminal window with access to that signing key.
 Replacing that signature with an ad hoc signature can make saved accounts ask
 for sign-in again. Use `rust/scripts/package-release.sh` for public release archives.
 
@@ -269,10 +304,27 @@ Rust lacks (the other agent lanes, sessions, notifications, hotkey, the full
 23 tool MCP surface and `tower panelshot`). Its last release is
 [v0.1.4](https://github.com/yonatangross/tower/releases/tag/v0.1.4).
 
+For a first install, run this block in Bash from a Tower source checkout.
+The Swift installer checks the download and staged app before launching it.
+
 ```bash
-gh release download v0.1.4 --repo yonatangross/tower --pattern 'Tower.app.zip*'
-shasum -a 256 -c Tower.app.zip.sha256 && ditto -x -k Tower.app.zip ~/Applications
-mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
+(
+set -eu
+app="$HOME/Applications/Tower.app"
+cli="$HOME/.local/bin/tower"
+for path in "$app" "$cli"; do
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    echo "Quit Tower, move $path aside yourself, then start again." >&2
+    exit 1
+  fi
+done
+mkdir -p "$HOME/.local/bin"
+scripts/install.sh --from-release v0.1.4
+if ! ln -s "$app/Contents/MacOS/Tower" "$cli"; then
+  echo "Installed $app but could not create $cli. Quit Tower, move $app aside, check $cli and retry." >&2
+  exit 1
+fi
+)
 ```
 
 Build it with `scripts/build-app.sh` (Xcode 16 or later, or the Command Line Tools)

@@ -49,6 +49,14 @@ stop_and_wait() {
   done
 }
 
+# Builds predating this verb can start the menu bar app and never return.
+legacy_login_item() {
+  local executable="$1"
+  shift
+  perl -e 'alarm shift; exec @ARGV or exit 127' "${TOWER_SIBLING_TIMEOUT:-10}" \
+    "$executable" login-item "$@"
+}
+
 rollback() {
   # The rename can complete just before a signal, before Bash sets a flag.
   if [ ! -e "$STAGED" ] && [ -e "$DEST" ]; then
@@ -67,7 +75,7 @@ rollback() {
     echo "Restored the previous app. Open it yourself at $DEST." >&2
   fi
   if [ "$legacy_login" = 1 ] && [ -x "$LEGACY_EXE" ]; then
-    "$LEGACY_EXE" login-item on || echo "Could not restore start at login." >&2
+    legacy_login_item "$LEGACY_EXE" on || echo "Could not restore start at login." >&2
   fi
 }
 
@@ -81,7 +89,14 @@ cleanup() {
     fi
     SWAP_DIR=""
   fi
-  if [ -n "$SWAP_DIR" ]; then rm -rf "$SWAP_DIR"; fi
+  if [ -n "$SWAP_DIR" ]; then
+    # A partial deletion must never look like a recoverable copy.
+    if [ -d "$SWAP_DIR/previous.app" ] && ! mv "$SWAP_DIR/previous.app" "$SWAP_DIR/discard.app"; then
+      echo "The new app is running. Check the retained backup at $SWAP_DIR/previous.app." >&2
+    else
+      rm -rf "$SWAP_DIR"
+    fi
+  fi
   if [ -n "$DOWNLOAD_DIR" ]; then rm -rf "$DOWNLOAD_DIR"; fi
 }
 trap cleanup EXIT
@@ -179,13 +194,9 @@ case "$#" in
     ;;
 esac
 
-# A power loss cannot run the exit trap. Do not overwrite an installation
-# or fetch a replacement until the user has recovered the previous copy.
-for backup in "$DEST_DIR"/.tower-install.*/previous.app; do
-  if [ -e "$backup" ] || [ -L "$backup" ]; then
-    fail "An interrupted install left a backup at $backup. Recover it before trying again."
-  fi
-done
+# shellcheck source=scripts/install-common.sh
+. "$ROOT/scripts/install-common.sh"
+tower_check_interrupted_install "$DEST_DIR"
 
 # shellcheck source=scripts/sign-app.sh
 . "$ROOT/scripts/sign-app.sh"
@@ -260,11 +271,8 @@ fi
 codesign --verify --deep --strict "$STAGED" || fail "The copied app failed signature verification."
 
 echo "==> stopping any running instance"
-# pkill exits 1 when nothing matched, which is the normal first-install case.
-# Any other exit code is a real failure and is surfaced.
-rc=0
-pkill -f "/Contents/MacOS/HQClaudeLimits( |\$)" || rc=$?
-[ "$rc" -le 1 ] || fail "Could not stop the legacy app. Quit it and try again."
+stop_and_wait "/Contents/MacOS/HQClaudeLimits( |\$)" ||
+  fail "Could not confirm that the legacy app stopped. Quit it and try again."
 stop_and_wait "$PROCESS_PATTERN" ||
   fail "Could not confirm that Tower stopped. The installed app is unchanged. Quit it and try again."
 
@@ -275,12 +283,15 @@ stop_and_wait "$PROCESS_PATTERN" ||
 swap_pending=1
 LEGACY_EXE="$DEST/Contents/MacOS/HQClaudeLimits"
 if [ -x "$LEGACY_EXE" ]; then
-  legacy_status="$("$LEGACY_EXE" login-item 2>/dev/null)" || legacy_status=""
+  if ! legacy_status="$(legacy_login_item "$LEGACY_EXE" 2>/dev/null)"; then
+    echo "Could not check start at login for the old app. Check Login Items after installation." >&2
+    legacy_status=""
+  fi
   case "$legacy_status" in
     *ENABLED*)
       legacy_login=1
       echo "==> moving start-at-login from the pre-v0.1 build"
-      "$LEGACY_EXE" login-item off >/dev/null 2>&1 || echo "   WARNING: could not switch the old login item off" >&2
+      legacy_login_item "$LEGACY_EXE" off >/dev/null 2>&1 || echo "   WARNING: could not switch the old login item off" >&2
       ;;
   esac
 fi
@@ -342,10 +353,7 @@ while IFS= read -r stale; do
   [ "$stale" = "$DEST" ] && continue
   migrated=1
   name="$(basename "$stale")"
-  # Bounded: the first pre-v0.1 builds have no login-item verb, so the binary would
-  # start the old menubar app instead and never return. perl's alarm ends it.
-  if ! perl -e 'alarm shift; exec @ARGV or exit 127' "${TOWER_SIBLING_TIMEOUT:-10}" \
-       "$stale/Contents/MacOS/HQClaudeLimits" login-item off; then
+  if ! legacy_login_item "$stale/Contents/MacOS/HQClaudeLimits" off; then
     echo "   WARNING: could not turn off the login item of $stale (no answer or no login-item verb)" >&2
   fi
   if is_shipped_name "$name"; then
@@ -392,3 +400,4 @@ fi
 echo ""
 echo "Enable start-at-login with:"
 echo "  \"$DEST/Contents/MacOS/Tower\" login-item on"
+echo "Restart your agents to use the new version of Tower MCP."
