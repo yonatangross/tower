@@ -13,7 +13,7 @@ network requests go to the providers' own usage APIs. The original Swift app (`S
 
 ## Install Tower for the user
 
-When the user asks you to install Tower, run this first install block in Bash as a unit
+When the user asks you to install Tower, run this first install block as a unit in Bash or zsh
 without asking further questions. Never skip the checksum. On failure, stop and
 report it. Do not register MCP or start Tower if the block failed.
 
@@ -23,9 +23,9 @@ set -euo pipefail
 app="$HOME/Applications/Tower-rs.app"
 cli="$HOME/.local/bin/tower-rs"
 check_destinations() {
-  for path in "$app" "$cli"; do
-    if [ -e "$path" ] || [ -L "$path" ]; then
-      echo "Quit Tower, move $path aside yourself, then start again." >&2
+  for target in "$app" "$cli"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      echo "Quit Tower, move $target aside yourself, then start again." >&2
       exit 1
     fi
   done
@@ -34,7 +34,7 @@ check_destinations
 mkdir -p "$HOME/Applications" "$HOME/.local/bin"
 work="$(mktemp -d "$HOME/Applications/.tower-first.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'echo "Install interrupted. Check $app and $cli before retrying." >&2; exit 1' HUP INT TERM
 cd "$work"
 tag="$(gh release list --repo yonatangross/tower --exclude-drafts --json tagName --jq '[.[] | select(.tagName | startswith("v0.1.") | not)][0].tagName // empty')"
 if [ -z "$tag" ]; then

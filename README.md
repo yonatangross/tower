@@ -72,8 +72,8 @@ Register the MCP server by hand, if you prefer:
 | [Uninstall](docs/playbooks/uninstall.md) | remove the app and everything it stored |
 
 **Note.** The playbooks and [docs/reference.md](docs/reference.md) were written for the
-Swift app. Read `Tower.app` as `Tower-rs.app` and `tower` as `tower-rs`; a step
-that names a feature from the gap list above does not apply to the Rust app yet.
+Swift app. To install Rust Tower, follow [Install](#install). After installation,
+use `Tower-rs.app` and `tower-rs` for features the two apps share.
 
 ## What it does
 
@@ -129,8 +129,7 @@ if you trust the source.
 4. Press **Open Anyway** again in the dialog and enter your login password if
    macOS asks.
 
-The Terminal alternative is in
-[troubleshooting](docs/playbooks/troubleshooting.md#macos-blocks-the-first-launch).
+For more help, see [troubleshooting](docs/playbooks/troubleshooting.md#macos-blocks-the-first-launch).
 
 ### Keychain prompts
 
@@ -153,7 +152,7 @@ Swift app can ask again on each refresh.
 You need Rust and the Xcode Command Line Tools. These steps are for a first
 install. If Tower is already installed, read [Keychain prompts](#keychain-prompts)
 and quit Tower before moving the old app and CLI link aside. Keep them until
-the new copy works. Run this block in Bash. It builds in a temporary checkout
+the new copy works. Run this block in Bash or zsh. It builds in a temporary checkout
 and removes that checkout on exit.
 
 ```bash
@@ -162,9 +161,9 @@ set -euo pipefail
 app="$HOME/Applications/Tower-rs.app"
 cli="$HOME/.local/bin/tower-rs"
 check_destinations() {
-  for path in "$app" "$cli"; do
-    if [ -e "$path" ] || [ -L "$path" ]; then
-      echo "Quit Tower, move $path aside yourself, then start again." >&2
+  for target in "$app" "$cli"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      echo "Quit Tower, move $target aside yourself, then start again." >&2
       exit 1
     fi
   done
@@ -173,7 +172,7 @@ check_destinations
 mkdir -p "$HOME/Applications" "$HOME/.local/bin"
 work="$(mktemp -d "$HOME/Applications/.tower-first.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'echo "Install interrupted. Check $app and $cli before retrying." >&2; exit 1' HUP INT TERM
 cd "$work"
 git clone https://github.com/yonatangross/tower.git source
 source/rust/scripts/build-app-rs.sh --build "$work"
@@ -304,7 +303,7 @@ Rust lacks (the other agent lanes, sessions, notifications, hotkey, the full
 23 tool MCP surface and `tower panelshot`). Its last release is
 [v0.1.4](https://github.com/yonatangross/tower/releases/tag/v0.1.4).
 
-For a first install, run this block in Bash from a Tower source checkout.
+For a first install, run this block in Bash or zsh from a Tower source checkout.
 The Swift installer checks the download and staged app before launching it.
 
 ```bash
@@ -312,9 +311,9 @@ The Swift installer checks the download and staged app before launching it.
 set -eu
 app="$HOME/Applications/Tower.app"
 cli="$HOME/.local/bin/tower"
-for path in "$app" "$cli"; do
-  if [ -e "$path" ] || [ -L "$path" ]; then
-    echo "Quit Tower, move $path aside yourself, then start again." >&2
+for target in "$app" "$cli"; do
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    echo "Quit Tower, move $target aside yourself, then start again." >&2
     exit 1
   fi
 done

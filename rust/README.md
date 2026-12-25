@@ -142,8 +142,8 @@ TOWER_DEMO=1 TOWER_SUPPORT_DIR=/tmp/tower-demo ./target/debug/tower-rs mcp
 ## Switching a Mac from the Swift app
 
 You quit the app and turn its login item off. `tower-rs` only reads, refuses whatever it
-cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.app` in
-`~/Applications` first (see the main README).
+cannot read, and then changes one link: `~/.local/bin/tower`. Follow the
+[installation instructions](../README.md#install) for `Tower-rs.app` first.
 
 1. Ask whether this is a good moment. It changes nothing:
 

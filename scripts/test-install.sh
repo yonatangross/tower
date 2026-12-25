@@ -75,15 +75,16 @@ write_mock open \
 write_mock sleep \
   'echo "sleep $*" >> "$TOWER_TEST_LOG"' \
   'case "$TOWER_TEST_FAILURE:$1" in' \
-  '  signal:3|stuck_new:3) kill -HUP "$PPID" ;;' \
+  '  stuck_new:3) kill -HUP "$PPID" ;;' \
+  '  HUP:3|INT:3|TERM:3) kill -s "$TOWER_TEST_FAILURE" "$PPID" ;;' \
   'esac'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
   'matches() { echo "$TOWER_TEST_INSTALLED/$1" | grep -Eq -- "$2"; }' \
   'if [ "$TOWER_TEST_FAILURE" = stuck_sibling ]; then' \
-  '  matches "Limits.app/Contents/MacOS/HQClaudeLimits" "$2" && exit 0' \
+  '  matches "Limits.app/Contents/MacOS/HQClaudeLimits" "${!#}" && exit 0' \
   'fi' \
-  'matches "Tower.app/Contents/MacOS/Tower" "$2" || exit 1' \
+  'matches "Tower.app/Contents/MacOS/Tower" "${!#}" || exit 1' \
   'if [ -f "$TOWER_TEST_LOG.running" ]; then exit 0; fi' \
   'case "$TOWER_TEST_FAILURE" in' \
   '  stuck_old) exit 0 ;;' \
@@ -354,10 +355,10 @@ prepare_replacement() {
 }
 
 test_signal_stops_replacement_before_restore() {
-  local rc=0
+  local signal="$1" expected="$2" rc=0
   prepare_replacement
-  TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=signal run_install || rc=$?
-  [ "$rc" = 129 ] || fail "expected installer to handle SIGHUP, got $rc"
+  TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE="$signal" run_install || rc=$?
+  [ "$rc" = "$expected" ] || fail "expected installer to handle SIG$signal, got $rc"
   assert_contains 'sleep 3' "$LOG"
   assert_not_file "$LOG.running"
   assert_not_contains 'moved running app' "$LOG"
@@ -478,11 +479,29 @@ test_foreign_tower_app_is_never_replaced() {
 }
 
 test_process_match_is_anchored_to_the_install_path() {
+  local INSTALLED="$TEST_ROOT/Apps (test) [1].+" uid line pattern legacy
+  uid="$(id -u)"
   prepare_local_bundle
   run_install
-  assert_contains "pkill -f $INSTALLED/Tower.app/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)" "$LOG"
-  assert_contains "pgrep -f $INSTALLED/Tower.app/Contents/MacOS/Tower( |\$)" "$LOG"
-  assert_not_contains 'pkill -f Tower' "$LOG"
+  # Replay the actual filters against synthetic command lines. Neither
+  # signaling nor polling should see another user's or another tree's app.
+  legacy="Limits.app/Contents/MacOS/HQClaudeLimits"
+  assert_contains "pkill -U $uid -f ^" "$LOG"
+  assert_contains "pgrep -U $uid -f ^" "$LOG"
+  while IFS= read -r line; do
+    case "$line" in
+      "pkill -U $uid -f "^*|"pgrep -U $uid -f "^*) pattern=${line#* -f } ;;
+      *) fail "unscoped process lookup: $line" ;;
+    esac
+    if printf '%s\n' "/other/$legacy" "$INSTALLED/archive/$legacy" \
+        "editor $INSTALLED/$legacy" "$INSTALLED/TowerXapp/Contents/MacOS/Tower" \
+        "$INSTALLED/Tower.app/Contents/MacOS/TowerHelper" | grep -Eq -- "$pattern"; then
+      fail "matched unrelated process: $line"
+    fi
+    if [[ "$pattern" == */MacOS/HQClaudeLimits* ]]; then
+      echo "$INSTALLED/$legacy" | grep -Eq -- "$pattern" || fail "missed sibling: $line"
+    fi
+  done < <(grep -E '^(pkill|pgrep) ' "$LOG")
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
@@ -549,7 +568,7 @@ test_sibling_alone_can_block_the_swap() {
   if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE=stuck_sibling run_install; then
     fail "ignored running sibling"
   fi
-  assert_contains "pgrep -f /Contents/MacOS/HQClaudeLimits( |\$)" "$LOG"
+  assert_contains "pgrep -U $(id -u) -f ^" "$LOG"
   assert_contains "legacy app stopped" "$LOG.out"
   assert_not_contains 'mv ' "$LOG"
   assert_not_contains 'open ' "$LOG"
@@ -603,7 +622,9 @@ test_sibling_that_never_answers_does_not_hang_the_install() {
 test_sibling_alone_can_block_the_swap
 test_legacy_login_query_is_bounded
 test_legacy_login_changes_are_bounded_on_rollback
-test_signal_stops_replacement_before_restore
+test_signal_stops_replacement_before_restore HUP 129
+test_signal_stops_replacement_before_restore INT 130
+test_signal_stops_replacement_before_restore TERM 143
 test_running_replacement_keeps_its_files
 test_failed_first_install_explains_removal
 test_waits_for_old_process_before_swap

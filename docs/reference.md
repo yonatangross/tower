@@ -44,41 +44,21 @@ CURSOR  (1 available)
 
 ## Install
 
-Tagged releases (`v*`) are the supported install. The README's quick start and
-the [setup playbook](playbooks/setup.md) cover the plain zip. From a clone,
-`install.sh` does the same download, checksum check and install, and also
-handles start at login and an upgrade from a build before v0.1:
+For a first install of Swift Tower v0.1.4, follow the
+[Legacy Swift app instructions](../README.md#legacy-swift-app). They
+check the app and CLI destinations before calling the installer. Stop
+if any step fails. Enable start at login only if you want it.
 
-```bash
-./scripts/install.sh --from-release v0.1.4
-ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
-tower login-item on
-```
+For a different tagged Swift release, use the same block with that tag.
+For an existing installation, see [Updating after a merge](#updating-after-a-merge).
+The [Swift installer](../scripts/install.sh) takes a local build from
+`dist/Tower.app` by default. Its `--from-artifact` option selects the latest
+successful main build. For both releases and workflow artifacts, the installer
+checks the archive name and SHA-256 before unpacking. If either check fails,
+stop. Do not unpack a workflow download over the running app.
 
-Prerequisites: the `gh` CLI, authenticated (`gh auth status`).
-
-Every push to `main` also builds a `tower-app-<sha>` workflow artifact, for
-testing an unreleased change: `./scripts/install.sh --from-artifact` takes the
-newest successful `Release Tower app` run on `main`. Both options verify the
-archive's SHA-256 against the checksum shipped alongside it before unpacking; a
-checksum mismatch or a malformed manifest fails the install rather than
-installing an unverified bundle.
-
-Installing to `~/Applications` (the default) rather than running from `dist/`
-matters: the login item registers against the bundle's path, and `build-app.sh`
-starts with `rm -rf dist/`.
-
-Rollback: install an older tag with `--from-release <tag>`. For an untagged
-build, download that run's `tower-app-<sha>` artifact by hand and apply the same
-checksum check before unpacking:
-
-```bash
-gh run download <run-id> --repo yonatangross/tower --name tower-app-<sha> --dir /tmp/tower-old
-cd /tmp/tower-old && shasum -a 256 -c Tower.app.zip.sha256
-```
-
-If you already have a local build, `./scripts/build-app.sh` followed by a bare
-`./scripts/install.sh` (no flags) installs `dist/Tower.app` directly.
+Keep the installed copy in `~/Applications`. The login item registers
+the app by path, and the builder clears `dist/` on the next build.
 
 ### Upgrading from a build before v0.1
 
@@ -97,8 +77,7 @@ What macOS ties to the old id and asks for once more:
   one prompt per Re-trust, as for any release (README, "Keychain prompts").
 - **Privacy prompts.** Any permission macOS granted the old build (for example access
   to another app's data) is asked for again the first time Tower needs it.
-- **Start at login**, if you installed by unzipping rather than with
-  `scripts/install.sh`: run `tower login-item on` once.
+- **Start at login** is optional. Turn it on in the panel if you want it.
 
 ## Updating after a merge
 
@@ -130,11 +109,10 @@ installed with:
 
 ## CLI
 
-The same binary answers without the GUI. Symlink it once:
-
-```bash
-ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
-```
+The [Legacy Swift app instructions](../README.md#legacy-swift-app) create
+the CLI link on first install. If Tower is already installed without that
+link, use `~/Applications/Tower.app/Contents/MacOS/Tower` in place of `tower`
+in the commands below.
 
 | Command | Does |
 |---|---|
@@ -243,8 +221,9 @@ The Rust app is copied by hand. The check does not cover that copy.
 - The Swift installer copies the new app beside the installed copy. It checks
   the executable, bundle identifier and signature, including nested code, before
   stopping Tower. It also checks the signer when replacing a **Tower Dev** app.
-  It waits up to three seconds each for earlier copies and for Tower to
-  quit. If either is still running, the installer leaves the app in place.
+  It only stops processes owned by the current user. It waits up to three
+  seconds each for legacy apps directly in the installation folder and for
+  Tower to quit. If either is still running, the installer leaves the app in place.
   Login item calls to old versions time out after ten seconds. Restart your
   agents after an update so their MCP processes use the new version.
 - If the swap or launch fails, the installer stops the replacement before

@@ -6,30 +6,23 @@ Release builds are ad hoc signed and not notarized. If a browser downloaded the
 zip, macOS marks it as quarantined and Gatekeeper may refuse the first launch
 ("Apple could not verify ...").
 
-Check the checksum first (`shasum -a 256 -c Tower.app.zip.sha256` prints `OK`),
-then either:
+For Swift v0.1.4, follow the [Legacy Swift app instructions](../../README.md#legacy-swift-app).
+For a Rust download, follow the [agent install instructions](../../AGENTS.md#install-tower-for-the-user).
+If the checksum failed or you cannot confirm it passed, stop. Do not open the app.
+A checksum tells you the file is intact. It cannot tell you who made it,
+because the archive and checksum come from the same place. Only continue
+if you trust the source.
 
-- **System Settings**: open Tower once and press **Done** on the warning. Open
-  System Settings, Privacy & Security, scroll to Security, and next to "Tower
-  was blocked to protect your Mac" press **Open Anyway**. Press **Open Anyway**
-  again in the dialog and enter your login password if macOS asks. On macOS 15
-  and later, Control-click and Open no longer skips this; Open Anyway is the way.
-- **Terminal**, if you prefer: remove the quarantine flag from the app you just
-  verified.
-
-  ```bash
-  xattr -dr com.apple.quarantine ~/Applications/Tower.app
-  ```
-
-  Only do this for a bundle whose checksum matched.
+Press **Done** on the warning. In System Settings, open **Privacy & Security**.
+Find the message that Tower was blocked, select **Open Anyway**, and confirm
+in the system dialog if asked.
 
 Each new release is a new ad hoc signature, so Keychain asks you to **Re-trust**
 once after an update (see the [setup playbook](setup.md#3-keychain-trust)).
 
 ## I have an Intel Mac
 
-The release zip is arm64 only. Build from source (README, "Build from
-source").
+The release zip is arm64 only. See [Build from source](../../README.md#build-from-source).
 
 ## `swift build` fails with `plugin for module 'SwiftUIMacros' not found`
 

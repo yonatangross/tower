@@ -70,7 +70,7 @@ write_mock open 'echo "open $*" >> "$TOWER_TEST_LOG"'
 write_mock sleep 'echo "sleep $*" >> "$TOWER_TEST_LOG"'
 write_mock pgrep \
   'echo "pgrep $*" >> "$TOWER_TEST_LOG"' \
-  'echo "$TOWER_TEST_INSTALLED/Tower.app/Contents/MacOS/Tower" | grep -Eq -- "$2" || exit 1' \
+  'echo "$TOWER_TEST_INSTALLED/Tower.app/Contents/MacOS/Tower" | grep -Eq -- "${!#}" || exit 1' \
   'if [ "${TOWER_TEST_NOT_RUNNING:-0}" = 1 ]; then exit 1; fi' \
   'if grep -q "^pkill " "$TOWER_TEST_LOG" && ! grep -q "^open " "$TOWER_TEST_LOG"; then exit 1; fi' \
   'exit 0'
@@ -159,6 +159,7 @@ test_installs_newer_artifact_and_reports_shas() {
 test_skips_when_already_current() {
   install_fake_app "$NEW_SHA"
   out="$(run_update)"
+  assert_contains "pgrep -U $(id -u) -f ^" "$LOG"
   assert_contains 'gh api ' "$LOG"
   assert_not_contains 'ditto ' "$LOG"
   assert_not_contains 'pkill ' "$LOG"

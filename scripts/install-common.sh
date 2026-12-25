@@ -11,3 +11,9 @@ tower_check_interrupted_install() {
     fi
   done
 }
+
+# pgrep and pkill take extended regular expressions. A user's directory
+# name is literal, including any periods, brackets or parentheses.
+tower_process_root() {
+  printf '%s\n' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}

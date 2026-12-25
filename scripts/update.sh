@@ -72,7 +72,8 @@ artifact_sha="${artifact_name#tower-app-}"
 if [ "${#old_sha}" -ge 7 ]; then
   case "$artifact_sha" in
     "$old_sha"*)
-      if pgrep -f "$DEST/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)" >/dev/null 2>&1; then
+      install_root="$(tower_process_root "$DEST_DIR")"
+      if pgrep -U "$(id -u)" -f "^$install_root/Tower[.]app/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)" >/dev/null 2>&1; then
         echo "Already at $old_sha ($artifact_name). Nothing to do."
       else
         echo "Already at $old_sha, but the app is not running; relaunching."

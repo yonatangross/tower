@@ -34,11 +34,11 @@ usage() {
 # while its process is still exiting, or mistake it for the next launch.
 stop_and_wait() {
   local pattern="$1" rc=0 retries=12
-  pkill -f "$pattern" || rc=$?
+  pkill -U "$(id -u)" -f "$pattern" || rc=$?
   [ "$rc" -le 1 ] || return 1
   while :; do
     rc=0
-    pgrep -f "$pattern" >/dev/null || rc=$?
+    pgrep -U "$(id -u)" -f "$pattern" >/dev/null || rc=$?
     case "$rc" in
       1) return 0 ;;
       0) [ "$retries" -gt 0 ] || return 1 ;;
@@ -235,10 +235,11 @@ fi
 # "Tower" is also the executable of an unrelated Git client, so nothing here
 # matches the bare name: the process pattern is anchored to this install's path,
 # and a Tower.app at DEST that carries another bundle id is never replaced.
-# Before v0.1 the executable was HQClaudeLimits (bundle id
-# ai.yonatan-hq.claude-limits); that name is unique, so it still matches anywhere.
-PROCESS_PATTERN="$DEST/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)"
-TOWER_PATTERN="$DEST/Contents/MacOS/Tower( |\$)"
+# The migration below only handles legacy bundles directly in DEST_DIR.
+install_root="$(tower_process_root "$DEST_DIR")"
+LEGACY_PATTERN="^$install_root/[^/]+[.]app/Contents/MacOS/HQClaudeLimits( |\$)"
+PROCESS_PATTERN="^$install_root/Tower[.]app/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)"
+TOWER_PATTERN="^$install_root/Tower[.]app/Contents/MacOS/Tower( |\$)"
 if [ -L "$DEST" ]; then
   fail "Move the link at $DEST aside before installing."
 fi
@@ -271,7 +272,7 @@ fi
 codesign --verify --deep --strict "$STAGED" || fail "The copied app failed signature verification."
 
 echo "==> stopping any running instance"
-stop_and_wait "/Contents/MacOS/HQClaudeLimits( |\$)" ||
+stop_and_wait "$LEGACY_PATTERN" ||
   fail "Could not confirm that the legacy app stopped. Quit it and try again."
 stop_and_wait "$PROCESS_PATTERN" ||
   fail "Could not confirm that Tower stopped. The installed app is unchanged. Quit it and try again."
@@ -303,7 +304,7 @@ mv "$STAGED" "$DEST"
 echo "==> launching"
 open "$DEST"
 sleep 3
-pgrep -f "$TOWER_PATTERN" >/dev/null || fail "The app did not stay running."
+pgrep -U "$(id -u)" -f "$TOWER_PATTERN" >/dev/null || fail "The app did not stay running."
 swap_pending=0
 echo "Running from $DEST"
 
