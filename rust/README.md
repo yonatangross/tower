@@ -271,7 +271,7 @@ binary's MCP server. Two caveats:
 
 The Swift app uses `v0.1.x` tags. The Rust app starts at `v0.2.0`.
 Pushes and pull requests build and test the Rust package. Only a manual run
-uploads `Tower-rs.app.zip` and its checksum. GitHub keeps them for 14 days.
+on main uploads `Tower-rs.app.zip` and its checksum. GitHub keeps them for 14 days.
 After they expire, start a new manual run. This works while the approved
 commit is the newest on `main`. After that, a newer commit needs a new approval.
 The workflow creates no release.

@@ -23,7 +23,8 @@ uploads = jobs.values.flat_map { |job| job.fetch("steps", []) }.select do |step|
 end
 abort "expected one archive upload in build" unless uploads.size == 1 && steps.include?(uploads.first)
 upload = uploads.first
-abort "automatic run could upload a download" unless upload["if"] == "github.event_name == 'workflow_dispatch'"
+condition = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+abort "only manual runs on main may upload" unless upload["if"] == condition
 files = upload.fetch("with").fetch("path").lines.map(&:strip)
 abort "expected the app and checksum" unless files.sort == %w[dist/Tower-rs.app.zip dist/Tower-rs.app.zip.sha256]
 
