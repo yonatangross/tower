@@ -21,18 +21,41 @@ CHECKSUM_NAME="$ARCHIVE_NAME.sha256"
 # Forks set TOWER_REPOSITORY=<owner>/<repo> to install from their own builds.
 REPOSITORY="${TOWER_REPOSITORY:-yonatangross/tower}"
 DOWNLOAD_DIR=""
+SWAP_DIR=""
+swap_pending=0
+legacy_login=0
 
 usage() {
   echo "Usage: scripts/install.sh [--from-artifact | --from-release <tag>]" >&2
   echo "  TOWER_INSTALL_FROM=artifact with no arguments selects the artifact path (update.sh uses this)" >&2
 }
 
-cleanup_download() {
-  if [ -n "$DOWNLOAD_DIR" ] && [ -d "$DOWNLOAD_DIR" ]; then
-    rm -rf "$DOWNLOAD_DIR"
+cleanup() {
+  trap '' HUP INT TERM
+  # Preserve the only good copy even if the filesystem refuses a rollback.
+  if [ "$swap_pending" = 1 ]; then
+    if [ ! -e "$STAGED" ] && [ -e "$DEST" ]; then
+      mv "$DEST" "$STAGED" || echo "Could not move the failed replacement aside." >&2
+    fi
+    if [ -e "$PREVIOUS" ]; then
+      if [ -e "$DEST" ] || [ -L "$DEST" ] || ! mv "$PREVIOUS" "$DEST"; then
+        echo "Restore the previous app from $PREVIOUS. The backup was kept." >&2
+        SWAP_DIR=""
+      else
+        echo "Restored the previous app at $DEST." >&2
+      fi
+    fi
+    if [ "$legacy_login" = 1 ] && [ -x "$LEGACY_EXE" ]; then
+      "$LEGACY_EXE" login-item on || echo "Could not restore start at login." >&2
+    fi
   fi
+  if [ -n "$SWAP_DIR" ]; then rm -rf "$SWAP_DIR"; fi
+  if [ -n "$DOWNLOAD_DIR" ]; then rm -rf "$DOWNLOAD_DIR"; fi
 }
-trap cleanup_download EXIT
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
   echo "$*" >&2
@@ -157,13 +180,6 @@ fi
 if [ -n "$install_source" ]; then
   tower_sign_app "$SRC" no
 fi
-if [ "$TOWER_SIGN_REQUIRED" = 1 ]; then
-  # A local dist bundle can predate the installed build or come from CI.
-  tower_check_signatures "$SRC"
-  if [ "$TOWER_SIGN_REQUIRED" != 1 ] || ! codesign --verify --deep --strict "$SRC"; then
-    fail "The installed app uses Tower Dev. Rebuild with Tower Dev before installing."
-  fi
-fi
 
 # "Tower" is also the executable of an unrelated Git client, so nothing here
 # matches the bare name: the process pattern is anchored to this install's path,
@@ -171,13 +187,36 @@ fi
 # Before v0.1 the executable was HQClaudeLimits (bundle id
 # ai.yonatan-hq.claude-limits); that name is unique, so it still matches anywhere.
 PROCESS_PATTERN="$DEST/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)"
-if [ -f "$DEST/Contents/Info.plist" ]; then
+if [ -L "$DEST" ]; then
+  fail "Move the link at $DEST aside before installing."
+fi
+if [ -e "$DEST" ]; then
   existing_id="$(plutil -extract CFBundleIdentifier raw "$DEST/Contents/Info.plist" 2>/dev/null)" || existing_id="unreadable"
   case "$existing_id" in
     ai.yonyon.tower|ai.yonyon.tower.*|ai.yonatan-hq.claude-limits|ai.yonatan-hq.claude-limits.*) ;;
     *) fail "$DEST belongs to another app (bundle id $existing_id). Move it, then run this again." ;;
   esac
 fi
+
+# A partial copy must never replace a working app. Stage on the destination
+# volume so the two moves below are renames, even for a build on another disk.
+mkdir -p "$DEST_DIR"
+SWAP_DIR="$(mktemp -d "$DEST_DIR/.tower-install.XXXXXX")"
+STAGED="$SWAP_DIR/$APP_NAME.app"
+PREVIOUS="$SWAP_DIR/previous.app"
+cp -R "$SRC" "$STAGED"
+if [ -L "$STAGED" ] || [ ! -f "$STAGED/Contents/MacOS/Tower" ] || [ ! -x "$STAGED/Contents/MacOS/Tower" ]; then
+  fail "The copied app is missing the Tower executable."
+fi
+if [ "$(plutil -extract CFBundleIdentifier raw "$STAGED/Contents/Info.plist")" != ai.yonyon.tower ]; then
+  fail "The copied app does not have the Tower bundle identifier."
+fi
+if [ "$TOWER_SIGN_REQUIRED" = 1 ]; then
+  tower_check_signatures "$STAGED"
+  [ "$TOWER_SIGN_REQUIRED" = 1 ] ||
+    fail "The installed app uses Tower Dev. Rebuild with Tower Dev before installing."
+fi
+codesign --verify --deep --strict "$STAGED" || fail "The copied app failed signature verification."
 
 echo "==> stopping any running instance"
 # pkill exits 1 when nothing matched, which is the normal first-install case.
@@ -195,7 +234,7 @@ done
 # under the old bundle id. Ask the old binary whether it is on, switch it off
 # there, and switch it on for the new id after the copy, so the setting carries
 # over and no stale registration is left behind.
-legacy_login=0
+swap_pending=1
 LEGACY_EXE="$DEST/Contents/MacOS/HQClaudeLimits"
 if [ -x "$LEGACY_EXE" ]; then
   legacy_status="$("$LEGACY_EXE" login-item 2>/dev/null)" || legacy_status=""
@@ -208,10 +247,16 @@ if [ -x "$LEGACY_EXE" ]; then
   esac
 fi
 
-mkdir -p "$DEST_DIR"
 echo "==> installing to $DEST"
-rm -rf "$DEST"
-cp -R "$SRC" "$DEST"
+if [ -e "$DEST" ]; then mv "$DEST" "$PREVIOUS"; fi
+mv "$STAGED" "$DEST"
+
+echo "==> launching"
+open "$DEST"
+sleep 3
+pgrep -f "$DEST/Contents/MacOS/Tower( |\$)" >/dev/null || fail "The app did not stay running."
+swap_pending=0
+echo "Running from $DEST"
 
 # RENAME MIGRATION. SMAppService registers a bundle PATH, so renaming the app
 # leaves the previous bundle on disk STILL registered at login: the next reboot
@@ -275,17 +320,6 @@ while IFS= read -r stale; do
   fi
 done < <(find "$DEST_DIR" -maxdepth 1 -name '*.app' \
            -exec test -f '{}/Contents/MacOS/HQClaudeLimits' \; -print)
-
-echo "==> launching"
-open "$DEST"
-sleep 3
-
-if pgrep -f "$DEST/Contents/MacOS/Tower( |\$)" >/dev/null; then
-  echo "Running from $DEST"
-else
-  echo "WARNING: app did not stay running" >&2
-  exit 1
-fi
 
 # Only re-register when the registration moved: a renamed bundle path, or a
 # pre-v0.1 install whose login item was on under the old bundle id. On a plain

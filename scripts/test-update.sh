@@ -89,7 +89,8 @@ write_mock ditto \
   'destination="${!#}"' \
   '/bin/mkdir -p "$destination/Tower.app/Contents/MacOS"' \
   'printf fixture > "$destination/Tower.app/Contents/MacOS/Tower"' \
-  'printf "%s\n" "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" "<plist version=\"1.0\"><dict>" "<key>CFBundleVersion</key><string>$TOWER_TEST_NEW_SHA</string>" "</dict></plist>" > "$destination/Tower.app/Contents/Info.plist"'
+  'chmod +x "$destination/Tower.app/Contents/MacOS/Tower"' \
+  'printf "%s\n" "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" "<plist version=\"1.0\"><dict>" "<key>CFBundleIdentifier</key><string>ai.yonyon.tower</string>" "<key>CFBundleVersion</key><string>$TOWER_TEST_NEW_SHA</string>" "</dict></plist>" > "$destination/Tower.app/Contents/Info.plist"'
 write_mock gh \
   'echo "gh $*" >> "$TOWER_TEST_LOG"' \
   'if [ "$1" = "api" ] && [ "${TOWER_TEST_NO_RUN:-0}" = 1 ] && printf "%s" "$2" | grep -F "/runs?" >/dev/null; then exit 0; fi' \

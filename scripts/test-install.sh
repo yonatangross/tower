@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016
 # SC2016 is intentional everywhere in this file: mock bodies are written as
 # single-quoted strings so their variables expand at mock runtime, not while
-# write_mock and write_mock_dry generate the mock scripts.
+# write_mock generates the mock scripts.
 
 # Focused offline tests for install.sh. Every app and GitHub side effect is
 # redirected to temporary fixtures or a command mock.
@@ -14,7 +14,6 @@ TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tower-install-test.XXXXXX")"
 TEST_ROOT="$(cd "$TEST_ROOT" && pwd)"
 PROJECT_ROOT="$TEST_ROOT/project"
 MOCK_BIN="$TEST_ROOT/bin"
-MOCK_BIN_DRY="$TEST_ROOT/bin-dry"
 FIXTURES="$TEST_ROOT/fixtures"
 INSTALLED="$TEST_ROOT/installed"
 LOG="$TEST_ROOT/calls.log"
@@ -25,7 +24,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$PROJECT_ROOT/scripts" "$MOCK_BIN" "$MOCK_BIN_DRY" "$FIXTURES"
+mkdir -p "$PROJECT_ROOT/scripts" "$MOCK_BIN" "$FIXTURES"
 cp "$ROOT/scripts/install.sh" "$PROJECT_ROOT/scripts/install.sh"
 cp "$ROOT/scripts/sign-app.sh" "$PROJECT_ROOT/scripts/sign-app.sh"
 chmod +x "$PROJECT_ROOT/scripts/install.sh"
@@ -60,27 +59,12 @@ write_mock() {
   chmod +x "$MOCK_BIN/$name"
 }
 
-# Dry-run loggers shadow the destination commands in run_install_dry: they
-# record the exact arguments install.sh resolved and touch nothing on disk.
-write_mock_dry() {
-  local name="$1"
-  shift
-  printf '%s\n' '#!/usr/bin/env bash' "$@" > "$MOCK_BIN_DRY/$name"
-  chmod +x "$MOCK_BIN_DRY/$name"
-}
-
-write_mock_dry mkdir 'echo "mkdir $*" >> "$TOWER_TEST_LOG"'
-write_mock_dry rm 'echo "rm $*" >> "$TOWER_TEST_LOG"'
-write_mock_dry cp 'echo "cp $*" >> "$TOWER_TEST_LOG"'
-write_mock_dry find 'echo "find $*" >> "$TOWER_TEST_LOG"'
-write_mock_dry mv 'echo "mv $*" >> "$TOWER_TEST_LOG"'
-
 # mkdir and cp pass through to the real binaries: every argument install.sh can
 # hand them resolves inside TEST_ROOT (DEST_DIR comes from TOWER_TEST_INSTALLED,
 # DOWNLOAD_DIR lives under TMPDIR), so the suite exercises real filesystem
 # behavior and the sandboxing rests on the destination hook, not on pretending.
 write_mock pkill 'echo "pkill $*" >> "$TOWER_TEST_LOG"' 'exit 1'
-write_mock open 'echo "open $*" >> "$TOWER_TEST_LOG"'
+write_mock open 'echo "open $*" >> "$TOWER_TEST_LOG"' '[ "${TOWER_TEST_FAILURE:-}" != launch ]'
 write_mock sleep 'echo "sleep $*" >> "$TOWER_TEST_LOG"'
 write_mock pgrep 'echo "pgrep $*" >> "$TOWER_TEST_LOG"' 'exit 0'
 write_mock mkdir \
@@ -94,15 +78,22 @@ write_mock find \
   '/usr/bin/find "$@"'
 write_mock mv \
   'echo "mv $*" >> "$TOWER_TEST_LOG"' \
+  'case "${TOWER_TEST_FAILURE:-}:$1" in' \
+  '  swap:*/.tower-install.*/Tower.app|restore:*/.tower-install.*/Tower.app|restore:*/previous.app) exit 1 ;;' \
+  'esac' \
   '/bin/mv "$@"'
 write_mock cp \
   'echo "cp $*" >> "$TOWER_TEST_LOG"' \
+  'if [ "${TOWER_TEST_FAILURE:-}" = copy ]; then /bin/mkdir -p "${!#}"; exit 1; fi' \
   '/bin/cp "$@"'
 write_mock ditto \
   'echo "ditto $*" >> "$TOWER_TEST_LOG"' \
   'destination="${!#}"' \
   '/bin/mkdir -p "$destination/Tower.app/Contents/MacOS"' \
-  'printf fixture > "$destination/Tower.app/Contents/MacOS/Tower"'
+  'printf fixture > "$destination/Tower.app/Contents/MacOS/Tower"' \
+  'chmod +x "$destination/Tower.app/Contents/MacOS/Tower"' \
+  'plutil -create xml1 "$destination/Tower.app/Contents/Info.plist"' \
+  'plutil -insert CFBundleIdentifier -string ai.yonyon.tower "$destination/Tower.app/Contents/Info.plist"'
 write_mock gh \
   'echo "gh $*" >> "$TOWER_TEST_LOG"' \
   'if [ "$1" = "api" ] && [ "${TOWER_TEST_NO_RUN:-0}" = 1 ] && printf "%s" "$2" | grep -F "/runs?" >/dev/null; then exit 0; fi' \
@@ -128,7 +119,7 @@ write_mock gh \
 write_mock security \
   'echo "security $*" >> "$TOWER_TEST_LOG"' \
   'if [ "${TOWER_TEST_IDENTITY:-0}" = 1 ]; then' \
-  '  echo "  1) F77E22A019796AD04615E525A9BD0A1598CD9382 \"Tower Dev\""' \
+  '  echo "  1) 0123456789012345678901234567890123456789 \"Tower Dev\""' \
   '  echo "     1 valid identities found"' \
   'else' \
   '  echo "     0 valid identities found"' \
@@ -146,6 +137,7 @@ run_install() {
   : > "$LOG"
   PATH="$MOCK_BIN:$PATH" \
   TMPDIR="$TEST_ROOT" \
+  TOWER_TEST_FAILURE="${TOWER_TEST_FAILURE:-}" \
   TOWER_TEST_LOG="$LOG" \
   TOWER_TEST_FIXTURES="$FIXTURES" \
   TOWER_TEST_INSTALLED="$INSTALLED" \
@@ -156,24 +148,12 @@ run_install() {
   "$PROJECT_ROOT/scripts/install.sh" "$@" 2>&1 | tee "$LOG.out"
 }
 
-# Mirrors run_install so future dry tests can forward flags; the current dry
-# test runs it with no arguments.
-# shellcheck disable=SC2120
-run_install_dry() {
-  : > "$LOG"
-  PATH="$MOCK_BIN_DRY:$MOCK_BIN:$PATH" \
-  TMPDIR="$TEST_ROOT" \
-  TOWER_TEST_LOG="$LOG" \
-  TOWER_TEST_FIXTURES="$FIXTURES" \
-  TOWER_TEST_INSTALLED="$INSTALLED" \
-  TOWER_TEST_NO_RUN="$TOWER_TEST_NO_RUN" \
-  TOWER_INSTALL_FROM="${TOWER_INSTALL_FROM:-}" \
-  "$PROJECT_ROOT/scripts/install.sh" "$@"
-}
-
 prepare_local_bundle() {
   mkdir -p "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS"
   printf local > "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS/Tower"
+  chmod +x "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS/Tower"
+  printf '%s\n' '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>ai.yonyon.tower</string></dict></plist>' \
+    > "$PROJECT_ROOT/dist/Tower.app/Contents/Info.plist"
 }
 
 test_default_uses_local_bundle() {
@@ -210,13 +190,14 @@ test_release_downloads_requested_tag() {
   rm -rf "$INSTALLED"
 }
 
-test_dest_hook_survives_dropped_destination_mocks() {
+test_destination_stays_in_sandbox() {
   prepare_local_bundle
-  run_install_dry
-  # The dry-run log records the exact paths install.sh itself passed to rm,
-  # cp and find, so install.sh must resolve the destination from
-  # TOWER_TEST_INSTALLED. Nothing here touches the real home directory.
-  assert_contains "rm -rf $INSTALLED/Tower.app" "$LOG"
+  # Use an empty home as a second boundary if the destination hook breaks.
+  HOME="$TEST_ROOT/empty-home" TOWER_TEST_REAL_RM=1 run_install
+  assert_contains "cp -R $PROJECT_ROOT/dist/Tower.app $INSTALLED/.tower-install." "$LOG"
+  assert_contains "mv $INSTALLED/.tower-install." "$LOG"
+  assert_contains "rm -rf $INSTALLED/.tower-install." "$LOG"
+  assert_not_contains "$TEST_ROOT/empty-home/Applications" "$LOG"
   assert_not_contains "$HOME/Applications" "$LOG"
 }
 
@@ -253,7 +234,7 @@ test_artifact_is_resigned_with_tower_dev() {
   TOWER_TEST_IDENTITY=1
   run_install --from-artifact
   TOWER_TEST_IDENTITY=0
-  assert_contains "codesign --force --timestamp=none --sign F77E22A019796AD04615E525A9BD0A1598CD9382 $TEST_ROOT/tower-install." "$LOG"
+  assert_contains "codesign --force --timestamp=none --sign 0123456789012345678901234567890123456789 $TEST_ROOT/tower-install." "$LOG"
   assert_contains "/unpacked/Tower.app" "$LOG"
   # Signed before it first runs, so the first launch already carries the stable requirement.
   sign_line="$(grep -n '^codesign ' "$LOG" | head -1 | cut -d: -f1)"
@@ -265,7 +246,8 @@ test_artifact_is_resigned_with_tower_dev() {
 test_artifact_keeps_its_signature_without_identity() {
   run_install --from-artifact
   assert_contains 'security find-identity -v -p codesigning' "$LOG"
-  assert_not_contains 'codesign ' "$LOG"
+  assert_not_contains 'codesign --force' "$LOG"
+  assert_contains 'codesign --verify --deep --strict' "$LOG"
   rm -rf "$INSTALLED"
 }
 
@@ -274,14 +256,16 @@ test_local_bundle_is_not_resigned() {
   TOWER_TEST_IDENTITY=1
   run_install
   TOWER_TEST_IDENTITY=0
-  assert_not_contains 'codesign ' "$LOG"
+  assert_not_contains 'codesign --force' "$LOG"
+  assert_contains 'codesign --verify --deep --strict' "$LOG"
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
 test_local_install_preserves_tower_dev() {
   local dest="$INSTALLED/Tower.app" src="$PROJECT_ROOT/dist/Tower.app"
   prepare_local_bundle
-  mkdir -p "$dest"
+  mkdir -p "$INSTALLED"
+  cp -R "$src" "$dest"
   echo 'Authority=Tower Dev' > "$dest/signature"
   touch "$dest/original"
   if TOWER_TEST_REAL_RM=1 run_install; then fail "installed ad hoc over Tower Dev"; fi
@@ -290,7 +274,7 @@ test_local_install_preserves_tower_dev() {
   cp "$dest/signature" "$src/signature"
   touch "$src/invalid"
   if TOWER_TEST_REAL_RM=1 run_install; then fail "accepted broken signature"; fi
-  assert_contains "codesign --verify --deep --strict $src" "$LOG"
+  assert_contains "codesign --verify --deep --strict $INSTALLED/.tower-install." "$LOG"
   assert_not_contains 'pkill ' "$LOG"
   assert_file "$dest/original"
   rm "$src/invalid"
@@ -298,6 +282,40 @@ test_local_install_preserves_tower_dev() {
   assert_not_file "$dest/original"
   assert_file "$dest/Contents/MacOS/Tower"
   assert_not_contains 'codesign --force' "$LOG"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_failed_replacement_keeps_previous_app() {
+  local dest="$INSTALLED/Tower.app" fault
+  prepare_local_bundle
+  mkdir -p "$INSTALLED"
+  cp -R "$PROJECT_ROOT/dist/Tower.app" "$dest"
+  printf original > "$dest/Contents/MacOS/Tower"
+  for fault in copy swap launch restore; do
+    if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE="$fault" run_install; then
+      fail "install succeeded despite $fault failure"
+    fi
+    case "$fault" in
+      copy)
+        assert_contains "cp -R $PROJECT_ROOT/dist/Tower.app $INSTALLED/.tower-install." "$LOG"
+        assert_not_contains 'pkill ' "$LOG" ;;
+      swap)
+        assert_contains "mv $dest $INSTALLED/.tower-install." "$LOG"
+        assert_contains "/previous.app $dest" "$LOG"
+        assert_not_contains 'open ' "$LOG" ;;
+      launch)
+        assert_contains "open $dest" "$LOG"
+        assert_contains "/previous.app $dest" "$LOG" ;;
+      restore)
+        assert_contains "Restore the previous app from $INSTALLED/.tower-install." "$LOG.out"
+        assert_not_file "$dest"
+        [ "$(cat "$INSTALLED"/.tower-install.*/previous.app/Contents/MacOS/Tower)" = original ] ||
+          fail "lost backup when restore failed"
+        continue ;;
+    esac
+    [ "$(cat "$dest/Contents/MacOS/Tower")" = original ] || fail "lost app after $fault failure"
+    [ -z "$(find "$INSTALLED" -name '.tower-install.*' -print)" ] || fail "staging folder left after $fault"
+  done
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
@@ -315,7 +333,7 @@ legacy_install() {
 
 # The new build in these tests is a script, so `login-item on` is recorded, not run.
 prepare_scripted_bundle() {
-  mkdir -p "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS"
+  prepare_local_bundle
   printf '%s\n' '#!/usr/bin/env bash' 'echo "tower $*" >> "$TOWER_TEST_LOG"' \
     > "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS/Tower"
   chmod +x "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS/Tower"
@@ -433,6 +451,7 @@ test_sibling_that_never_answers_does_not_hang_the_install() {
 
 test_default_uses_local_bundle
 test_local_install_preserves_tower_dev
+test_failed_replacement_keeps_previous_app
 test_sibling_that_never_answers_does_not_hang_the_install
 test_user_named_backup_is_kept_and_unregistered
 test_renamed_leftover_moves_aside
@@ -450,5 +469,5 @@ test_release_downloads_requested_tag
 test_env_install_from_artifact_matches_flag
 test_env_install_from_rejects_unknown_source
 test_bad_checksum_stops_before_app_processes
-test_dest_hook_survives_dropped_destination_mocks
+test_destination_stays_in_sandbox
 echo 'PASS: install.sh artifact, release, checksum, env source, signing, and default behavior'
