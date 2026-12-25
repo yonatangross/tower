@@ -67,8 +67,8 @@ tower_sign_preflight() {
 
   # A restricted session can see the installed signature but no identities.
   # Keep the selected hash for signing so a later lookup cannot change policy.
-  if ! identities="$(security find-identity -v -p codesigning 2>&1)"; then
-    echo "   NOTE: security find-identity failed: $identities" >&2
+  if ! identities="$(security find-identity -v -p codesigning 2>/dev/null)"; then
+    echo "Could not look up signing identities." >&2
     identities=""
   fi
   TOWER_SIGN_HASH="$(printf '%s\n' "$identities" |
@@ -83,7 +83,7 @@ tower_sign_app() {
   local app="$1" adhoc_fallback="${2:-yes}" sign_hash="$TOWER_SIGN_HASH"
   TOWER_SIGNED=""
   if [ -n "$sign_hash" ]; then
-    echo "==> codesign with \"$TOWER_SIGN_IDENTITY_NAME\" ($sign_hash)"
+    echo "Signing the app with Tower Dev."
     if codesign --force --timestamp=none --sign "$sign_hash" "$app"; then
       TOWER_SIGNED="$TOWER_SIGN_IDENTITY_NAME"
       return 0

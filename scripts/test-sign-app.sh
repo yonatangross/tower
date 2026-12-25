@@ -64,7 +64,8 @@ done
 echo 'Authority=Tower Dev' > "$installed/signature"
 KEY=missing blocked "$build"
 KEY=denied blocked "$build" --build
-grep -Fq 'security find-identity failed' "$work/out" || fail "lost lookup error"
+grep -Fq 'Could not look up signing identities.' "$work/out" || fail "lost lookup error"
+if grep -Fq 'operation not permitted' "$work/out"; then fail "printed raw lookup error"; fi
 grep -Fq 'Run this from a normal Terminal window.' "$work/out" || fail "missing Terminal guidance"
 : > "$LOG"
 if INSPECT_FAIL=1 KEY=missing /bin/bash "$build" --build > "$work/out" 2>&1; then fail "unreadable signature"; fi
@@ -108,6 +109,8 @@ echo 'Authority=Tower Dev' > "$installed/signature"
 
 : > "$LOG"
 KEY=visible /bin/bash "$build" --build > "$work/out" 2>&1 || fail "key available"
+grep -Fq 'Signing the app with Tower Dev.' "$work/out" || fail "missing signing notice"
+if grep -Fq '0123456789012345678901234567890123456789' "$work/out"; then fail "printed fingerprint"; fi
 [ "$(head -2 "$LOG")" = "$(printf 'security find-identity -v -p codesigning\ncargo')" ] || fail "preflight order"
 grep -Fxq "codesign --force --timestamp=none --sign 0123456789012345678901234567890123456789 $output" "$LOG" || fail "wrong key"
 : > "$LOG"

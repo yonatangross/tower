@@ -238,10 +238,13 @@ The Rust app is copied by hand. The check does not cover that copy.
 - **Installing a Swift artifact or release** with `scripts/install.sh` or
   `scripts/update.sh` uses the same signing policy. The installer re-signs a
   download when the key is available. If the installed app uses **Tower Dev**,
-  a missing key stops the download. Before stopping that app, the installer
-  checks the replacement's signer and verifies its signature, including nested
-  code. A local bundle already signed by **Tower Dev** needs no signing key
-  to install. See `scripts/sign-app.sh`.
+  a missing key stops the download. A local bundle already signed by **Tower Dev**
+  needs no signing key to install. See `scripts/sign-app.sh`.
+- The Swift installer copies the new app beside the installed copy. It checks
+  the executable, bundle identifier and signature, including nested code, before
+  stopping Tower. It also checks the signer when replacing a **Tower Dev** app.
+  If the swap or launch fails, the installer restores the previous copy.
+  If macOS blocks the restore, the installer prints the backup location.
 
 #### Creating the Tower Dev identity (once per machine)
 
@@ -274,7 +277,7 @@ cd - && rm -rf "$work"
 ```
 
 `-T /usr/bin/codesign` lets `codesign` use the key without a prompt; `add-trusted-cert` asks for
-your password once. The next `scripts/build-app.sh` prints `codesign with "Tower Dev"`. Items the
+your password once. The next `scripts/build-app.sh` prints `Signing the app with Tower Dev.` Items the
 previous ad-hoc builds wrote still refuse that first build once, and are re-created as described
 below; after that, rebuilds read them silently.
 

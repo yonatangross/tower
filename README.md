@@ -151,11 +151,13 @@ You need Rust and the Xcode Command Line Tools. If Tower is already installed,
 read [Keychain prompts](#keychain-prompts) before replacing it.
 
 ```bash
-git clone https://github.com/yonatangross/tower.git
-cd tower
-rust/scripts/build-app-rs.sh --build  # checks signing before Cargo, builds dist/Tower-rs.app
-cp -R dist/Tower-rs.app ~/Applications/
-mkdir -p ~/.local/bin && ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
+git clone https://github.com/yonatangross/tower.git &&
+cd tower &&
+rust/scripts/build-app-rs.sh --build &&
+mkdir -p ~/Applications &&
+cp -R dist/Tower-rs.app ~/Applications/ &&
+mkdir -p ~/.local/bin &&
+ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs &&
 tower-rs status
 ```
 
