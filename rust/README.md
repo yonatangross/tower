@@ -142,8 +142,8 @@ TOWER_DEMO=1 TOWER_SUPPORT_DIR=/tmp/tower-demo ./target/debug/tower-rs mcp
 ## Switching a Mac from the Swift app
 
 You quit the app and turn its login item off. `tower-rs` only reads, refuses whatever it
-cannot read, and then changes one link: `~/.local/bin/tower`. Install `Tower-rs.app` in
-`~/Applications` first (see the main README).
+cannot read, and then changes one link: `~/.local/bin/tower`. Follow the
+[installation instructions](../README.md#install) for `Tower-rs.app` first.
 
 1. Ask whether this is a good moment. It changes nothing:
 
@@ -269,22 +269,47 @@ binary's MCP server. Two caveats:
 
 ## Cutting a release
 
-Release lines: `v0.1.x` is the legacy Swift app (`release-app.yml`), `v0.2.0` and later
-are this app. `release-rust.yml` builds `Tower-rs.app.zip` and its `.sha256` as a
-workflow artifact on every `rust/**` change on `main`; it creates no release and holds
-no secret. A person attaches the artifact to a **draft** release, after the operator's
-yes. The notes live in `docs/releases/v0.2.0.md`.
+The Swift app uses `v0.1.x` tags. The Rust app starts at `v0.2.0`.
+Pushes and pull requests build and test the Rust package. Only a manual run
+on main uploads `Tower-rs.app.zip` and its checksum. GitHub keeps them for 14 days.
+After they expire, start a new manual run. This works while the approved
+commit is the newest on `main`. After that, a newer commit needs a new approval.
+The workflow creates no release.
+
+After approval, open [Release Tower-rs app](https://github.com/yonatangross/tower/actions/workflows/release-rust.yml)
+and choose **Run workflow** on `main` with version `0.2.0`. Wait for that run to
+succeed. Copy its numeric ID from the run URL into `RUN` below. Run these commands
+from the repository root with the approved commit checked out.
 
 ```bash
-cd rust && cargo test --workspace && cd ..          # green first (unsandboxed)
-RUN="$(gh run list --repo yonatangross/tower --workflow release-rust.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
-SHA="$(gh run view "$RUN" --repo yonatangross/tower --json headSha --jq .headSha)"
+(
+set -eu
+RUN=REPLACE_WITH_RUN_ID
+VERSION=0.2.0
+(cd rust && cargo test --workspace)
+SHA="$(gh run view "$RUN" --repo yonatangross/tower \
+  --json event,headBranch,headSha,conclusion,workflowName \
+  --jq 'select(.workflowName == "Release Tower-rs app" and .event == "workflow_dispatch" and .headBranch == "main" and .conclusion == "success") | .headSha')"
+if [ "$SHA" != "$(git rev-parse HEAD)" ]; then
+  echo "Choose the successful manual Rust run for the checked-out commit." >&2
+  exit 1
+fi
 OUTDIR="$(mktemp -d)"
 gh run download "$RUN" --repo yonatangross/tower --name "tower-rs-app-$SHA" --dir "$OUTDIR"
-(cd "$OUTDIR" && shasum -a 256 -c Tower-rs.app.zip.sha256)
-gh release create v0.2.0 --repo yonatangross/tower --draft --target "$SHA" \
-  --title "Tower 0.2.0: the Rust app" --notes-file docs/releases/v0.2.0.md \
+(cd "$OUTDIR" && shasum -a 256 -c Tower-rs.app.zip.sha256) || {
+  echo "Checksum failed. Do not attach the file. Start a new manual run." >&2
+  exit 1
+}
+unzip -p "$OUTDIR/Tower-rs.app.zip" Tower-rs.app/Contents/Info.plist > "$OUTDIR/Info.plist"
+APP_VERSION="$(plutil -extract CFBundleShortVersionString raw "$OUTDIR/Info.plist")"
+if [ "$APP_VERSION" != "$VERSION" ]; then
+  echo "The app is version $APP_VERSION. Start a new manual run for version $VERSION." >&2
+  exit 1
+fi
+gh release create "v$VERSION" --repo yonatangross/tower --draft --target "$SHA" \
+  --title "Tower $VERSION: the Rust app" --notes-file "docs/releases/v$VERSION.md" \
   "$OUTDIR/Tower-rs.app.zip" "$OUTDIR/Tower-rs.app.zip.sha256"
+)
 ```
 
 Publishing the draft creates the tag. Signing is ad hoc: no Developer ID identity or

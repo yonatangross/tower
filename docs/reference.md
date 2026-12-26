@@ -44,41 +44,21 @@ CURSOR  (1 available)
 
 ## Install
 
-Tagged releases (`v*`) are the supported install. The README's quick start and
-the [setup playbook](playbooks/setup.md) cover the plain zip. From a clone,
-`install.sh` does the same download, checksum check and install, and also
-handles start at login and an upgrade from a build before v0.1:
+For a first install of Swift Tower v0.1.4, follow the
+[Legacy Swift app instructions](../README.md#legacy-swift-app). They
+check the app and CLI destinations before calling the installer. Stop
+if any step fails. Enable start at login only if you want it.
 
-```bash
-./scripts/install.sh --from-release v0.1.4
-ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
-tower login-item on
-```
+For a different tagged Swift release, use the same block with that tag.
+For an existing installation, see [Updating after a merge](#updating-after-a-merge).
+The [Swift installer](../scripts/install.sh) takes a local build from
+`dist/Tower.app` by default. Its `--from-artifact` option selects the latest
+successful main build. For both releases and workflow artifacts, the installer
+checks the archive name and SHA-256 before unpacking. If either check fails,
+stop. Do not unpack a workflow download over the running app.
 
-Prerequisites: the `gh` CLI, authenticated (`gh auth status`).
-
-Every push to `main` also builds a `tower-app-<sha>` workflow artifact, for
-testing an unreleased change: `./scripts/install.sh --from-artifact` takes the
-newest successful `Release Tower app` run on `main`. Both options verify the
-archive's SHA-256 against the checksum shipped alongside it before unpacking; a
-checksum mismatch or a malformed manifest fails the install rather than
-installing an unverified bundle.
-
-Installing to `~/Applications` (the default) rather than running from `dist/`
-matters: the login item registers against the bundle's path, and `build-app.sh`
-starts with `rm -rf dist/`.
-
-Rollback: install an older tag with `--from-release <tag>`. For an untagged
-build, download that run's `tower-app-<sha>` artifact by hand and apply the same
-checksum check before unpacking:
-
-```bash
-gh run download <run-id> --repo yonatangross/tower --name tower-app-<sha> --dir /tmp/tower-old
-cd /tmp/tower-old && shasum -a 256 -c Tower.app.zip.sha256
-```
-
-If you already have a local build, `./scripts/build-app.sh` followed by a bare
-`./scripts/install.sh` (no flags) installs `dist/Tower.app` directly.
+Keep the installed copy in `~/Applications`. The login item registers
+the app by path, and the builder clears `dist/` on the next build.
 
 ### Upgrading from a build before v0.1
 
@@ -97,8 +77,7 @@ What macOS ties to the old id and asks for once more:
   one prompt per Re-trust, as for any release (README, "Keychain prompts").
 - **Privacy prompts.** Any permission macOS granted the old build (for example access
   to another app's data) is asked for again the first time Tower needs it.
-- **Start at login**, if you installed by unzipping rather than with
-  `scripts/install.sh`: run `tower login-item on` once.
+- **Start at login** is optional. Turn it on in the panel if you want it.
 
 ## Updating after a merge
 
@@ -130,11 +109,10 @@ installed with:
 
 ## CLI
 
-The same binary answers without the GUI. Symlink it once:
-
-```bash
-ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
-```
+The [Legacy Swift app instructions](../README.md#legacy-swift-app) create
+the CLI link on first install. If Tower is already installed without that
+link, use `~/Applications/Tower.app/Contents/MacOS/Tower` in place of `tower`
+in the commands below.
 
 | Command | Does |
 |---|---|
@@ -215,12 +193,19 @@ for the differences between the Swift and Rust apps.
 
 ### Signing, and why an owned item can refuse a rebuild
 
-A Keychain item's ACL names the code signature of the build that wrote it. `scripts/build-app.sh`
-signs with a self-signed code-signing identity named **Tower Dev** when
-`security find-identity -v -p codesigning` lists one, and ad-hoc (`codesign --sign -`) otherwise.
+A Keychain item records which code signature can access it. The Swift and Rust
+builders check the installed app in `~/Applications` and the selected output
+before a local build. If either uses **Tower Dev** and the signing key is
+unavailable, the build stops. Retry from a Terminal with access to that key.
+An ad hoc signature is an option for a fresh build with no existing signature
+to preserve. A failed Tower Dev signing attempt stops the build.
 
-- **Tower Dev**: every local build carries the same designated requirement, so an item keeps
-  naming the app across builds. That alone is not enough. macOS also pins an item to the
+The check compares only the signer’s name. A second certificate called
+**Tower Dev** passes, so saved accounts may ask for Keychain access again.
+The Rust app is copied by hand. The check does not cover that copy.
+
+- With **Tower Dev**, reusing the same certificate can preserve the designated
+  requirement across builds. macOS can still pin the item to the
   `cdhash` of the build that last wrote it (its partition list; a self-signed identity has no
   team to pin to), so the next build gets -25293 until one re-trust. Measured 2026-12-21 with
   two builds signed by Tower Dev under one identifier.
@@ -228,12 +213,32 @@ signs with a self-signed code-signing identity named **Tower Dev** when
   `errSecAuthFailed` (-25293) or `errSecInteractionNotAllowed` (-25308) to today's. CI and
   `release-app.yml` always sign ad-hoc (no identity or signing secret exists there), so a CI
   artifact arrives in this case.
-- **Installing an artifact or a release** (`scripts/install.sh --from-artifact`,
-  `--from-release <tag>`, and `scripts/update.sh`, which delegates to it) re-signs the
-  downloaded bundle with **Tower Dev** before its first launch when this machine has the
-  identity (#121), so an update no longer orphans every owned seat item. Without the identity
-  the artifact keeps its ad-hoc signature. `scripts/sign-app.sh` holds the one rule both
-  scripts use.
+- **Installing a Swift artifact or release** with `scripts/install.sh` or
+  `scripts/update.sh` uses the same signing policy. The installer re-signs a
+  download when the key is available. If the installed app uses **Tower Dev**,
+  a missing key stops the download. A local bundle already signed by **Tower Dev**
+  needs no signing key to install. See `scripts/sign-app.sh`.
+- The Swift installer copies the new app beside the installed copy. It checks
+  the executable, bundle identifier and signature, including nested code, before
+  stopping Tower. It also checks the signer when replacing a **Tower Dev** app.
+  The installer needs a real `~/Applications` folder, not a symbolic link.
+  After you move the link aside, apps in its target folder no longer appear in `~/Applications`.
+  Quit any legacy copy running elsewhere before you install or update.
+  It only stops processes owned by the current user. It waits up to three
+  seconds each for legacy apps directly in the installation folder and for
+  Tower to quit. If either is still running, the installer leaves the app in place.
+  Login item calls to old versions time out after ten seconds. Restart your
+  agents after an update so their MCP processes use the new version.
+- If the swap or launch fails, the installer stops the replacement before
+  restoring the previous copy. Open the restored app yourself at the path
+  shown. On a first install, a failed launch removes the new app and tells
+  you. If Tower will not quit, the installer leaves its files in place.
+- If the restore fails or power is lost during the swap, the previous app
+  may remain in a hidden `.tower-install.*` folder in `~/Applications`.
+  Both install and update stop and show the path to `previous.app` before
+  downloading or reopening the app. If the new copy works, move the backup
+  aside. Otherwise quit Tower, move any failed copy aside, then move the
+  backup to `~/Applications/Tower.app` and open it yourself.
 
 #### Creating the Tower Dev identity (once per machine)
 
@@ -243,32 +248,10 @@ Keychain Access:
 2. Name `Tower Dev`, Identity Type **Self Signed Root**, Certificate Type **Code Signing**, then **Create**.
 3. In the login keychain open the new `Tower Dev` certificate, expand **Trust**, and set
    **Code Signing** to **Always Trust**. Close the window and enter your password.
-4. Check: `security find-identity -v -p codesigning` lists `"Tower Dev"`.
+4. In Keychain Access, check that **Tower Dev** appears under **My Certificates**.
 
-The `security` CLI equivalent (the key never leaves `$TMPDIR`, the bundle is deleted at the end):
-
-```bash
-work="$(mktemp -d)" && cd "$work"
-printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = ext' 'prompt = no' \
-  '[dn]' 'CN = Tower Dev' \
-  '[ext]' 'basicConstraints = critical, CA:false' 'keyUsage = critical, digitalSignature' \
-  'extendedKeyUsage = critical, codeSigning' > tower-dev.cnf
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config tower-dev.cnf \
-  -keyout tower-dev.key -out tower-dev.pem
-export P12PASS="$(openssl rand -hex 16)"
-# Homebrew OpenSSL 3 needs -legacy here, or `security import` rejects the bundle.
-openssl pkcs12 -export -inkey tower-dev.key -in tower-dev.pem -name "Tower Dev" \
-  -passout env:P12PASS -out tower-dev.p12
-security import tower-dev.p12 -k ~/Library/Keychains/login.keychain-db -P "$P12PASS" -T /usr/bin/codesign
-security add-trusted-cert -p codeSign -k ~/Library/Keychains/login.keychain-db tower-dev.pem
-security find-identity -v -p codesigning
-cd - && rm -rf "$work"
-```
-
-`-T /usr/bin/codesign` lets `codesign` use the key without a prompt; `add-trusted-cert` asks for
-your password once. The next `scripts/build-app.sh` prints `codesign with "Tower Dev"`. Items the
-previous ad-hoc builds wrote still refuse that first build once, and are re-created as described
-below; after that, rebuilds read them silently.
+The next `scripts/build-app.sh` prints `Signing the app with Tower Dev.`
+Saved accounts may need Re-trust after a change of signer.
 
 #### What Tower does when an owned item refuses the build
 

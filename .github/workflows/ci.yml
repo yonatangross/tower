@@ -43,6 +43,7 @@ jobs:
       - name: Installer and update script tests
         run: |
           /bin/bash scripts/test-install.sh
+          /bin/bash scripts/test-sign-app.sh
           /bin/bash scripts/test-update.sh
           /bin/bash scripts/test-statusline-anchor.sh
       - name: Unit tests
@@ -67,6 +68,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+      - name: Check Rust release triggers and downloads
+        run: ruby scripts/test-release-workflow.rb
       - name: Test
         run: cargo test --workspace
       - name: Clippy

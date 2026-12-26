@@ -4,29 +4,13 @@ From nothing to a panel that shows your accounts. About five minutes.
 
 ## 1. Install
 
-Requirements: macOS 14 or later on Apple silicon. On an Intel Mac, build from
-source (see the README, "Build from source").
+For the Swift app on Apple silicon with macOS 14 or later, use the
+[Legacy Swift app instructions for v0.1.4](../../README.md#legacy-swift-app).
+You need a Tower source checkout and the GitHub CLI signed in. The block
+checks the download, installs Tower and creates the CLI link. Continue to
+first launch only if the block succeeds.
 
-```bash
-gh release download --repo yonatangross/tower --pattern 'Tower.app.zip*'
-shasum -a 256 -c Tower.app.zip.sha256
-ditto -x -k Tower.app.zip ~/Applications
-```
-
-`shasum` must print `Tower.app.zip: OK`. Anything else, stop and delete the
-download.
-
-No `gh`? Download `Tower.app.zip` and `Tower.app.zip.sha256` from the
-[latest release](https://github.com/yonatangross/tower/releases/latest) in a
-browser and run the same two commands from the download folder.
-
-Optional, for the CLI and the MCP server:
-
-```bash
-mkdir -p ~/.local/bin
-ln -sf ~/Applications/Tower.app/Contents/MacOS/Tower ~/.local/bin/tower
-tower selftest
-```
+For the Rust app, see [Build from source](../../README.md#build-from-source).
 
 ## 2. First launch
 

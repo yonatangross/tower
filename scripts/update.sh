@@ -46,6 +46,11 @@ installed_sha() {
 }
 
 [ -x "$INSTALL" ] || fail "install.sh missing or not executable at $INSTALL"
+# shellcheck source=scripts/install-common.sh
+. "$ROOT/scripts/install-common.sh"
+tower_check_install_dir "$DEST_DIR"
+tower_check_interrupted_install "$DEST_DIR"
+tower_check_other_legacy_apps "$DEST_DIR"
 command -v gh >/dev/null 2>&1 || fail "gh CLI is required (see README, gh auth status)."
 
 old_sha="$(installed_sha "$DEST")"
@@ -69,9 +74,13 @@ artifact_sha="${artifact_name#tower-app-}"
 if [ "${#old_sha}" -ge 7 ]; then
   case "$artifact_sha" in
     "$old_sha"*)
-      if pgrep -f "$DEST/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)" >/dev/null 2>&1; then
+      install_root="$(tower_process_root "$DEST_DIR")"
+      if pgrep -U "$(id -u)" -f "^$install_root/Tower[.]app/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)" >/dev/null 2>&1; then
         echo "Already at $old_sha ($artifact_name). Nothing to do."
       else
+        if ! tower_verify_swift_app "$DEST" Tower; then
+          fail "Quit Tower. Move $DEST to another folder. Run scripts/install.sh --from-artifact to install a fresh copy."
+        fi
         echo "Already at $old_sha, but the app is not running; relaunching."
         open "$DEST"
       fi

@@ -13,20 +13,65 @@ network requests go to the providers' own usage APIs. The original Swift app (`S
 
 ## Install Tower for the user
 
-When the user has asked you to install Tower, run these steps in order without asking
-further questions. Stop and report if a step fails; never skip the checksum.
+When the user asks you to install Tower, run this first install block as a unit in Bash or zsh
+without asking further questions. Never skip the checksum. On failure, stop and
+report it. Do not register MCP or start Tower if the block failed.
 
 ```bash
-cd "$(mktemp -d)"
-TAG="$(gh release list --repo yonatangross/tower --exclude-drafts --json tagName --jq '[.[] | select(.tagName | startswith("v0.1.") | not)][0].tagName // empty')"   # newest Rust release (v0.2.0 and later)
-[ -n "$TAG" ] || { echo "no Rust release is published yet; build from source (README)"; exit 1; }
-gh release download "$TAG" --repo yonatangross/tower --pattern 'Tower-rs.app.zip*'
-shasum -a 256 -c Tower-rs.app.zip.sha256       # must print "Tower-rs.app.zip: OK"; otherwise stop
-mkdir -p ~/Applications ~/.local/bin
-ditto -x -k Tower-rs.app.zip ~/Applications
-ln -sf ~/Applications/Tower-rs.app/Contents/MacOS/tower-rs ~/.local/bin/tower-rs
-# MCP check: the reply must contain tower_status (grep exits non zero otherwise)
-printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ~/.local/bin/tower-rs mcp | grep -q tower_status
+(
+set -euo pipefail
+app="$HOME/Applications/Tower-rs.app"
+cli="$HOME/.local/bin/tower-rs"
+check_destinations() {
+  for target in "$app" "$cli"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      echo "Quit Tower, move $target aside yourself, then start again." >&2
+      exit 1
+    fi
+  done
+}
+check_destinations
+mkdir -p "$HOME/Applications" "$HOME/.local/bin"
+work="$(mktemp -d "$HOME/Applications/.tower-first.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+trap 'echo "Install interrupted. Check $app and $cli before retrying." >&2; exit 1' HUP INT TERM
+cd "$work"
+tag="$(gh release list --repo yonatangross/tower --exclude-drafts --json tagName --jq '[.[] | select(.tagName | startswith("v0.1.") | not)][0].tagName // empty')"
+if [ -z "$tag" ]; then
+  echo "No Rust release is published yet. See the README to build from source." >&2
+  exit 1
+fi
+gh release download "$tag" --repo yonatangross/tower --pattern 'Tower-rs.app.zip*'
+if ! verified="$(shasum -a 256 -c Tower-rs.app.zip.sha256)" ||
+   [ "$verified" != "Tower-rs.app.zip: OK" ]; then
+  echo "The checksum did not verify Tower-rs.app.zip." >&2
+  exit 1
+fi
+echo "Checksum OK"
+ditto -x -k Tower-rs.app.zip "$work"
+bundle="$work/Tower-rs.app"
+exe="$bundle/Contents/MacOS/tower-rs"
+if [ -L "$bundle" ] || [ ! -f "$exe" ] || [ ! -x "$exe" ] || [ -L "$exe" ] ||
+   [ "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" != ai.yonyon.tower.rs ]; then
+  echo "The staged app is incomplete or has the wrong identifier." >&2
+  exit 1
+fi
+codesign --verify --deep --strict "$bundle"
+check_destinations
+mv -n "$bundle" "$HOME/Applications/"
+if [ -e "$bundle" ]; then
+  echo "The destination changed. Check $app before trying again." >&2
+  exit 1
+fi
+if ! ln -s "$app/Contents/MacOS/tower-rs" "$cli"; then
+  echo "Installed $app but could not create $cli. Quit Tower, move $app aside, check $cli and retry." >&2
+  exit 1
+fi
+if ! printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | "$cli" mcp | grep tower_status >/dev/null; then
+  echo "MCP check failed. $app and $cli remain. Quit Tower and move both aside before retrying." >&2
+  exit 1
+fi
+)
 ```
 
 Then register the MCP server for the agent you are (one of these):
@@ -61,8 +106,9 @@ yourself. Tower is not notarized, so this can happen once per install.
 
 Requirements: macOS 14 or later on Apple silicon, and the `gh` CLI signed in
 (`gh auth status`). On an Intel Mac, build from source (README) and see issue #34. Tell
-the user to press **re-trust** in the panel once, so macOS can ask for their remembered
-seats. To install the legacy Swift app instead, use the README section "Legacy Swift app".
+the user to press **Re-trust** beside one paused account. **Re-trust all** in the footer
+also imports remembered Swift seats and may prompt for each account. To install the
+legacy Swift app instead, use the README section "Legacy Swift app".
 
 ## The one rule when working in this repo
 

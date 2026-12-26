@@ -199,7 +199,7 @@ pub(super) fn decide<'a>(
             return Plan::plain(
                 "canttell",
                 "Claude needs access".into(),
-                "Press Re-trust to allow access on this Mac.",
+                "Press Re-trust beside the account you want to use.",
             );
         }
         return if rows.iter().any(|a| a.captured_at.is_some()) {
@@ -222,7 +222,7 @@ pub(super) fn decide<'a>(
             Plan::plain(
                 "canttell",
                 format!("{nick} needs access"),
-                "Press Re-trust to allow access on this Mac.",
+                "Press Re-trust beside the account you want to use.",
             )
         } else {
             Plan::plain(

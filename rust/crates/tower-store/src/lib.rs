@@ -324,7 +324,7 @@ impl Store {
             },
         };
         serde_json::from_slice(&data)
-            .map_err(|_| "Cannot read the paused items. Press Re-trust in Tower.".into())
+            .map_err(|_| "Cannot read the paused items. Press Re-trust all in Tower.".into())
     }
 
     fn save_pauses<T: Serialize>(&self, name: &str, paused: &HashMap<String, T>) -> Result<(), String> {
@@ -945,6 +945,15 @@ mod tests {
     fn no_lock_means_no_start() {
         let store = Store::new(SupportDir { root: "/nonexistent/tower".into(), demo: true });
         assert!(matches!(store.claim_gui(), GuiClaim::Failed(_)));
+    }
+
+    #[test]
+    fn damaged_pause_list_points_to_retrust_all() {
+        let root = scratch("damaged-pauses");
+        let store = Store::new(SupportDir { root: root.clone(), demo: true });
+        fs::write(root.join(READ_PAUSES_FILE), b"{broken").unwrap();
+        assert_eq!(store.read_pauses().unwrap_err(), "Cannot read the paused items. Press Re-trust all in Tower.");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

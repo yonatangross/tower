@@ -18,6 +18,7 @@ use tower_core::AccountSnapshot;
 use tower_store::Store;
 
 use crate::dismiss::{Act, Around, DialogHold, Dismissal, Gate};
+use crate::feed::{Retry, RowAction};
 use crate::panel::StatusPanel;
 use crate::render;
 
@@ -38,7 +39,7 @@ struct UiState {
     store: Store,
     last_feed_json: String,
     revision: u64,
-    commands: Vec<Option<String>>,
+    actions: Vec<Option<RowAction>>,
     refresh: mpsc::SyncSender<()>,
 }
 
@@ -66,6 +67,7 @@ pub fn quit_when_idle() {
 /// the read is permitted. The store clone is taken on the main thread because
 /// UiState is thread-local; Keychain and network work then stay off it.
 pub fn retrust_and_refresh() {
+    if DialogHold::any() { return; }
     let store = with_state(|state| state.store.clone());
     // Taken before the thread starts: the Keychain dialog must not close the panel.
     let dialog = DialogHold::new();
@@ -101,15 +103,71 @@ pub fn store() -> Option<Store> {
     with_state(|state| state.store.clone())
 }
 
-/// Ignore a click that raced a roster reorder. The page can name only an
-/// index in the current native list, never arbitrary clipboard text.
+fn row_action(
+    actions: &[Option<RowAction>], current: u64, revision: u64, index: usize,
+) -> Option<&RowAction> {
+    actions.get(index)?.as_ref().filter(|_| current == revision)
+}
+
+// The UI timer presents the result on the selected row. Never refresh the
+// entire roster in response to an individual permission request.
+static RETRIES: std::sync::Mutex<Vec<(String, Retry)>> = std::sync::Mutex::new(Vec::new());
+
+// Own the checking state from before spawn. Dropping the worker on a failed
+// spawn or unwinding a panic must leave the row available for another click.
+struct RetryAttempt {
+    account: String,
+    outcome: Retry,
+}
+
+impl RetryAttempt {
+    fn begin(account: &str) -> Option<Self> {
+        let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+        if retries.iter().any(|(id, status)| id == account && *status != Retry::Failed) {
+            return None;
+        }
+        retries.retain(|(id, _)| id != account);
+        retries.push((account.into(), Retry::Checking));
+        Some(Self { account: account.into(), outcome: Retry::Failed })
+    }
+}
+
+impl Drop for RetryAttempt {
+    fn drop(&mut self) {
+        let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, status)) = retries.iter_mut().find(|(id, _)| id == &self.account) {
+            *status = self.outcome;
+        }
+    }
+}
+
+pub(crate) fn retrust_one(revision: u64, index: usize) {
+    if DialogHold::any() { return; }
+    let _ = with_state(|state| {
+        let Some(RowAction::Retrust(account)) = row_action(&state.actions, state.revision, revision, index)
+        else { return };
+        if state.store.dir.demo { return; }
+        let Some(mut attempt) = RetryAttempt::begin(account) else { return };
+        let store = state.store.clone();
+        let dialog = DialogHold::new();
+        let _ = std::thread::Builder::new().spawn(move || {
+            if tower_refresh::retrust_one(&store, &attempt.account).is_ok() {
+                attempt.outcome = Retry::Restored;
+            }
+            drop(attempt);
+            drop(dialog);
+        });
+        render_into(state);
+    });
+}
+
 pub(crate) fn copy_login(revision: u64, index: usize) {
     let _ = with_state(|state| {
-        let command = state.commands.get(index).and_then(Option::as_ref)
-            .filter(|_| state.revision == revision);
-        let copied = command.is_some_and(|text| {
-            crate::login_command::write(&objc2_app_kit::NSPasteboard::generalPasteboard(), text)
-        });
+        let copied = match row_action(&state.actions, state.revision, revision, index) {
+            Some(RowAction::CopyLogin(text)) =>
+                crate::login_command::write(&objc2_app_kit::NSPasteboard::generalPasteboard(), text),
+            _ => false,
+        };
         let js = NSString::from_str(&format!("window.towerCopied({copied}, {index})"));
         unsafe { state.web.view.evaluateJavaScript_completionHandler(&js, None) };
     });
@@ -272,15 +330,16 @@ fn show_panel() {
 /// Re-render the panel rows from the persisted store. Reads no network and
 /// no keychain; the refresh thread owns those.
 fn render_into(state: &mut UiState) {
-    let feed = crate::webpanel::live_feed(&state.store);
+    let mut feed = crate::webpanel::live_feed(&state.store);
+    feed.apply_retries(&RETRIES.lock().unwrap_or_else(|e| e.into_inner()));
     let json = match serde_json::to_string(&feed) {
         Ok(j) => j,
         Err(_) => return,
     };
-    if json == state.last_feed_json && feed.commands == state.commands {
+    if json == state.last_feed_json && feed.actions == state.actions {
         return;
     }
-    state.commands = feed.commands;
+    state.actions = feed.actions;
     state.revision += 1;
     crate::webpanel::push_feed_json(&state.web.view, &json, state.revision);
     state.last_feed_json = json;
@@ -432,7 +491,7 @@ pub fn run(store: Store) -> Result<(), String> {
             store: store.clone(),
             last_feed_json: String::new(),
             revision: 0,
-            commands: Vec::new(),
+            actions: Vec::new(),
         });
     });
 
@@ -479,6 +538,7 @@ pub fn run(store: Store) -> Result<(), String> {
     let refresh_store = store.clone();
     std::thread::spawn(move || loop {
         if !refresh_store.dir.demo {
+            RETRIES.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, status)| *status == Retry::Checking);
             let report = tower_refresh::refresh_all(&refresh_store);
             note("Refresh", (!report.warnings.is_empty()).then(|| report.warnings.join(" ")).or_else(|| {
                 report.error.map(|_| "Couldn’t update Claude. Showing the last reading.".into())
@@ -495,6 +555,37 @@ pub fn run(store: Store) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retrust_worker_panic_leaves_the_row_retryable() {
+        let account = "worker@example.invalid";
+        let attempt = RetryAttempt::begin(account).unwrap();
+        let worker = std::thread::spawn(move || {
+            let _attempt = attempt;
+            panic!("invented worker failure");
+        });
+        assert!(worker.join().is_err());
+        let mut retry = RetryAttempt::begin(account).expect("a panic must release the checking row");
+        retry.outcome = Retry::Restored;
+        drop(retry);
+        let mut rows = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+        let index = rows.iter().position(|(id, _)| id == account).unwrap();
+        assert_eq!(rows.remove(index).1, Retry::Restored);
+    }
+
+    #[test]
+    fn retrust_one_rejects_stale_or_unknown_row_indices() {
+        let actions = [
+            None,
+            Some(RowAction::Retrust("desk@example.invalid".into())),
+            Some(RowAction::CopyLogin("claude auth login".into())),
+        ];
+        assert_eq!(row_action(&actions, 5, 5, 1), actions[1].as_ref());
+        assert!(row_action(&actions, 5, 4, 1).is_none());
+        assert!(row_action(&actions, 5, 5, 0).is_none());
+        assert!(row_action(&actions, 5, 5, usize::MAX).is_none());
+        assert!(matches!(row_action(&actions, 5, 5, 2), Some(RowAction::CopyLogin(_))));
+    }
 
     #[test]
     fn opening_rechecks_the_feed_once_after_showing_the_warm_panel() {
