@@ -67,10 +67,12 @@ write_mock() {
 # behavior and the sandboxing rests on the destination hook, not on pretending.
 write_mock pkill \
   'echo "pkill $*" >> "$TOWER_TEST_LOG"' \
+  'if [ "$TOWER_TEST_FAILURE" = changed_stop ]; then touch "$TOWER_TEST_INSTALLED/Tower.app/invalid"; fi' \
   '[ -f "$TOWER_TEST_LOG.running" ] || exit 1' \
   'if [ "$TOWER_TEST_FAILURE" != stuck_new ]; then /bin/rm "$TOWER_TEST_LOG.running"; fi'
 write_mock open \
   'echo "open $*" >> "$TOWER_TEST_LOG"' \
+  'if [ "$TOWER_TEST_FAILURE" = changed_login ]; then touch "$1/invalid"; fi' \
   '[ "$TOWER_TEST_FAILURE" != launch ] || exit 1' \
   'touch "$TOWER_TEST_LOG.running"'
 write_mock sleep \
@@ -172,6 +174,7 @@ write_mock security \
 write_mock codesign \
   'echo "codesign $*" >> "$TOWER_TEST_LOG"' \
   'if [ "$1" = -dv ]; then' \
+  '  if [ -f "$3/unreadable" ]; then echo "Signature=adhoc" >&2; exit 1; fi' \
   '  if [ -f "$3/signature" ]; then cat "$3/signature" >&2; else echo "Signature=adhoc" >&2; fi' \
   'elif [ "$1" = --verify ] && [ -f "${!#}/invalid" ]; then exit 1; fi'
 
@@ -586,11 +589,15 @@ test_unverified_old_app() {
     binary) mv "$exe" "$exe.real"; ln -s "$exe.real" "$exe" ;;
     nonexec) chmod -x "$exe" ;;
     signature) touch "$bundle/invalid" ;;
+    other) echo 'Authority=Other' > "$bundle/signature" ;;
+    unavailable) echo 'Authority=(unavailable)' > "$bundle/signature" ;;
+    unreadable) touch "$bundle/unreadable" ;;
   esac
   if [ "$kind" = installed ]; then
     if TOWER_TEST_REAL_RM=1 run_install; then fail "replaced unverified destination ($fault)"; fi
     assert_not_contains 'pkill ' "$LOG"
     assert_not_contains 'open ' "$LOG"
+    assert_contains "Quit Tower. Move $bundle to another folder." "$LOG.out"
   else
     TOWER_TEST_REAL_RM=1 run_install
     assert_file "$INSTALLED/Tower.app/Contents/MacOS/Tower"
@@ -605,13 +612,52 @@ test_unverified_old_app() {
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
-test_changed_during_login() {
-  local when="$1" bundle="$INSTALLED/Tower.app"
+test_last_login_check() {
+  local fault="$1" app="$INSTALLED/Tower.app"
+  legacy_install
   prepare_scripted_bundle
-  if [ "$when" = sibling ]; then
+  touch "$app/original"
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_FAILURE="$fault" TOWER_TEST_LEGACY_LOGIN=ENABLED run_install; then
+    fail "accepted $fault"
+  fi
+  assert_file "$app/original"
+  assert_not_contains 'tower login-item on' "$LOG"
+  if [ "$fault" = changed_stop ]; then
+    assert_contains 'pkill ' "$LOG"
+    assert_not_contains 'legacy login-item' "$LOG"
+    assert_not_contains "mv $app " "$LOG"
+    assert_not_contains 'open ' "$LOG"
+  else
+    assert_contains "open $app" "$LOG"
+    assert_contains 'legacy login-item on' "$LOG"
+    assert_not_contains 'moved running app' "$LOG"
+    assert_contains "Restored the previous app. Open it yourself at $app." "$LOG.out"
+  fi
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_current_install_advice() {
+  prepare_replacement
+  touch "$INSTALLED/Tower.app/invalid"
+  if run_install; then fail "accepted damaged current app"; fi
+  assert_contains "Quit Tower. Move $INSTALLED/Tower.app to another folder." "$LOG.out"
+  assert_not_contains 'Login Items' "$LOG.out"
+  assert_file "$INSTALLED/Tower.app/original"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_changed_during_login() {
+  local when="$1" bundle="$INSTALLED/Tower.app" marker=invalid
+  prepare_scripted_bundle
+  if [ "$when" = sibling ] || [ "$when" = sibling_signer ]; then
     make_sibling "Limits.app"
     bundle="$INSTALLED/Limits.app"
-    echo 'touch "$TOWER_TEST_INSTALLED/Limits.app/invalid"' >> "$bundle/Contents/MacOS/HQClaudeLimits"
+    if [ "$when" = sibling_signer ]; then
+      marker=signature
+      echo 'echo "Authority=Other" > "$TOWER_TEST_INSTALLED/Limits.app/signature"' >> "$bundle/Contents/MacOS/HQClaudeLimits"
+    else
+      echo 'touch "$TOWER_TEST_INSTALLED/Limits.app/invalid"' >> "$bundle/Contents/MacOS/HQClaudeLimits"
+    fi
     TOWER_TEST_REAL_RM=1 run_install
     assert_contains 'sibling Limits.app login-item off' "$LOG"
     assert_not_contains 'tower login-item on' "$LOG"
@@ -629,7 +675,7 @@ MOCK
     assert_not_contains 'legacy login-item on' "$LOG"
     assert_not_contains 'open ' "$LOG"
   fi
-  assert_file "$bundle/invalid"
+  assert_file "$bundle/$marker"
   assert_not_contains "mv $bundle " "$LOG"
   assert_contains 'Login Items' "$LOG.out"
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
@@ -645,7 +691,8 @@ test_changed_backup() {
   fi
   assert_file "$INSTALLED"/.tower-install.*/previous.app/invalid
   assert_not_contains '/previous.app ' "$LOG"
-  assert_contains 'Login Items' "$LOG.out"
+  assert_contains 'previous.app to another folder before trying again' "$LOG.out"
+  assert_not_contains 'Login Items' "$LOG.out"
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
@@ -759,13 +806,17 @@ test_sibling_that_never_answers_does_not_hang_the_install() {
 }
 
 for kind in installed sibling; do
-  for fault in id declared link binary nonexec signature; do
+  for fault in id declared link binary nonexec signature other unavailable unreadable; do
     test_unverified_old_app "$kind" "$fault"
   done
 done
+test_current_install_advice
+test_last_login_check changed_stop
+test_last_login_check changed_login
+echo 'PASS: verified signers, post-stop query and rollback after final login check'
 test_changed_copy changed_restore
 test_changed_copy changed_launch
-for when in query off sibling; do test_changed_during_login "$when"; done
+for when in query off sibling sibling_signer; do test_changed_during_login "$when"; done
 test_changed_backup changed_backup
 test_changed_backup changed_recovery
 echo 'PASS: unverified legacy apps left alone and changed copies checked before launch or login restore'

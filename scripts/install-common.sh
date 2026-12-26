@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 
+# shellcheck source=scripts/sign-app.sh
+. "$(dirname "${BASH_SOURCE[0]}")/sign-app.sh"
+
 # The pre-v0.1 app kept this identifier and executable across three names.
 # Both ad hoc and Tower Dev builds must pass the same integrity check.
 tower_verify_swift_app() {
-  local app="$1" program="$2" identifier part
+  local app="$1" program="$2" identifier part signer
   local plist="$1/Contents/Info.plist" exe="$1/Contents/MacOS/$2"
   case "$program" in
     Tower) identifier=ai.yonyon.tower ;;
@@ -21,7 +24,7 @@ tower_verify_swift_app() {
     return 1
   fi
   if [ "$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null)" != "$identifier" ]; then
-    echo "Unexpected or unreadable bundle identifier in $app." >&2
+    echo "Unexpected or unreadable bundle identifier in $app. This may be a different app." >&2
     return 1
   fi
   if [ "$(plutil -extract CFBundleExecutable raw "$plist" 2>/dev/null)" != "$program" ] ||
@@ -33,6 +36,15 @@ tower_verify_swift_app() {
     echo "Could not verify the signature of $app." >&2
     return 1
   fi
+  # Strict verification checks integrity. The name is not proof of origin.
+  if ! signer="$(tower_app_signer "$app")"; then
+    echo "Could not read the signer of $app." >&2
+    return 1
+  fi
+  case "$signer" in
+    adhoc|tower-dev) return 0 ;;
+    *) echo "Unconfirmed signer for $app. Expected Tower Dev or an ad hoc signature." >&2; return 1 ;;
+  esac
 }
 
 # Process matching uses one literal directory. Resolving an alias silently
@@ -99,7 +111,7 @@ tower_check_interrupted_install() {
     tower_require_listing "$stage" || return 1
     backup="$stage/previous.app"
     if [ -e "$backup" ] || [ -L "$backup" ]; then
-      echo "An interrupted install left a backup at $backup. Check it before trying again." >&2
+      echo "An interrupted install left a backup. Move $backup to another folder before trying again." >&2
       return 1
     fi
   done

@@ -131,6 +131,8 @@ write_mock codesign \
   'echo "codesign $*" >> "$TOWER_TEST_LOG"' \
   'if [ "$1" = --verify ]; then' \
   '  [ "$*" = "--verify --deep --strict ${!#}" ] && [ ! -e "${!#}/invalid" ] || exit 1' \
+  'elif [ -f "$3/unreadable" ]; then echo "Signature=adhoc" >&2; exit 1' \
+  'elif [ -f "$3/signature" ]; then cat "$3/signature" >&2' \
   'else echo "Signature=adhoc" >&2; fi'
 
 printf 'fixture archive\n' > "$FIXTURES/Tower.app.zip"
@@ -203,11 +205,13 @@ test_skips_when_already_current() {
 
 test_current_but_not_running_relaunches() {
   install_fake_app "$NEW_SHA"
+  echo "$1" > "$INSTALLED/Tower.app/signature"
   TOWER_TEST_NOT_RUNNING=1
   out="$(run_update)"
   TOWER_TEST_NOT_RUNNING=0
   assert_contains "open $INSTALLED/Tower.app" "$LOG"
   assert_contains "codesign --verify --deep --strict $INSTALLED/Tower.app" "$LOG"
+  assert_contains "codesign -dv --verbose=4 $INSTALLED/Tower.app" "$LOG"
   assert_not_contains 'ditto ' "$LOG"
   assert_not_contains 'pkill ' "$LOG"
   assert_stdout_contains "$out" 'relaunching'
@@ -224,6 +228,9 @@ test_invalid_current_app() {
     missing) rm "$app/Contents/MacOS/Tower"; expected=executable ;;
     nonexec) chmod -x "$app/Contents/MacOS/Tower"; expected=executable ;;
     signature) touch "$app/invalid"; expected=signature ;;
+    other) echo 'Authority=Other' > "$app/signature"; expected=signer ;;
+    unavailable) echo 'Authority=(unavailable)' > "$app/signature"; expected=signer ;;
+    unreadable) touch "$app/unreadable"; expected=signer ;;
     link|contents|plist|macos|binary)
       case "$fault" in
         link) file="$app" ;;
@@ -239,6 +246,8 @@ test_invalid_current_app() {
   if out="$(TOWER_TEST_NOT_RUNNING=1 run_update 2>&1)"; then fail "accepted current app with $fault"; fi
   assert_stdout_contains "$out" "$expected"
   assert_stdout_contains "$out" "$app"
+  assert_stdout_contains "$out" "Quit Tower. Move $app to another folder."
+  assert_stdout_contains "$out" 'scripts/install.sh --from-artifact'
   assert_not_contains 'open ' "$LOG"
   assert_not_contains 'download ' "$LOG"
   assert_not_contains 'pkill ' "$LOG"
@@ -304,6 +313,7 @@ test_interrupted_swap_blocks_current_relaunch() {
   touch "$backup/original"
   if out="$(TOWER_TEST_NOT_RUNNING=1 run_update 2>&1)"; then fail 'ignored interrupted swap'; fi
   assert_stdout_contains "$out" "$backup"
+  assert_stdout_contains "$out" "Move $backup to another folder"
   assert_not_contains 'gh ' "$LOG"
   assert_not_contains 'open ' "$LOG"
   assert_file "$backup/original"
@@ -493,11 +503,12 @@ echo 'PASS: install and update destination checks and external legacy app handli
 test_interrupted_swap_blocks_current_relaunch
 test_installs_newer_artifact_and_reports_shas
 test_skips_when_already_current
-test_current_but_not_running_relaunches
-for fault in id declared missing nonexec signature link contents plist macos binary; do
+test_current_but_not_running_relaunches 'Signature=adhoc'
+test_current_but_not_running_relaunches 'Authority=Tower Dev'
+for fault in id declared missing nonexec signature link contents plist macos binary other unavailable unreadable; do
   test_invalid_current_app "$fault"
 done
-echo 'PASS: verified current app before relaunch and refused ten invalid copies'
+echo 'PASS: verified current app before relaunch and refused thirteen invalid copies'
 test_prestamp_build_does_not_skip
 test_installs_when_nothing_installed
 test_rejects_arguments

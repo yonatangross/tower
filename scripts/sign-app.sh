@@ -32,15 +32,29 @@ tower_check_build_output() {
   fi
 }
 
+# Inspect the leaf authority only. A display failure is not proof of ad hoc
+# signing, even if codesign printed partial information before it failed.
+tower_app_signer() {
+  local info
+  if ! info="$(LC_ALL=C codesign -dv --verbose=4 "$1" 2>&1)"; then
+    case "$info" in
+      *"code object is not signed at all"*) echo unsigned; return 0 ;;
+    esac
+    return 1
+  fi
+  case "$(awk '/^Authority=|^Signature=adhoc$/ { print; exit }' <<< "$info")" in
+    Signature=adhoc) echo adhoc ;;
+    "Authority=$TOWER_SIGN_IDENTITY_NAME") echo tower-dev ;;
+    *) echo unknown ;;
+  esac
+}
+
 tower_check_signatures() {
-  local app info
+  local app signer
   TOWER_SIGN_REQUIRED=0
   for app in "$@"; do
     [ -d "$app" ] || continue
-    if ! info="$(LC_ALL=C codesign -dv --verbose=4 "$app" 2>&1)"; then
-      case "$info" in
-        *"code object is not signed at all"*) continue ;;
-      esac
+    if ! signer="$(tower_app_signer "$app")"; then
       if [ ! -f "$app/Contents/Info.plist" ]; then
         echo "Missing Info.plist in $app. If this is an unfinished build, delete this folder and run again." >&2
       else
@@ -48,11 +62,10 @@ tower_check_signatures() {
       fi
       return 1
     fi
-    # codesign can succeed with Authority=(unavailable) when trust services
-    # are inaccessible. Only an explicit ad hoc signature permits fallback.
-    case "$(awk '/^Authority=|^Signature=adhoc$/ { print; exit }' <<< "$info")" in
-      Signature=adhoc) continue ;;
-      "Authority=$TOWER_SIGN_IDENTITY_NAME") TOWER_SIGN_REQUIRED=1 ;;
+    # Builders may replace unsigned output. Launching it is never allowed.
+    case "$signer" in
+      adhoc|unsigned) continue ;;
+      tower-dev) TOWER_SIGN_REQUIRED=1 ;;
       *)
         echo "Cannot confirm the Tower Dev signer of $app. Nothing was changed." >&2
         echo "If you signed it with another identity, move the app aside and run again." >&2
