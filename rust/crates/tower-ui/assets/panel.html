@@ -170,7 +170,7 @@ figure:has(.accounts:empty) { display:none }
 #resets .count { color:var(--detail); font-weight:400; margin-left:7px }
 #resets .due, #reset-error { color:var(--warning) }
 #reset-error { font-size:13px; padding:5px 6px }
-#reset-rows { max-height:154px; overflow:auto; overflow-wrap:anywhere }
+#reset-rows { margin-top:6px; max-height:154px; overflow:auto; overflow-wrap:anywhere; overscroll-behavior:contain }
 #reset-rows article { padding:7px 0; border-top:1px solid var(--edge) }
 #reset-rows article:first-child { border:none }
 #reset-rows p { color:var(--detail); margin-top:2px }
@@ -422,32 +422,56 @@ function freeResets(report) {
   error.textContent = report?.manualError || "";
   box.hidden = !report?.rows.length;
   if (box.hidden) return;
-  const date = seconds => new Date(seconds * 1000).toLocaleString(undefined, {
-    day:"numeric", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit", timeZoneName:"short"
-  });
+  const now = Date.now()/1000, today = new Date(now*1000);
+  const date = (seconds, reading=false) => {
+    const t = new Date(seconds*1000), clock = t.toTimeString().slice(0,5);
+    if (reading && t.toDateString() === today.toDateString()) return "at "+clock;
+    const month = t.toLocaleString("en-GB", {month:"short"});
+    const year = t.getFullYear() === today.getFullYear() ? "" : " "+t.getFullYear();
+    return t.getDate()+" "+month+year+", "+clock;
+  };
   const soon = report.warnings.find(w => w.hours != null);
   const label = $("#resets .count");
   label.classList.toggle("due", !!report.warnings.length);
   label.textContent = soon ? soon.nickname+" · "+(soon.uncertain ? "may end" : "ends")+" within "+soon.hours+"h" :
     report.warnings.length ? report.warnings[0].nickname+" · ended, last seen unused" : "By account";
-  const offset = list.scrollTop;
+  // Upcoming first, then recently ended, then entries without a usable date.
+  const order = d => {
+    if (d.status !== "available" || d.kind === "unknown" || d.expiresAt == null) return Infinity;
+    return d.expiresAt > now ? d.expiresAt : Number.MAX_SAFE_INTEGER - d.expiresAt;
+  };
+  const rows = [];
+  let unseenClaude = false;
+  for (const row of report.rows) {
+    if (row.provider === "claude" && !row.manual && row.count == null) {
+      unseenClaude = true;
+      continue;
+    }
+    const details = [...row.details].sort((a,b) => order(a)-order(b));
+    rows.push({...row, details, first:details.length ? order(details[0]) : Infinity});
+  }
+  rows.sort((a,b) => a.first-b.first);
+  const top = JSON.stringify([rows[0]?.nickname, rows[0]?.first]);
+  const offset = list.dataset.top === top ? list.scrollTop : 0;
+  list.dataset.top = top;
   list.replaceChildren();
-  for (const r of report.rows) {
+  for (const r of rows) {
     const item = element("article");
     const who = (r.provider === "codex" ? "Codex" : "Claude")+" · "+r.nickname;
     const count = r.count == null ? r.visibility : String(r.count)+" at last "+(r.manual ? "entry" : "read");
     item.append(element("b","",who+" · "+count));
-    const observed = r.observedAt == null ? "time unknown" : (r.manual ? "entered " : "read ")+date(r.observedAt);
+    const observed = r.observedAt == null ? "time unknown" : (r.manual ? "entered " : "read ")+date(r.observedAt,!r.manual);
     item.append(element("p","",(r.manual ? "Manual · " : "")+r.source+" · "+observed));
     for (const d of r.details) {
       const kind = d.kind === "codexRateLimits" ? "Codex limit" : d.kind;
       const end = d.doesNotExpire ? "does not expire" : d.expiresAt == null ? "end not known" :
-        (d.expiresAt <= Date.now()/1000 ? "ended " : "ends ")+date(d.expiresAt);
+        (d.expiresAt <= now ? "ended " : "ends ")+date(d.expiresAt);
       item.append(element("p","",kind+" · "+d.status+" at reading · "+end));
     }
     if (r.detailsMissing) item.append(element("p","",r.detailsMissing+" more, end not known"));
     list.append(item);
   }
+  if (unseenClaude) list.append(element("p","","Claude: cannot be seen yet"));
   list.scrollTop = offset;
 }
 $("#resets").addEventListener("toggle", () => fit());
