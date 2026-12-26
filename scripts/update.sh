@@ -78,6 +78,7 @@ if [ "${#old_sha}" -ge 7 ]; then
       if pgrep -U "$(id -u)" -f "^$install_root/Tower[.]app/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)" >/dev/null 2>&1; then
         echo "Already at $old_sha ($artifact_name). Nothing to do."
       else
+        tower_verify_swift_app "$DEST" Tower
         echo "Already at $old_sha, but the app is not running; relaunching."
         open "$DEST"
       fi

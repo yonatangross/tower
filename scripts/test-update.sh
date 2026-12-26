@@ -108,7 +108,7 @@ write_mock ditto \
   '/bin/mkdir -p "$destination/Tower.app/Contents/MacOS"' \
   'printf fixture > "$destination/Tower.app/Contents/MacOS/Tower"' \
   'chmod +x "$destination/Tower.app/Contents/MacOS/Tower"' \
-  'printf "%s\n" "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" "<plist version=\"1.0\"><dict>" "<key>CFBundleIdentifier</key><string>ai.yonyon.tower</string>" "<key>CFBundleVersion</key><string>$TOWER_TEST_NEW_SHA</string>" "</dict></plist>" > "$destination/Tower.app/Contents/Info.plist"'
+  'printf "%s\n" "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" "<plist version=\"1.0\"><dict>" "<key>CFBundleIdentifier</key><string>ai.yonyon.tower</string>" "<key>CFBundleExecutable</key><string>Tower</string>" "<key>CFBundleVersion</key><string>$TOWER_TEST_NEW_SHA</string>" "</dict></plist>" > "$destination/Tower.app/Contents/Info.plist"'
 write_mock gh \
   'echo "gh $*" >> "$TOWER_TEST_LOG"' \
   'if [ "$1" = "api" ] && [ "${TOWER_TEST_NO_RUN:-0}" = 1 ] && printf "%s" "$2" | grep -F "/runs?" >/dev/null; then exit 0; fi' \
@@ -127,7 +127,11 @@ write_mock gh \
 # install.sh re-signs a downloaded bundle (#121). The update tests run on a
 # machine with no "Tower Dev" identity, so the bundle keeps its own signature.
 write_mock security 'echo "security $*" >> "$TOWER_TEST_LOG"' 'echo "     0 valid identities found"'
-write_mock codesign 'echo "codesign $*" >> "$TOWER_TEST_LOG"' 'echo "Signature=adhoc" >&2'
+write_mock codesign \
+  'echo "codesign $*" >> "$TOWER_TEST_LOG"' \
+  'if [ "$1" = --verify ]; then' \
+  '  [ "$*" = "--verify --deep --strict ${!#}" ] && [ ! -e "${!#}/invalid" ] || exit 1' \
+  'else echo "Signature=adhoc" >&2; fi'
 
 printf 'fixture archive\n' > "$FIXTURES/Tower.app.zip"
 (cd "$FIXTURES" && shasum -a 256 Tower.app.zip > Tower.app.zip.sha256)
@@ -160,9 +164,11 @@ install_fake_app() {
   local sha="$1"
   mkdir -p "$INSTALLED/Tower.app/Contents/MacOS"
   printf binary > "$INSTALLED/Tower.app/Contents/MacOS/Tower"
+  chmod +x "$INSTALLED/Tower.app/Contents/MacOS/Tower"
   printf '%s\n' \
     '<?xml version="1.0" encoding="UTF-8"?>' \
     '<plist version="1.0"><dict>' \
+    '<key>CFBundleExecutable</key><string>Tower</string>' \
     "  <key>CFBundleIdentifier</key><string>ai.yonyon.tower</string><key>CFBundleVersion</key><string>$sha</string>" \
     '</dict></plist>' \
     > "$INSTALLED/Tower.app/Contents/Info.plist"
@@ -201,9 +207,43 @@ test_current_but_not_running_relaunches() {
   out="$(run_update)"
   TOWER_TEST_NOT_RUNNING=0
   assert_contains "open $INSTALLED/Tower.app" "$LOG"
+  assert_contains "codesign --verify --deep --strict $INSTALLED/Tower.app" "$LOG"
   assert_not_contains 'ditto ' "$LOG"
   assert_not_contains 'pkill ' "$LOG"
   assert_stdout_contains "$out" 'relaunching'
+  rm -rf "$INSTALLED"
+}
+
+test_invalid_current_app() {
+  local fault="$1" app="$INSTALLED/Tower.app" out expected file
+  install_fake_app "$NEW_SHA"
+  touch "$app/original"
+  case "$fault" in
+    id) plutil -replace CFBundleIdentifier -string ai.yonyon.tower.other "$app/Contents/Info.plist"; expected=identifier ;;
+    declared) plutil -replace CFBundleExecutable -string Other "$app/Contents/Info.plist"; expected=executable ;;
+    missing) rm "$app/Contents/MacOS/Tower"; expected=executable ;;
+    nonexec) chmod -x "$app/Contents/MacOS/Tower"; expected=executable ;;
+    signature) touch "$app/invalid"; expected=signature ;;
+    link|contents|plist|macos|binary)
+      case "$fault" in
+        link) file="$app" ;;
+        contents) file="$app/Contents" ;;
+        plist) file="$app/Contents/Info.plist" ;;
+        macos) file="$app/Contents/MacOS" ;;
+        binary) file="$app/Contents/MacOS/Tower" ;;
+      esac
+      mv "$file" "$file.real"
+      ln -s "$file.real" "$file"
+      expected=link ;;
+  esac
+  if out="$(TOWER_TEST_NOT_RUNNING=1 run_update 2>&1)"; then fail "accepted current app with $fault"; fi
+  assert_stdout_contains "$out" "$expected"
+  assert_stdout_contains "$out" "$app"
+  assert_not_contains 'open ' "$LOG"
+  assert_not_contains 'download ' "$LOG"
+  assert_not_contains 'pkill ' "$LOG"
+  assert_not_contains 'mv ' "$LOG"
+  assert_file "$app/original"
   rm -rf "$INSTALLED"
 }
 
@@ -454,6 +494,10 @@ test_interrupted_swap_blocks_current_relaunch
 test_installs_newer_artifact_and_reports_shas
 test_skips_when_already_current
 test_current_but_not_running_relaunches
+for fault in id declared missing nonexec signature link contents plist macos binary; do
+  test_invalid_current_app "$fault"
+done
+echo 'PASS: verified current app before relaunch and refused ten invalid copies'
 test_prestamp_build_does_not_skip
 test_installs_when_nothing_installed
 test_rejects_arguments

@@ -24,6 +24,8 @@ DOWNLOAD_DIR=""
 SWAP_DIR=""
 swap_pending=0
 legacy_login=0
+installed_program=Tower
+login_advice="Check the old app's login item in System Settings > General > Login Items & Extensions."
 
 usage() {
   echo "Usage: scripts/install.sh [--from-artifact | --from-release <tag>]" >&2
@@ -51,13 +53,14 @@ stop_and_wait() {
 
 # Builds predating this verb can start the menu bar app and never return.
 legacy_login_item() {
-  local executable="$1"
+  local app="$1"
   shift
   perl -e 'alarm shift; exec @ARGV or exit 127' "${TOWER_SIBLING_TIMEOUT:-10}" \
-    "$executable" login-item "$@"
+    "$app/Contents/MacOS/HQClaudeLimits" login-item "$@"
 }
 
 rollback() {
+  local restored=0
   # The rename can complete just before a signal, before Bash sets a flag.
   if [ ! -e "$STAGED" ] && [ -e "$DEST" ]; then
     if ! stop_and_wait "$TOWER_PATTERN"; then
@@ -69,13 +72,28 @@ rollback() {
       echo "The first install failed. The app was removed from $DEST." >&2
     fi
   fi
-  if [ -e "$PREVIOUS" ]; then
+  if [ -e "$PREVIOUS" ] || [ -L "$PREVIOUS" ]; then
     if [ -e "$DEST" ] || [ -L "$DEST" ]; then return 1; fi
+    if ! tower_verify_swift_app "$PREVIOUS" "$installed_program"; then
+      echo "The unverified backup was kept at $PREVIOUS." >&2
+      echo "$login_advice" >&2
+      SWAP_DIR=""
+      return 0
+    fi
     mv "$PREVIOUS" "$DEST" || return 1
+    restored=1
+  fi
+  if [ "$restored" = 1 ] || [ "$legacy_login" = 1 ]; then
+    if ! tower_verify_swift_app "$DEST" "$installed_program"; then
+      echo "$login_advice" >&2
+      return 0
+    fi
+  fi
+  if [ "$restored" = 1 ]; then
     echo "Restored the previous app. Open it yourself at $DEST." >&2
   fi
-  if [ "$legacy_login" = 1 ] && [ -x "$LEGACY_EXE" ]; then
-    legacy_login_item "$LEGACY_EXE" on || echo "Could not restore start at login." >&2
+  if [ "$legacy_login" = 1 ]; then
+    legacy_login_item "$DEST" on || echo "Could not restore start at login. $login_advice" >&2
   fi
 }
 
@@ -91,7 +109,11 @@ cleanup() {
   fi
   if [ -n "$SWAP_DIR" ]; then
     # A partial deletion must never look like a recoverable copy.
-    if [ -d "$SWAP_DIR/previous.app" ] && ! mv "$SWAP_DIR/previous.app" "$SWAP_DIR/discard.app"; then
+    if { [ -e "$SWAP_DIR/previous.app" ] || [ -L "$SWAP_DIR/previous.app" ]; } &&
+       ! tower_verify_swift_app "$SWAP_DIR/previous.app" "$installed_program"; then
+      echo "The unverified backup was kept at $SWAP_DIR/previous.app." >&2
+      echo "$login_advice" >&2
+    elif [ -d "$SWAP_DIR/previous.app" ] && ! mv "$SWAP_DIR/previous.app" "$SWAP_DIR/discard.app"; then
       echo "The new app is running. Check the retained backup at $SWAP_DIR/previous.app." >&2
     else
       rm -rf "$SWAP_DIR"
@@ -200,6 +222,15 @@ tower_check_install_dir "$DEST_DIR"
 tower_check_interrupted_install "$DEST_DIR"
 tower_check_other_legacy_apps "$DEST_DIR"
 
+# The oldest builds shipped under several names, including Tower.app.
+if [ -e "$DEST/Contents/MacOS/HQClaudeLimits" ] || [ -L "$DEST/Contents/MacOS/HQClaudeLimits" ]; then
+  installed_program=HQClaudeLimits
+fi
+if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+  tower_verify_swift_app "$DEST" "$installed_program" ||
+    fail "$login_advice Move $DEST aside yourself before retrying."
+fi
+
 # shellcheck source=scripts/sign-app.sh
 . "$ROOT/scripts/sign-app.sh"
 if [ -n "$install_source" ]; then
@@ -242,16 +273,6 @@ install_root="$(tower_process_root "$DEST_DIR")"
 LEGACY_PATTERN="^$install_root/[^/]+[.]app/Contents/MacOS/HQClaudeLimits( |\$)"
 PROCESS_PATTERN="^$install_root/Tower[.]app/Contents/MacOS/(Tower|HQClaudeLimits)( |\$)"
 TOWER_PATTERN="^$install_root/Tower[.]app/Contents/MacOS/Tower( |\$)"
-if [ -L "$DEST" ]; then
-  fail "Move the link at $DEST aside before installing."
-fi
-if [ -e "$DEST" ]; then
-  existing_id="$(plutil -extract CFBundleIdentifier raw "$DEST/Contents/Info.plist" 2>/dev/null)" || existing_id="unreadable"
-  case "$existing_id" in
-    ai.yonyon.tower|ai.yonyon.tower.*|ai.yonatan-hq.claude-limits|ai.yonatan-hq.claude-limits.*) ;;
-    *) fail "$DEST belongs to another app (bundle id $existing_id). Move it, then run this again." ;;
-  esac
-fi
 
 # A partial copy must never replace a working app. Stage on the destination
 # volume so the two moves below are renames, even for a build on another disk.
@@ -262,18 +283,12 @@ SWAP_DIR="$(mktemp -d "$DEST_DIR/.tower-install.XXXXXX")"
 STAGED="$SWAP_DIR/$APP_NAME.app"
 PREVIOUS="$SWAP_DIR/previous.app"
 cp -R "$SRC" "$STAGED"
-if [ -L "$STAGED" ] || [ ! -f "$STAGED/Contents/MacOS/Tower" ] || [ ! -x "$STAGED/Contents/MacOS/Tower" ]; then
-  fail "The copied app is missing the Tower executable."
-fi
-if [ "$(plutil -extract CFBundleIdentifier raw "$STAGED/Contents/Info.plist")" != ai.yonyon.tower ]; then
-  fail "The copied app does not have the Tower bundle identifier."
-fi
+tower_verify_swift_app "$STAGED" Tower
 if [ "$TOWER_SIGN_REQUIRED" = 1 ]; then
   tower_check_signatures "$STAGED"
   [ "$TOWER_SIGN_REQUIRED" = 1 ] ||
     fail "The installed app uses Tower Dev. Rebuild with Tower Dev before installing."
 fi
-codesign --verify --deep --strict "$STAGED" || fail "The copied app failed signature verification."
 
 tower_check_other_legacy_apps "$DEST_DIR"
 echo "==> stopping any running instance"
@@ -287,26 +302,35 @@ stop_and_wait "$PROCESS_PATTERN" ||
 # there, and switch it on for the new id after the copy, so the setting carries
 # over and no stale registration is left behind.
 swap_pending=1
-LEGACY_EXE="$DEST/Contents/MacOS/HQClaudeLimits"
-if [ -x "$LEGACY_EXE" ]; then
-  if ! legacy_status="$(legacy_login_item "$LEGACY_EXE" 2>/dev/null)"; then
-    echo "Could not check start at login for the old app. Check Login Items after installation." >&2
+if [ "$installed_program" = HQClaudeLimits ]; then
+  tower_verify_swift_app "$DEST" HQClaudeLimits || fail "$login_advice"
+  if ! legacy_status="$(legacy_login_item "$DEST" 2>/dev/null)"; then
+    echo "Could not check start at login for the old app. $login_advice" >&2
     legacy_status=""
   fi
   case "$legacy_status" in
     *ENABLED*)
+      tower_verify_swift_app "$DEST" HQClaudeLimits || fail "$login_advice"
       legacy_login=1
       echo "==> moving start-at-login from the pre-v0.1 build"
-      legacy_login_item "$LEGACY_EXE" off >/dev/null 2>&1 || echo "   WARNING: could not switch the old login item off" >&2
+      legacy_login_item "$DEST" off >/dev/null 2>&1 || echo "Could not switch the old login item off. $login_advice" >&2
       ;;
   esac
 fi
 
 echo "==> installing to $DEST"
-if [ -e "$DEST" ]; then mv "$DEST" "$PREVIOUS"; fi
+if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+  if ! tower_verify_swift_app "$DEST" "$installed_program"; then
+    # Do not call the changed app again during cleanup.
+    legacy_login=0
+    fail "$login_advice"
+  fi
+  mv "$DEST" "$PREVIOUS"
+fi
 mv "$STAGED" "$DEST"
 
 echo "==> launching"
+tower_verify_swift_app "$DEST" Tower
 open "$DEST"
 sleep 3
 pgrep -U "$(id -u)" -f "$TOWER_PATTERN" >/dev/null ||
@@ -356,13 +380,23 @@ replaced_path() {
 }
 
 migrated=0
-while IFS= read -r stale; do
+while IFS= read -r -d '' stale; do
   [ "$stale" = "$DEST" ] && continue
-  migrated=1
+  [ -e "$stale/Contents/MacOS/HQClaudeLimits" ] || [ -L "$stale/Contents/MacOS/HQClaudeLimits" ] || continue
+  if ! tower_verify_swift_app "$stale" HQClaudeLimits; then
+    echo "$login_advice" >&2
+    continue
+  fi
   name="$(basename "$stale")"
-  if ! legacy_login_item "$stale/Contents/MacOS/HQClaudeLimits" off; then
+  if ! legacy_login_item "$stale" off; then
     echo "   WARNING: could not turn off the login item of $stale (no answer or no login-item verb)" >&2
   fi
+  # The old process could have changed its own bundle.
+  if ! tower_verify_swift_app "$stale" HQClaudeLimits; then
+    echo "$login_advice" >&2
+    continue
+  fi
+  migrated=1
   if is_shipped_name "$name"; then
     mkdir -p "$REPLACED_DIR"
     target="$(replaced_path "$name")"
@@ -371,8 +405,7 @@ while IFS= read -r stale; do
   else
     echo "==> kept $stale (a name you chose); its login item is off. Delete it yourself when you no longer need it."
   fi
-done < <(find "$DEST_DIR" -maxdepth 1 -name '*.app' \
-           -exec test -f '{}/Contents/MacOS/HQClaudeLimits' \; -print)
+done < <(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -name '*.app' -print0)
 
 # Only re-register when the registration moved: a renamed bundle path, or a
 # pre-v0.1 install whose login item was on under the old bundle id. On a plain
@@ -380,6 +413,7 @@ done < <(find "$DEST_DIR" -maxdepth 1 -name '*.app' \
 # flip a user setting nobody asked us to flip.
 if [ "$migrated" = 1 ] || [ "$legacy_login" = 1 ]; then
   echo "==> re-registering login item at $DEST"
+  tower_verify_swift_app "$DEST" Tower || fail "$login_advice"
   if ! "$DEST/Contents/MacOS/Tower" login-item on; then
     echo "   WARNING: re-register failed. Start-at-login is off or points at a bundle" >&2
     echo "   that no longer exists. Fix with the command below." >&2

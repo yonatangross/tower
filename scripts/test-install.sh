@@ -117,7 +117,13 @@ write_mock mv \
   '  echo "moved running app" >> "$TOWER_TEST_LOG"' \
   'fi' \
   'case "${TOWER_TEST_FAILURE:-}:$1" in' \
+  '  changed_recovery:*/.tower-install.*/Tower.app) exit 1 ;;' \
+  '  changed_recovery:*/Tower.app|changed_backup:*/Tower.app)' \
+  '    if [[ "$2" = */previous.app ]]; then /bin/mv "$@" && touch "$2/invalid"; exit $?; fi ;;' \
   '  swap:*/.tower-install.*/Tower.app|restore:*/.tower-install.*/Tower.app|restore:*/previous.app) exit 1 ;;' \
+  '  changed_restore:*/.tower-install.*/Tower.app) exit 1 ;;' \
+  '  changed_restore:*/previous.app|changed_launch:*/.tower-install.*/Tower.app)' \
+  '    /bin/mv "$@" && touch "$2/invalid"; exit $? ;;' \
   'esac' \
   '/bin/mv "$@"'
 write_mock cp \
@@ -131,7 +137,8 @@ write_mock ditto \
   'printf fixture > "$destination/Tower.app/Contents/MacOS/Tower"' \
   'chmod +x "$destination/Tower.app/Contents/MacOS/Tower"' \
   'plutil -create xml1 "$destination/Tower.app/Contents/Info.plist"' \
-  'plutil -insert CFBundleIdentifier -string ai.yonyon.tower "$destination/Tower.app/Contents/Info.plist"'
+  'plutil -insert CFBundleIdentifier -string ai.yonyon.tower "$destination/Tower.app/Contents/Info.plist"' \
+  'plutil -insert CFBundleExecutable -string Tower "$destination/Tower.app/Contents/Info.plist"'
 write_mock gh \
   'echo "gh $*" >> "$TOWER_TEST_LOG"' \
   'if [ "$1" = "api" ] && [ "${TOWER_TEST_NO_RUN:-0}" = 1 ] && printf "%s" "$2" | grep -F "/runs?" >/dev/null; then exit 0; fi' \
@@ -192,7 +199,7 @@ prepare_local_bundle() {
   mkdir -p "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS"
   printf local > "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS/Tower"
   chmod +x "$PROJECT_ROOT/dist/Tower.app/Contents/MacOS/Tower"
-  printf '%s\n' '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>ai.yonyon.tower</string></dict></plist>' \
+  printf '%s\n' '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>ai.yonyon.tower</string><key>CFBundleExecutable</key><string>Tower</string></dict></plist>' \
     > "$PROJECT_ROOT/dist/Tower.app/Contents/Info.plist"
 }
 
@@ -454,8 +461,14 @@ legacy_install() {
     'if [ "$#" = 1 ]; then echo "start at login: ${TOWER_TEST_LEGACY_LOGIN:-disabled}"; fi' \
     > "$INSTALLED/Tower.app/Contents/MacOS/HQClaudeLimits"
   chmod +x "$INSTALLED/Tower.app/Contents/MacOS/HQClaudeLimits"
-  plutil -create xml1 "$INSTALLED/Tower.app/Contents/Info.plist"
-  plutil -insert CFBundleIdentifier -string ai.yonatan-hq.claude-limits "$INSTALLED/Tower.app/Contents/Info.plist"
+  legacy_plist "$INSTALLED/Tower.app"
+}
+
+legacy_plist() {
+  local plist="$1/Contents/Info.plist"
+  plutil -create xml1 "$plist"
+  plutil -insert CFBundleIdentifier -string ai.yonatan-hq.claude-limits "$plist"
+  plutil -insert CFBundleExecutable -string HQClaudeLimits "$plist"
 }
 
 # The new build in these tests is a script, so `login-item on` is recorded, not run.
@@ -550,7 +563,109 @@ make_sibling() {
   printf '%s\n' '#!/usr/bin/env bash' \
     "echo \"sibling $1 \$*\" >> \"\$TOWER_TEST_LOG\"" > "$bundle/Contents/MacOS/HQClaudeLimits"
   chmod +x "$bundle/Contents/MacOS/HQClaudeLimits"
+  legacy_plist "$bundle"
   printf 'kept\n' > "$bundle/Contents/marker"
+}
+
+test_unverified_old_app() {
+  local kind="$1" fault="$2" bundle exe
+  prepare_scripted_bundle
+  if [ "$kind" = installed ]; then
+    legacy_install
+    bundle="$INSTALLED/Tower.app"
+  else
+    make_sibling "Limits.app"
+    bundle="$INSTALLED/Limits.app"
+  fi
+  exe="$bundle/Contents/MacOS/HQClaudeLimits"
+  touch "$bundle/original"
+  case "$fault" in
+    id) plutil -replace CFBundleIdentifier -string ai.yonatan-hq.claude-limits.other "$bundle/Contents/Info.plist" ;;
+    declared) plutil -replace CFBundleExecutable -string Other "$bundle/Contents/Info.plist" ;;
+    link) mv "$bundle" "$INSTALLED/other"; ln -s "$INSTALLED/other" "$bundle" ;;
+    binary) mv "$exe" "$exe.real"; ln -s "$exe.real" "$exe" ;;
+    nonexec) chmod -x "$exe" ;;
+    signature) touch "$bundle/invalid" ;;
+  esac
+  if [ "$kind" = installed ]; then
+    if TOWER_TEST_REAL_RM=1 run_install; then fail "replaced unverified destination ($fault)"; fi
+    assert_not_contains 'pkill ' "$LOG"
+    assert_not_contains 'open ' "$LOG"
+  else
+    TOWER_TEST_REAL_RM=1 run_install
+    assert_file "$INSTALLED/Tower.app/Contents/MacOS/Tower"
+  fi
+  assert_not_contains 'legacy login-item' "$LOG"
+  assert_not_contains 'sibling Limits.app login-item' "$LOG"
+  assert_not_contains 'tower login-item on' "$LOG"
+  assert_not_contains "mv $bundle " "$LOG"
+  assert_contains 'System Settings' "$LOG.out"
+  assert_contains 'Login Items' "$LOG.out"
+  assert_file "$bundle/original"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_changed_during_login() {
+  local when="$1" bundle="$INSTALLED/Tower.app"
+  prepare_scripted_bundle
+  if [ "$when" = sibling ]; then
+    make_sibling "Limits.app"
+    bundle="$INSTALLED/Limits.app"
+    echo 'touch "$TOWER_TEST_INSTALLED/Limits.app/invalid"' >> "$bundle/Contents/MacOS/HQClaudeLimits"
+    TOWER_TEST_REAL_RM=1 run_install
+    assert_contains 'sibling Limits.app login-item off' "$LOG"
+    assert_not_contains 'tower login-item on' "$LOG"
+  else
+    legacy_install
+    cat >> "$bundle/Contents/MacOS/HQClaudeLimits" <<'MOCK'
+if [ "${2:-query}" = "$TOWER_TEST_CHANGE" ]; then
+  touch "$TOWER_TEST_INSTALLED/Tower.app/invalid"
+fi
+MOCK
+    if TOWER_TEST_CHANGE="$when" TOWER_TEST_REAL_RM=1 TOWER_TEST_LEGACY_LOGIN=ENABLED run_install; then
+      fail "changed during $when"
+    fi
+    if [ "$when" = query ]; then assert_not_contains 'legacy login-item off' "$LOG"; fi
+    assert_not_contains 'legacy login-item on' "$LOG"
+    assert_not_contains 'open ' "$LOG"
+  fi
+  assert_file "$bundle/invalid"
+  assert_not_contains "mv $bundle " "$LOG"
+  assert_contains 'Login Items' "$LOG.out"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_changed_backup() {
+  local fault="$1"
+  prepare_replacement
+  if TOWER_TEST_FAILURE="$fault" TOWER_TEST_REAL_RM=1 run_install; then
+    [ "$fault" = changed_backup ] || fail "ignored failed swap"
+  else
+    [ "$fault" = changed_recovery ] || fail "failed successful swap"
+  fi
+  assert_file "$INSTALLED"/.tower-install.*/previous.app/invalid
+  assert_not_contains '/previous.app ' "$LOG"
+  assert_contains 'Login Items' "$LOG.out"
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
+}
+
+test_changed_copy() {
+  local fault="$1"
+  legacy_install
+  prepare_scripted_bundle
+  if TOWER_TEST_REAL_RM=1 TOWER_TEST_LEGACY_LOGIN=ENABLED TOWER_TEST_FAILURE="$fault" run_install; then
+    fail "ignored $fault"
+  fi
+  assert_contains 'legacy login-item off' "$LOG"
+  assert_not_contains 'open ' "$LOG"
+  assert_file "$INSTALLED/Tower.app/Contents/MacOS/HQClaudeLimits"
+  if [ "$fault" = changed_restore ]; then
+    assert_not_contains 'legacy login-item on' "$LOG"
+    assert_contains 'Login Items' "$LOG.out"
+  else
+    assert_contains 'legacy login-item on' "$LOG"
+  fi
+  rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
 test_legacy_login_query_is_bounded() {
@@ -643,6 +758,17 @@ test_sibling_that_never_answers_does_not_hang_the_install() {
   rm -rf "$PROJECT_ROOT/dist" "$INSTALLED"
 }
 
+for kind in installed sibling; do
+  for fault in id declared link binary nonexec signature; do
+    test_unverified_old_app "$kind" "$fault"
+  done
+done
+test_changed_copy changed_restore
+test_changed_copy changed_launch
+for when in query off sibling; do test_changed_during_login "$when"; done
+test_changed_backup changed_backup
+test_changed_backup changed_recovery
+echo 'PASS: unverified legacy apps left alone and changed copies checked before launch or login restore'
 test_sibling_alone_can_block_the_swap
 test_legacy_login_query_is_bounded
 test_legacy_login_changes_are_bounded_on_rollback

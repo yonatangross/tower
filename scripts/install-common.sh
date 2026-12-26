@@ -1,5 +1,40 @@
 #!/usr/bin/env bash
 
+# The pre-v0.1 app kept this identifier and executable across three names.
+# Both ad hoc and Tower Dev builds must pass the same integrity check.
+tower_verify_swift_app() {
+  local app="$1" program="$2" identifier part
+  local plist="$1/Contents/Info.plist" exe="$1/Contents/MacOS/$2"
+  case "$program" in
+    Tower) identifier=ai.yonyon.tower ;;
+    HQClaudeLimits) identifier=ai.yonatan-hq.claude-limits ;;
+    *) return 1 ;;
+  esac
+  for part in "$app" "$app/Contents" "$app/Contents/MacOS" "$plist" "$exe"; do
+    if [ -L "$part" ]; then
+      echo "Cannot verify $app because $part is a symbolic link." >&2
+      return 1
+    fi
+  done
+  if [ ! -d "$app" ] || [ ! -f "$plist" ]; then
+    echo "Missing app bundle or Info.plist at $app." >&2
+    return 1
+  fi
+  if [ "$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null)" != "$identifier" ]; then
+    echo "Unexpected or unreadable bundle identifier in $app." >&2
+    return 1
+  fi
+  if [ "$(plutil -extract CFBundleExecutable raw "$plist" 2>/dev/null)" != "$program" ] ||
+     [ ! -f "$exe" ] || [ ! -x "$exe" ]; then
+    echo "Missing or invalid $program executable in $app." >&2
+    return 1
+  fi
+  if ! codesign --verify --deep --strict "$app" >/dev/null 2>&1; then
+    echo "Could not verify the signature of $app." >&2
+    return 1
+  fi
+}
+
 # Process matching uses one literal directory. Resolving an alias silently
 # could miss an app launched using the other spelling, including on rollback.
 tower_check_install_dir() {
