@@ -9,6 +9,7 @@
 //! - 95 percent used is capped.
 //! - A stale row is an action (switch into it and refresh), not a wait.
 //! - Money and agent lanes never rank against resetting quota.
+//! - An optional free reset never advances an ordinary window by itself.
 
 pub mod advice;
 pub mod pace;
@@ -16,6 +17,7 @@ pub mod chrome;
 pub mod alerts;
 pub mod persist;
 pub mod provider;
+pub mod resets;
 pub mod snapshot;
 
 pub use advice::{

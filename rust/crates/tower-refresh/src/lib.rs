@@ -39,7 +39,7 @@ fn nickname_from(email: &str) -> String {
     local.chars().take(6).collect()
 }
 
-type UsageProbe = dyn Fn(&str) -> Result<(tower_providers::claude::UsageResponse, Vec<u8>), String>;
+type UsageProbe<'a> = dyn Fn(&str) -> Result<(tower_providers::claude::UsageResponse, Vec<u8>), String> + 'a;
 
 /// Injectable identity-then-usage sequence, mirroring fetchClaude: attribution
 /// is verified before usage is folded. A cached or old local profile is a
@@ -49,7 +49,7 @@ pub fn fetch_claude(
     access_token: &str,
     expires_at_unix: Option<f64>,
     profile: &dyn Fn(&str) -> Result<Option<String>, String>,
-    usage: &UsageProbe,
+    usage: &UsageProbe<'_>,
     now_unix: f64,
 ) -> Result<(String, tower_providers::claude::UsageResponse), String> {
     let expired = expires_at_unix.map(|e| e <= now_unix).unwrap_or(true);
@@ -204,12 +204,17 @@ fn refresh_retained(
     let now_apple = apple_now();
     let now_unix = now_apple + tower_core::APPLE_EPOCH_OFFSET;
 
+    let fields = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let fetch = |cred: &roster::RosterCredential| -> roster::FetchResult {
         let outcome = fetch_claude(
             &cred.access_token,
             cred.expires_at_unix,
             &|token| tower_providers::claude::email(token),
-            &|token| tower_providers::claude::usage(token),
+            &|token| {
+                let reply = tower_providers::claude::usage(token)?;
+                fields.borrow_mut().extend(tower_providers::claude::unknown_usage_fields(&reply.1));
+                Ok(reply)
+            },
             now_unix,
         );
         match outcome {
@@ -248,6 +253,13 @@ fn refresh_retained(
     };
     let save = |pair: &roster::RenewedPair| save_renewed(&seat_items, pair, &write);
     let observation = collect_cycle(store, &credentials, now_unix, &fetch, &renew, &save);
+    if !observation.successes.is_empty() {
+        // Local schema diagnostics only. Never send names to the quota mirror.
+        let path = store.dir.root.join("claude-usage-fields.json");
+        if let Ok(bytes) = serde_json::to_vec(&fields.into_inner()) {
+            let _ = tower_store::atomic_write(&path, &bytes);
+        }
+    }
     finish_cycle(store, &observation, &seat_items, (!limited).then_some(&unreadable_seats), now_apple, &write)
 }
 
@@ -1328,6 +1340,7 @@ fn blank_snapshot(email: &str) -> AccountSnapshot {
         model: None,
         source: None,
         read_at: None,
+        free_resets: None,
     }
 }
 

@@ -64,6 +64,7 @@ pub struct Exhaustion {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
     pub limits: Option<RateLimits>,
+    pub free_resets: Option<tower_core::resets::Summary>,
     pub exhaustion: Option<Exhaustion>,
     pub captured_at: AppleTime,
 }
@@ -85,6 +86,8 @@ struct Response {
 struct ResponseResult {
     #[serde(rename = "rateLimits")]
     rate_limits: Option<ResponseLimits>,
+    #[serde(rename = "rateLimitResetCredits")]
+    reset_credits: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,7 +135,9 @@ pub fn parse(line: &[u8], now: AppleTime) -> Option<Reading> {
     if r.id != Some(REQUEST_ID) {
         return None;
     }
-    let l = r.result?.rate_limits?;
+    let result = r.result?;
+    let free_resets = result.reset_credits.as_ref().and_then(tower_core::resets::Summary::from_wire);
+    let l = result.rate_limits?;
     let primary = l.primary.as_ref().map(convert_window);
     let secondary = l.secondary.as_ref().map(convert_window);
     primary.as_ref().and_then(|p| p.used_percent)?;
@@ -160,6 +165,7 @@ pub fn parse(line: &[u8], now: AppleTime) -> Option<Reading> {
         // the ones it carries and leaves the others unknown.
         return Some(Reading {
             limits: Some(limits.clone()),
+            free_resets,
             exhaustion: Some(Exhaustion {
                 resets_at: full.or(limits.primary.as_ref().and_then(|p| p.reset_date())),
                 message: format!("Codex {}", reached.replace('_', " ")),
@@ -169,6 +175,7 @@ pub fn parse(line: &[u8], now: AppleTime) -> Option<Reading> {
     }
     Some(Reading {
         limits: Some(limits),
+        free_resets,
         exhaustion: None,
         captured_at: now,
     })

@@ -28,6 +28,11 @@ in an interactive terminal can start it. Calling the old tool name fails.
 
 ## Tools
 
+In Rust, `tower_resets` also returns `freeResets.rows` and
+`freeResets.warnings` with Unix timestamps and reading ages in seconds.
+Other programs can use the warning ID to avoid duplicate reminders.
+See [Free resets](../README.md#free-resets) for expiry and storage rules.
+
 | Tool | Reads or writes | Capability | Source |
 |---|---|---|---|
 | `tower_status` | read | The `tower status` picture from the persisted store: every account grouped by provider, the active seat as last VERIFIED by a profile fetch (`activeEmail` plus `activeEmailVerifiedAt`, null when Tower has no proof, never the `~/.claude.json` hint), ranked room, resting rows with reasons and reopening, exhausted and stale lists, the TypeSafe entered balances with their age and stale flag (`typesafe`: the Jev figures at the top level, as before, and every decision model, TypeSafe's Jev and Cloudflare's Clef, each with its `vendor`, under `typesafe.models`), the menubar title, and the refresh error. No network. | `CLI.swift:1935` (`run`), `Core.swift:532` (`ranked`), `Core.swift:673` (`partition`), `Core.swift:846` (`MenubarTitle.glyph`), `AppUI.swift:547` (`title`) |

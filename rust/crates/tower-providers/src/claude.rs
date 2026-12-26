@@ -187,6 +187,27 @@ fn label(value: Option<&serde_json::Value>) -> String {
     }
 }
 
+/// Keep only protocol-shaped top-level names. In particular, never walk maps
+/// keyed by an account, include values or capture the body of an error.
+pub fn unknown_usage_fields(data: &[u8]) -> Vec<String> {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(data) else {
+        return Vec::new();
+    };
+    fields.keys().filter(|name| {
+        !matches!(name.as_str(), "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "limits")
+            && name.len() <= 64
+            && name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    }).take(128).cloned().collect()
+}
+
+#[test]
+fn free_reset_diagnostics_only_collect_unknown_field_names() {
+    let input = br#"{"five_hour":{},"limits":[],"reset_bank":{"private":42},"fake@example.test":"secret","otherFlag":true}"#;
+    assert_eq!(unknown_usage_fields(input), ["otherFlag","reset_bank"]);
+    assert!(unknown_usage_fields(b"broken").is_empty());
+}
+
 pub fn parse_usage(data: &[u8]) -> Result<UsageResponse, serde_json::Error> {
     serde_json::from_slice(data)
 }

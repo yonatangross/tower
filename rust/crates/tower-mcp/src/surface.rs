@@ -302,6 +302,7 @@ impl Service {
             }
             "tower_resets" => {
                 let accounts = self.load_accounts();
+                let free_resets = self.store.free_resets(&accounts, now);
                 let rows: Vec<Value> = accounts
                     .iter()
                     .map(|r| {
@@ -321,6 +322,7 @@ impl Service {
                     json!({
                         "generatedAt": now,
                         "accounts": rows,
+                        "freeResets": free_resets,
                         "nextWindowExpiry": next_window_expiry(&accounts),
                     }),
                     &format!("{} account(s)", accounts.len()),
@@ -756,7 +758,7 @@ fn tool_description(name: &str) -> &'static str {
         "tower_account" => "One account by nickname, email or store key.",
         "tower_room" => "Ranked room over the rankable providers; money never competes for a seat.",
         "tower_advice" => "The panel's top line: stay, switch, active unknown or all resting.",
-        "tower_resets" => "Every window's reset instant per account.",
+        "tower_resets" => "Ordinary reset times plus free reset counts, known ends and current warnings. Deduplicate warnings by id. Free reset timestamps are Unix seconds.",
         "tower_alerts" => "Threshold state per account and window: the levels, the notified bookkeeping, and the standing rail crossing.",
         "tower_freshness" => "Per-window trust model: the freshness TTL and why inactive seats drift.",
         "tower_refresh" => "One refresh cycle of the machine's active login: keychain read, probe, fold, atomic save. Refused with a named error when the preconditions fail.",
@@ -830,6 +832,36 @@ mod tests {
             store: Store::new(SupportDir { root: tmp, demo: true }),
             now: tower_core::snapshot::apple_now,
         }
+    }
+
+    #[test]
+    fn free_reset_reads_are_repeatable_and_do_not_consume_warnings() {
+        let mut svc = demo_service();
+        svc.now = || 1_800_000_000.0 - tower_core::APPLE_EPOCH_OFFSET;
+        let path = svc.store.dir.accounts_path();
+        let data = json!({"codex:sample@example.test":{
+            "email":"sample@example.test","provider":"codex","nickname":"sample","plan":"demo",
+            "capturedAt":(svc.now)() - 3600.0,
+            "freeResets":{"availableCount":3,"credits":[
+                {"resetType":"codexRateLimits","status":"available","expiresAt":1800003600},
+                {"resetType":"codexRateLimits","status":"available","expiresAt":1800003600}
+            ]}
+        }});
+        let original = serde_json::to_vec(&data).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let read = || svc.call_tool("tower_resets", &Map::new()).unwrap()["structuredContent"]["freeResets"].clone();
+        let report = read();
+        assert_eq!(report["rows"][0]["count"], 3);
+        assert_eq!(report["rows"][0]["detailsMissing"], 1);
+        assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
+        let warning = &report["warnings"][0];
+        assert_eq!(warning["count"], 2);
+        assert_eq!(warning["hours"], 3);
+        assert_eq!(warning["ageSeconds"], 3600);
+        assert!(warning["id"].is_string());
+        assert_eq!(read(), report);
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert!(!report.to_string().contains("example.test"));
     }
 
     #[test]

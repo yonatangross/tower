@@ -88,6 +88,7 @@ pub struct Feed {
     pub month: String,
     pub days: Vec<FeedDay>,
     pub notes: Vec<String>,
+    pub free_resets: tower_store::resets::Report,
     // Slot zero belongs to the main action. Sign-in rows follow in display order.
     #[serde(skip)]
     pub(crate) actions: Vec<Option<RowAction>>,
@@ -328,6 +329,7 @@ pub fn build_feed(
         providers: providers(accounts, now),
         credits,
         notes: vec![],
+        free_resets: Default::default(),
         actions,
     }
 }
@@ -425,6 +427,7 @@ mod tests {
             model: None,
             source: None,
             read_at: Some(now - 60.0),
+            free_resets: None,
         }
     }
 

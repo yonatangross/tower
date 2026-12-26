@@ -271,7 +271,9 @@ pub fn feed_from_store(
         .and_then(|a| all_samples.get(&a.id()))
         .map(Vec::as_slice)
         .unwrap_or_default();
-    build_feed(&accounts, active_email, samples, credits, now)
+    let mut feed = build_feed(&accounts, active_email, samples, credits, now);
+    feed.free_resets = store.free_resets(&accounts, now).for_panel();
+    feed
 }
 
 /// The decision-model credit entries from the operator's preferences:
@@ -331,6 +333,61 @@ fn credit_age_words(iso: &str, now: f64, offset: time::UtcOffset) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_reset_panel_is_stable_between_timer_ticks() {
+        let root = std::env::temp_dir().join(format!("tower-panel-clock-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let store = tower_store::Store::new(tower_store::SupportDir { root, demo: true });
+        let now = tower_core::snapshot::unix_to_apple(1_800_000_000.0);
+        let rows = serde_json::json!({
+            "codex:sample@example.test": {
+                "email":"sample@example.test","nickname":"garden","provider":"codex","plan":"demo",
+                "capturedAt":now - 120.0, "freeResets":{"availableCount":1,"credits":[
+                    {"resetType":"codexRateLimits","status":"available","expiresAt":1800086400}
+                ]}
+            },
+            "desk@example.test": {"email":"desk@example.test","nickname":"desk","plan":"demo","capturedAt":now - 120.0}
+        });
+        std::fs::write(store.dir.accounts_path(), rows.to_string()).unwrap();
+        let feed = |at| serde_json::to_string(&feed_from_store(&store, "", Vec::new(), at)).unwrap();
+        let first = feed(now);
+        let second = feed(now + 5.0);
+        std::fs::remove_dir_all(store.dir.root).unwrap();
+        assert_eq!(first, second);
+        assert!(!first.contains("ageSeconds"));
+        let value: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let resets = &value["freeResets"];
+        assert_eq!(resets["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(resets["warnings"][0]["hours"], 24);
+        assert_eq!(resets["warnings"][0]["observedAt"], 1799999880);
+    }
+
+    #[test]
+    fn free_reset_panel_shows_known_and_unseen_sources_separately() {
+        let root = std::env::temp_dir().join(format!("tower-panel-grants-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let store = tower_store::Store::new(tower_store::SupportDir {root, demo:true});
+        let now = tower_core::snapshot::unix_to_apple(1_800_000_000.0);
+        let rows = serde_json::json!({
+            "codex:sample@example.test": {
+                "email":"sample@example.test","nickname":"garden","provider":"codex","plan":"demo",
+                "capturedAt":now, "freeResets":{"availableCount":1,"credits":[]}
+            },
+            "desk@example.test": {"email":"desk@example.test","nickname":"desk","plan":"demo"}
+        });
+        std::fs::write(store.dir.accounts_path(), rows.to_string()).unwrap();
+        let feed = feed_from_store(&store, "", Vec::new(), now);
+        let rendered = serde_json::to_value(feed).unwrap();
+        let resets = &rendered["freeResets"];
+        assert_eq!(resets["rows"][0]["visibility"], "cannot be seen");
+        assert_eq!(resets["rows"][1]["count"], 1);
+        assert_eq!(resets["rows"][1]["detailsMissing"], 1);
+        assert!(resets["rows"][1].get("endEvidence").is_none());
+        assert_eq!(resets["warnings"], serde_json::json!([]));
+        assert!(!resets.to_string().contains("example.test"));
+        std::fs::remove_dir_all(store.dir.root).unwrap();
+    }
 
     #[test]
     fn retrust_one_takes_only_a_numeric_revision_and_row() {

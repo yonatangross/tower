@@ -233,8 +233,57 @@ agent prompts are in the [MCP playbook](docs/playbooks/mcp.md).
 | --- | --- |
 | `tower_advice`, `tower_room` | advice on the active seat, what is left per seat |
 | `tower_status`, `tower_accounts`, `tower_account` | every account, or one, with its usage windows |
-| `tower_resets`, `tower_freshness`, `tower_alerts` | reset times, how fresh each reading is, threshold state |
+| `tower_resets`, `tower_freshness`, `tower_alerts` | window times and free reset warnings, reading age, threshold state |
 | `tower_refresh`, `tower_renew`, `tower_forget_seats`, `tower_alert_ack` | writes, each refused with a named code when a precondition fails |
+
+### Free resets
+
+Expand **Free resets** in the Rust panel to see each account's last count,
+source, reading time and known ends. Tower never uses a reset or sends a reminder.
+Codex supplies an available count and may include a shorter list of credits.
+Tower keeps the first 100 details. A missing count says “cannot be seen”.
+An explicit null expiry means “does not expire”. Missing or invalid dates say
+“end not known”. Neither case produces a timed warning. Unknown provider
+kinds or states are shown as unknown and cannot generate warnings.
+
+Claude entries come from an optional private `manual-resets.json` in Tower's
+support folder. Use an owner-only regular file (mode `0600`) and include the
+time zone on both timestamps. This invented example shows one entry.
+
+```json
+[
+  {
+    "nickname": "garden",
+    "kind": "full",
+    "count": 2,
+    "expires": "2027-02-10T17:00:00+02:00",
+    "source": "Usage screen",
+    "enteredAt": "2027-02-09T12:00:00Z"
+  }
+]
+```
+
+Use `full`, `weekly` or `session` for a known manual kind. Manual entries
+remain separate from provider readings. A missing file adds no entries.
+A file with an unrecognized kind, invalid data or shared permissions shows
+one error and no manual counts. During normal Claude refreshes, Tower records only unknown
+top-level field names in its local `claude-usage-fields.json` diagnostic.
+
+The read-only `tower_resets` result adds `freeResets.rows` and
+`freeResets.warnings`. Times in this section are Unix seconds. The current
+warning band begins 48, 24 or 3 hours before expiry. Other programs can
+read the warnings, remember each `id` and update its `count` for credits
+sharing an end. Use distinct nicknames within a provider. Renaming an
+account changes its warning IDs. Older bands are skipped. The result includes
+the age of each reading. A reset last seen available before expiry may say
+“ended, last seen unused” for up to one day with `uncertain: true`. A new
+reading after expiry clears that message.
+
+The Codex count, kinds, states and ends are stored in `accounts.json` and its
+quota cache mirror, available through `tower://quota-cache`. The manual file
+and Claude diagnostic stay separate.
+
+### Example call
 
 Example call (`tools/call`, `tower_advice`, no arguments) and its structured
 result, from the invented demo store:

@@ -164,6 +164,16 @@ figure:has(.accounts:empty) { display:none }
 .other strong { max-width:94px }
 .other em, .other strong { line-height:17px }
 .other .manual { margin-left:3px; vertical-align:-1px; display:inline; width:12px; height:12px }
+#resets { padding:8px 6px; border-top:1px solid var(--edge); font-size:13px }
+#resets summary { cursor:pointer; font-weight:600; line-height:20px; overflow-wrap:anywhere }
+#resets summary:focus-visible { outline:2px solid var(--blue) }
+#resets .count { color:var(--detail); font-weight:400; margin-left:7px }
+#resets .due, #reset-error { color:var(--warning) }
+#reset-error { font-size:13px; padding:5px 6px }
+#reset-rows { max-height:154px; overflow:auto; overflow-wrap:anywhere }
+#reset-rows article { padding:7px 0; border-top:1px solid var(--edge) }
+#reset-rows article:first-child { border:none }
+#reset-rows p { color:var(--detail); margin-top:2px }
 #panel.tight { --lane:45px }
 .tight header { padding-block:14px 12px }
 .tight figcaption { padding-bottom:6px }
@@ -237,6 +247,11 @@ button:hover { background-color:var(--edge) }
     </div>
   </figure>
   <section class="signins" aria-label="Accounts that need attention"></section>
+  <div id="reset-error" role="status" hidden></div>
+  <details id="resets" hidden>
+    <summary>Free resets<span class="count"></span></summary>
+    <div id="reset-rows" tabindex="0" role="region" aria-label="Free resets by account"></div>
+  </details>
   <ul class="other" aria-label="Other tools"></ul>
   <div class="notes" role="status"></div>
   <footer>
@@ -401,6 +416,42 @@ function accountHelp(accounts, revision) {
   }
 }
 
+function freeResets(report) {
+  const box = $("#resets"), list = $("#reset-rows"), error = $("#reset-error");
+  error.hidden = !report?.manualError;
+  error.textContent = report?.manualError || "";
+  box.hidden = !report?.rows.length;
+  if (box.hidden) return;
+  const date = seconds => new Date(seconds * 1000).toLocaleString(undefined, {
+    day:"numeric", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit", timeZoneName:"short"
+  });
+  const soon = report.warnings.find(w => w.hours != null);
+  const label = $("#resets .count");
+  label.classList.toggle("due", !!report.warnings.length);
+  label.textContent = soon ? soon.nickname+" · "+(soon.uncertain ? "may end" : "ends")+" within "+soon.hours+"h" :
+    report.warnings.length ? report.warnings[0].nickname+" · ended, last seen unused" : "By account";
+  const offset = list.scrollTop;
+  list.replaceChildren();
+  for (const r of report.rows) {
+    const item = element("article");
+    const who = (r.provider === "codex" ? "Codex" : "Claude")+" · "+r.nickname;
+    const count = r.count == null ? r.visibility : String(r.count)+" at last "+(r.manual ? "entry" : "read");
+    item.append(element("b","",who+" · "+count));
+    const observed = r.observedAt == null ? "time unknown" : (r.manual ? "entered " : "read ")+date(r.observedAt);
+    item.append(element("p","",(r.manual ? "Manual · " : "")+r.source+" · "+observed));
+    for (const d of r.details) {
+      const kind = d.kind === "codexRateLimits" ? "Codex limit" : d.kind;
+      const end = d.doesNotExpire ? "does not expire" : d.expiresAt == null ? "end not known" :
+        (d.expiresAt <= Date.now()/1000 ? "ended " : "ends ")+date(d.expiresAt);
+      item.append(element("p","",kind+" · "+d.status+" at reading · "+end));
+    }
+    if (r.detailsMissing) item.append(element("p","",r.detailsMissing+" more, end not known"));
+    list.append(item);
+  }
+  list.scrollTop = offset;
+}
+$("#resets").addEventListener("toggle", () => fit());
+
 function tools(rows) {
   const list = $(".other");
   list.replaceChildren();
@@ -506,6 +557,7 @@ window.towerUpdate = (feed, revision=0) => {
   panel.classList.toggle("calm", feed.verdict === "yes");
   calendar(feed);
   accountHelp(feed.signIns, revision);
+  freeResets(feed.freeResets);
   tools(feed.providers);
   $(".notes").textContent = feed.notes.join(" · ");
   currentFeed = feed;

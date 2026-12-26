@@ -123,6 +123,8 @@ pub struct AccountSnapshot {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "readAt")]
     pub read_at: Option<AppleTime>,
+    #[serde(default, deserialize_with = "crate::resets::stored_summary", skip_serializing_if = "Option::is_none", rename = "freeResets")]
+    pub free_resets: Option<crate::resets::Summary>,
 }
 
 pub const NEEDS_LOGIN_TEXT: &str = "needs login";
@@ -665,6 +667,7 @@ mod tests {
             model: None,
             source: None,
             read_at: None,
+            free_resets: None,
         }
     }
 

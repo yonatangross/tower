@@ -141,6 +141,11 @@ returns `structuredContent` under a published `outputSchema`, every write is
 annotated (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
 `openWorldHint`) and is refused with a named code when one of Tower's own
 preconditions fails (`NoResetTime`, `NotPollable`, `NotCaptured`).
+In Rust, `tower_resets` also includes free reset counts, known ends and
+current warnings. The Codex reset details in `accounts.json` also appear in
+the quota cache mirror. [Free resets](../README.md#free-resets) explains
+the private manual file and what other programs can read.
+
 The quota cache is a subscribable resource (`tower://quota-cache`), each
 account is a resource (`tower://accounts/{id}`), and three prompts ask the
 questions a multi-agent setup asks ("pick an account for a lane of class X",

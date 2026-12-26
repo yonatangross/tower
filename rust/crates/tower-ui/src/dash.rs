@@ -374,6 +374,7 @@ mod tests {
             model: None,
             source: None,
             read_at: None,
+            free_resets: None,
         };
         a.provider = Some(Provider::Claude);
         a.weekly_pct = weekly_pct;

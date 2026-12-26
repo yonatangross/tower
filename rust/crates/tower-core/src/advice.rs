@@ -591,6 +591,7 @@ mod tests {
             model: None,
             source: None,
             read_at: None,
+            free_resets: None,
         }
     }
 
