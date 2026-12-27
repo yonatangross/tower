@@ -119,6 +119,7 @@ pub fn apply_openrouter_budget(snap: &mut AccountSnapshot, budget: &crate::openr
 
 /// Codex can put a weekly window in either slot. Match by duration only.
 pub fn apply_codex_reading(snap: &mut AccountSnapshot, reading: &crate::codex::Reading, now: AppleTime) {
+    snap.free_resets.clone_from(&reading.free_resets);
     let Some(limits) = &reading.limits else {
         // Nothing this answer measured survives, so nothing old is carried:
         // both windows are unknown and the refusal says why.
@@ -198,6 +199,7 @@ mod tests {
             model: None,
             source: None,
             read_at: None,
+            free_resets: None,
         }
     }
 
@@ -302,6 +304,38 @@ mod tests {
         assert_eq!(s.plan, "balance");
     }
 
+    #[test]
+    fn free_reset_summary_survives_fold_without_wire_identifiers() {
+        let mut s = snap();
+        let mut wire = serde_json::json!({"id":2,"result":{
+            "rateLimits":{"primary":{"usedPercent":42}},
+            "rateLimitResetCredits":{"availableCount":3,"credits":[
+                {"id":"omit-this","title":"omit-this","resetType":"codexRateLimits","status":"available","expiresAt":1800000000},
+                {"resetType":"futureType","status":"futureState","expiresAt":null}
+            ]}
+        }});
+        let mut apply = |wire: &serde_json::Value| {
+            let reading = crate::codex::parse(&serde_json::to_vec(wire).unwrap(), NOW).unwrap();
+            apply_codex_reading(&mut s, &reading, NOW);
+            serde_json::to_value(&s).unwrap()
+        };
+        let row = apply(&wire);
+        let summary = &row["freeResets"];
+        assert_eq!(summary["availableCount"], 3);
+        assert_eq!(summary["credits"][0]["expiresAt"], 1800000000);
+        assert_eq!(summary["credits"][1]["resetType"], "unknown");
+        assert_eq!(summary["credits"][1]["status"], "unknown");
+        assert!(!row.to_string().contains("omit-this"));
+        for missing in [serde_json::Value::Null, serde_json::json!({"availableCount":-1}), serde_json::json!({})] {
+            wire["result"]["rateLimitResetCredits"] = missing;
+            assert!(apply(&wire).get("freeResets").is_none());
+        }
+        wire["result"]["rateLimitResetCredits"] = serde_json::json!({"availableCount":0,"credits":null});
+        assert_eq!(apply(&wire)["freeResets"]["availableCount"], 0);
+        wire["result"].as_object_mut().unwrap().remove("rateLimitResetCredits");
+        assert!(apply(&wire).get("freeResets").is_none());
+    }
+
     fn previous_codex_snapshot() -> AccountSnapshot {
         let mut s = snap();
         s.five_hour_pct = Some(17.0);
@@ -339,6 +373,7 @@ mod tests {
     #[test]
     fn codex_maps_both_durations() {
         let mut reading = crate::codex::Reading {
+            free_resets: None,
             limits: Some(crate::codex::RateLimits {
                 primary: Some(crate::codex::Window {
                     used_percent: Some(72.0),
@@ -376,6 +411,7 @@ mod tests {
 
     fn exhausted(message: &str) -> crate::codex::Reading {
         crate::codex::Reading {
+            free_resets: None,
             limits: None,
             exhaustion: Some(crate::codex::Exhaustion {
                 resets_at: Some(NOW + 3600.0),

@@ -9,6 +9,8 @@
 //! - Demo mode: `TOWER_DEMO=1` plus `TOWER_SUPPORT_DIR` redirects everything and the
 //!   store must never touch the real directory.
 
+pub mod resets;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
